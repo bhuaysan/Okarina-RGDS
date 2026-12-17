@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "interp.h"
 #include "ipc.h"
 #include "state.h"
 #include "svc_handlers.h"
@@ -266,6 +267,7 @@ void end_if_done() {
     fs_save_drain();
     fs_save_end();
     hid_input_report_unseen();   // an anchor that never came (round 117)
+    interp_report();
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
     capture_exit_code(4);

@@ -66,6 +66,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "../hle/interp.h"
 #include "../hle/ipc.h"
 #include "../hle/state.h"
 #include "../hle/svc_handlers.h"
@@ -292,6 +293,172 @@ bool panel_patch(const Image& image, const Title* title, uint64_t image_hash, un
   }
   return true;
 }
+
+// --lever's kLeverInterp (runtime/hle/interp.cpp says what each call does and what was found): the
+// main loop's `bl` to the draw, and four places inside the draw, go to stubs. The draw (USA Rev 1's
+// 0x00418B88):
+//   +0x028  bl <sort>              the stub leaves the sort out when it was done
+//   +0x658  ldr r0, [sp, #0x9ac]   the seven updates begin; they end at +0x6CC. They leave r5 and
+//                                  three addresses on the stack for later (0x00419204-0x0041924C),
+//                                  which the stub makes itself when it leaves them out
+//   +0x6CC  ldr r0, [r4, #0xfc]    the scene begins
+//   +0xC58  ldr r7, =0x401         the bottom screen begins; the stub may go to the present's call
+//                                  at +0xD40 instead, with 0x400 (the top alone) for 0x402 (both)
+// The true picture is drawn by a branch with the game's own return address: while it waits for its
+// VBlank nothing of the stubs is on the stack, and a savestate made there loads without the lever.
+// The answer comes in r2, and r0-r3, r12 and the flags are free at each of the places.
+// Each word is checked before any is changed. After state_image_set, as the divider. The stubs sit
+// in the stub area's last page, after the poll yield's.
+constexpr uint32_t kInterpStub = kStubBase + kStubSize - kPage + 0x200;
+constexpr uint32_t kDrawSort = 0x28, kDrawUpdates = 0x658, kDrawScene = 0x6CC, kDrawBottom = 0xC58, kDrawPresent = 0xD40;
+
+// A8.8.18 B and A8.8.25 BL (immediate) A1: imm24 = (target - (at + 8)) / 4.
+constexpr uint32_t kB = 0xEA000000u, kBeq = 0x0A000000u, kBl = 0xEB000000u;
+constexpr uint32_t branch_word(uint32_t op, uint32_t at, uint32_t target) {
+  return op | (((target - (at + 8)) >> 2) & 0x00FFFFFFu);
+}
+uint32_t branch_target(uint32_t at, uint32_t word) { return at + 8 + uint32_t(int32_t(word << 8) >> 6); }
+
+constexpr uint32_t kNop = 0xE1A00000u;   // mov r0, r0
+
+struct StubWriter {
+  uint32_t code[128];
+  uint32_t n = 0;
+  uint32_t at() const { return kInterpStub + n * 4; }
+  void op(uint32_t w) { code[n++] = w; }
+  void branch(uint32_t kind, uint32_t target) { op(branch_word(kind, at(), target)); }
+  uint32_t later() { return n++; }   // a branch to a place not written yet
+  void here(uint32_t from, uint32_t kind) { code[from] = branch_word(kind, kInterpStub + from * 4, at()); }
+  void call(uint32_t number) {
+#if defined(__aarch64__)
+    for (int i = 0; i < 5; ++i) op(kNop);   // the calls stand at the same addresses in both guests
+    op(0xEF000000u | number);   // the 64-bit guest translates it
+#else
+    op(0xE52DE004u);            // as poll_patch's stub
+    op(0xE59FE000u);
+    op(0xE12FFF3Eu);
+    op(uint32_t(reinterpret_cast<uintptr_t>(&svc_common)));
+    op(at() + 8);               // it goes on after the number
+    op(number);
+#endif
+  }
+};
+
+bool interp_patch(const Image& image, const Title* title, uint64_t image_hash, unsigned stub_bytes,
+                  const char** why) {
+  if (title == nullptr) {
+    *why = unknown_title("interp", image_hash);
+    return false;
+  }
+  const uint32_t site = title->draw_call;
+  if (site == 0) {
+    snprintf(g_why, sizeof g_why, "interp: the draw's call is not known for %s", title->name);
+    *why = g_why;
+    return false;
+  }
+  const auto read = [&image](uint32_t at) {
+    return at >= image.exec_addr && at <= image.exec_addr + image.exec_size - 4 && (at & 3) == 0
+               ? *reinterpret_cast<const uint32_t*>(at) : 0u;
+  };
+  const uint32_t draw = branch_target(site, read(site));
+  const uint32_t sort = branch_target(draw + kDrawSort, read(draw + kDrawSort));
+  if ((read(site) >> 24) != 0xEB || (read(draw + kDrawSort) >> 24) != 0xEB ||
+      read(draw) != 0xE92D5FF3u ||                  // push {r0, r1, r4-r12, lr}
+      read(draw + kDrawUpdates) != 0xE59D09ACu || read(draw + kDrawScene) != 0xE59400FCu ||
+      read(draw + kDrawBottom) != 0xE59F70FCu || read(draw + kDrawBottom + 8 + 0xFC) != 0x401u ||
+      read(draw + kDrawPresent) != 0xE12FFF33u) {   // blx r3
+    snprintf(g_why, sizeof g_why, "interp: the draw's words are not this image's (%s's code.elf only)", title->name);
+    *why = g_why;
+    return false;
+  }
+  if (stub_bytes > kStubSize - kPage) {
+    *why = "interp: the stub area's last page is in use";
+    return false;
+  }
+  StubWriter s;
+  struct { uint32_t at, word; } sites[5];
+  // The main loop's call: r0 the renderer, r1 the state, lr the game's.
+  sites[0] = {site, branch_word(kBl, site, s.at())};
+  s.call(kSvcInterpBegin);
+  s.op(0xE3520000u);             // cmp r2, #0
+  const uint32_t once = s.later();
+  s.op(0xE92D4007u);             // push {r0, r1, r2, lr}
+  s.branch(kBl, draw);
+  s.op(0xE8BD4007u);             // pop {r0, r1, r2, lr}
+  s.call(kSvcInterpEnd);
+  s.op(kNop);                    // the 64-bit guest names a call before a branch by the branch's target
+  s.here(once, kBeq);
+  s.branch(kB, draw);
+  // The sort: r0 the queue, r1 the view matrix.
+  sites[1] = {draw + kDrawSort, branch_word(kBl, draw + kDrawSort, s.at())};
+  s.op(0xE92D4010u);             // push {r4, lr}
+  s.call(kSvcInterpSort);
+  s.op(0xE3520000u);
+  s.op(branch_word(kBl & 0x0FFFFFFFu, s.at(), sort));   // bleq <sort>
+  s.call(kSvcInterpCamera);
+  s.op(0xE8BD8010u);             // pop {r4, pc}
+  // The updates.
+  sites[2] = {draw + kDrawUpdates, branch_word(kB, draw + kDrawUpdates, s.at())};
+  s.call(kSvcInterpUpdates);
+  s.op(0xE3520000u);
+  s.op(0x059D09ACu);             // ldreq r0, [sp, #0x9ac]
+  s.branch(kBeq, draw + kDrawUpdates + 4);
+  s.op(0xE2845A07u);             // add r5, r4, #0x7000
+  s.op(0xE2840A05u);             // add r0, r4, #0x5000
+  s.op(0xE2800E9Au);             // add r0, r0, #0x9a0
+  s.op(0xE58D097Cu);             // str r0, [sp, #0x97c]
+  s.op(0xE2850FBFu);             // add r0, r5, #0x2fc
+  s.op(0xE58D0974u);             // str r0, [sp, #0x974]
+  s.op(0xE2840A02u);             // add r0, r4, #0x2000
+  s.op(0xE2800E5Fu);             // add r0, r0, #0x5f0
+  s.op(0xE58D0978u);             // str r0, [sp, #0x978]
+  // The scene: the updates' end falls into it too.
+  const uint32_t scene = s.at();
+  sites[3] = {draw + kDrawScene, branch_word(kB, draw + kDrawScene, scene)};
+  s.call(kSvcInterpScene);
+  s.op(0xE59400FCu);             // ldr r0, [r4, #0xfc]
+  s.branch(kB, draw + kDrawScene + 4);
+  // The bottom screen.
+  sites[4] = {draw + kDrawBottom, branch_word(kB, draw + kDrawBottom, s.at())};
+  s.call(kSvcInterpBottom);
+  s.op(0xE3520000u);
+  s.op(0x03A07B01u);             // moveq r7, #0x400
+  s.op(0x03877001u);             // orreq r7, r7, #1
+  s.branch(kBeq, draw + kDrawBottom + 4);
+  s.op(0xE5940000u);             // ldr r0, [r4]
+  s.op(0xE3A01B01u);             // mov r1, #0x400
+  s.op(0xE3A02001u);             // mov r2, #1
+  s.op(0xE5903014u);             // ldr r3, [r0, #0x14]
+  s.op(0xE1A00004u);             // mov r0, r4
+  s.branch(kB, draw + kDrawPresent);
+
+  void* page = reinterpret_cast<void*>(kInterpStub & ~(kPage - 1));
+  if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
+    *why = "interp: cannot open the stub page for writing";
+    return false;
+  }
+  memcpy(reinterpret_cast<void*>(kInterpStub), s.code, s.n * 4);
+  if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) {
+    *why = "interp: cannot give the stub page back its protection";
+    return false;
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(kInterpStub), reinterpret_cast<char*>(kInterpStub) + s.n * 4);
+  for (const auto& p : sites) {
+    void* site_page = reinterpret_cast<void*>(p.at & ~(kPage - 1));
+    if (mprotect(site_page, kPage, PROT_READ | PROT_WRITE) != 0) {
+      *why = "interp: cannot open the page for writing";
+      return false;
+    }
+    *reinterpret_cast<uint32_t*>(p.at) = p.word;
+    if (mprotect(site_page, kPage, PROT_READ | PROT_EXEC) != 0) {
+      *why = "interp: cannot give the page back its protection";
+      return false;
+    }
+    __builtin___clear_cache(reinterpret_cast<char*>(p.at), reinterpret_cast<char*>(p.at + 4));
+  }
+  interp_set(title->vblank_count);
+  return true;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -502,6 +669,13 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: lever panel\n");
+  }
+  if ((lever_mask() & kLeverInterp) != 0) {
+    if (!interp_patch(image, title, image_hash, st.stub_bytes, &why)) {
+      fprintf(stderr, "guest: FAIL lever: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: lever interp\n");
   }
   if (!fs_save_lock(&why) || !fs_save_recover(&why)) {
     fprintf(stderr, "guest: FAIL save-dir: %s\n", why);

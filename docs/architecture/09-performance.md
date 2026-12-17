@@ -382,6 +382,23 @@ pixel-identical, but the game then ran at double speed. A real 60 fps would need
 to make the pictures in between: draw matching, matrix blending and one more picture of latency.
 That is a large new class of errors. The maintainer chose 30 fps at 2x instead.
 
+Since 2026-12-17 a prototype makes the pictures in between in the guest instead
+(`--lever 512`, [Native execution](04-native-execution.md#picture-in-between-lever)): the game's own
+draw runs a second time with blended matrices. It is for a device with room to spare, not for the
+two above. Its cost over the boss recording on the host, without and with the lever. The guest is
+the 64-bit one under QEMU, so its times compare with each other and not with a device's:
+
+| | without | with |
+| --- | --- | --- |
+| draws, all 13184 frames | 788 200 | 1 499 112 (110 more per picture in between) |
+| draws, frames 10000-12000 (the fight) | 221 828 | 434 719 (213 more per picture in between) |
+| guest CPU time, no recording (2 runs) | 61 and 64 s | 79 and 75 s |
+| guest time per frame, frames 10001-12000, recording | 8.8 ms | 12.1 ms (6.6 ms per picture in between) |
+| frame record, frames 10001-12000 | 449 KB | 855 KB |
+| replay's draw time | 6.0 s | 11.2 s |
+
+The render thread's work nearly doubles. No device has been measured.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out

@@ -7,6 +7,7 @@ t=$1; fx=$2; g32=$3; g64=$4; w=$5/$1
 rm -rf "$w"; mkdir -p "$w/a" "$w/b"
 set -- --title usa
 [ -e "tests/guest/$t.input" ] && set -- "$@" --input-script "tests/guest/$t.input"
+[ "$t" = interp ] && set -- "$@" --lever 512
 case $t in f_*) set -- "$@" --frames 200 ;; esac
 romfs="$fx/romfs.bin:0x1000:0x1800"
 head -n 3 "tests/guest/$t.c" 2>/dev/null | grep -q "romfs: tree" &&

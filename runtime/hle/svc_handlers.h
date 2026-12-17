@@ -34,6 +34,16 @@ bool svc_trace_file_set(const char* path);
 // loop (runtime/guest/main.cpp poll_patch) enters svc_common with this number, which no `svc`
 // instruction can carry (they are 0x00-0xFF; patch.cpp rewrites those below 0x80).
 constexpr uint32_t kSvcPollYield = 0x100;
+// The calls of the picture in between (interp.h), from the stubs of runtime/guest/main.cpp interp_patch.
+enum : uint32_t {
+  kSvcInterpBegin = 0x101,
+  kSvcInterpSort,
+  kSvcInterpCamera,
+  kSvcInterpUpdates,
+  kSvcInterpScene,
+  kSvcInterpBottom,
+  kSvcInterpEnd,
+};
 
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp

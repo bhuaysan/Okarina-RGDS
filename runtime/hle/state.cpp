@@ -23,6 +23,7 @@
 
 #include "../guest/ranges.h"
 #include "../shared/boundary.h"
+#include "interp.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -220,6 +221,7 @@ const char* refusal(char* why, size_t size) {
     snprintf(why, size, "%s: in use, not stored yet (%s)", m.name, m.why);
     return why;
   }
+  if (const char* p = interp_state_refusal()) return p;
   if (const char* t = threads_state_refusal()) return t;
   if (const char* g = gsp_state_refusal()) return g;
   if (const char* c = capture_state_refusal()) return c;
@@ -1133,6 +1135,11 @@ const char* load_refusal(const char* dir) {
 }  // namespace
 
 void state_at_frame(uint32_t frame, bool timeout) {
+  // The picture in between stands in guest memory for one pair: what is asked waits for the next.
+  if (interp_state_refusal() != nullptr) {
+    if (g_save_frame != 0 && frame == g_save_frame) ++g_save_frame;
+    return;
+  }
   // --boundary: the app's request (boundary.h, "Savestates"), answered at this pair.
   char dir[boundary::kStatePathBytes];
   const uint32_t kind = capture_boundary_state_request(dir);

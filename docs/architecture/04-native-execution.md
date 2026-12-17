@@ -405,6 +405,7 @@ synthetic test program, is left alone.
 | Poll yield | `0x00494BE4` | always | A polling loop calls into the scheduler on each pass |
 | Frame divider (lever 4) | `0x0041AF74`, `0x003FD3C4` | `--lever 4` | The game draws at each VBlank instead of each second one |
 | Full panel (lever 8) | `0x00478F30`, `0x00478FD8`, `0x0047905C` | `--lever 8` | The camera shows more of the scene above and below |
+| Picture in between (lever 512) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 512` | Each step of the logic is drawn twice; USA Rev 1 only |
 
 ### Poll yield
 
@@ -457,6 +458,40 @@ The maintainer accepted the full panel on the device on 2026-12-03, and it is pa
 default since then. Since 2026-12-04 the default lever mask is 24: the full panel (8) plus a
 renderer lever (16). The renderer lever keeps the 2D layer of the top screen at 1:1. [Graphics](06-graphics.md)
 explains the renderer side. The guest prints `guest: lever panel` when the full panel is on.
+
+### Picture-in-between lever
+
+A prototype, off by default and not wired into the app. The logic still steps at 30 Hz. Each step
+is drawn twice: first with the camera and the model matrices half way between the last step and
+this one, then as the game draws it. The top screen gets a picture at every VBlank.
+
+The main loop calls the draw with one `bl` at `0x00416398`. The lever sends it to a stub, and four
+places inside the draw to four more (`interp_patch()`; the stubs are at `0x010FF200`). They carry
+numbers from `0x101` on, like the poll yield's. The work is in `runtime/hle/interp.cpp`:
+
+- **Blend.** The draw queue names the models. Their world matrices (one per bone) and the camera
+  (eye, projections, view) are kept from step to step in the loader's own memory. A rotation is
+  blended as a quaternion, so a fast turn keeps its size. After the picture in between, the true
+  values go back.
+- **Once a step.** The draw also sorts the queue and runs seven updates (the HUD's, texture
+  animations). These run in the picture in between and are left out of the true one. Run twice,
+  the game crashed at a scene change. The bottom screen is drawn with the true picture only.
+- **No blend.** At a camera cut, without a camera, or when a VBlank has passed already, the step has
+  one picture, as without the lever. A model that was put somewhere else is drawn where it is now.
+- **Savestates.** None is made while blended values are in memory. A request waits for the next
+  VBlank pair.
+
+The 3D scene of a step reaches the screen one present after the bottom screen's picture. With a
+second present in each step the true pictures come one VBlank earlier than without the lever, and
+the pictures in between take their old place. Over the boss recording (13184 frames, 2026-12-17, on
+the host) all 6402 true top pictures are the same to the pixel: 6375 one VBlank earlier, and 27,
+after a step with one picture, at the old place. The bottom screen's picture is the same at each
+frame, and so are the save files.
+
+What is drawn from vertices that the game computes itself (particles, some effects), texture
+animations and the HUD are not blended: they change every second picture. [Performance](09-performance.md)
+has the cost. The guest prints `guest: lever interp`, and `guest: interp …` at the end of a
+`--frames` run.
 
 ## Differences between the ARM11 and the device CPU
 
@@ -551,7 +586,8 @@ with exit code 137 and no named line.
 - `runtime/guest/patch.cpp`: bit tests, fixed-bit counts, stub encodings, return trap
 - `runtime/guest/entry.s`: `guest_enter`, `svc_common`, `guest_return_trap`, `guest_resume`
 - `runtime/guest/trap.cpp`: seccomp filter, `SIGSYS` handler, signal stack size
-- `runtime/guest/main.cpp`: start sequence, poll yield, frame divider and full-panel levers
+- `runtime/guest/main.cpp`: start sequence, poll yield, the divider, panel and picture-in-between levers
 - `runtime/hle/svc.cpp`: fault handler and its line, `hle_init()` system page fields
-- `runtime/hle/ipc.h`: lever bits 4 and 8
+- `runtime/hle/interp.cpp`: the picture in between
+- `runtime/hle/ipc.h`: lever bits 4, 8 and 512
 - `tools/run-guest.sh`: pid namespace, time limit, no core files
