@@ -185,6 +185,24 @@ Nobody read the room's temperature. Both panels stood at full brightness, 1666 o
 hours from 4247 mAh, the charge from 100 to 87 %. The chain on the charger was not repeated with
 this build; its pass is the one of `v0.0.1-199-gcc29621-dirty`.
 
+**The round of 2026-12-17**, with the build of `main`, `v0.0.1-214-gb929d42` (package
+`7c7a098e0b81`), everything on battery, brightness 499 of 1666, speaker level 100 %, the same
+kernel; nobody read the room's temperature. No criterion fails. Two verdicts rest on older runs: P2 on the
+charger (`v0.0.1-199-gcc29621-dirty`) and P6 (the played run of 2026-12-15).
+
+| Criterion | Verdict | Numbers |
+| --- | --- | --- |
+| P1 rate | **pass** | 9 of 9 locked: `kokiri` 99.98-99.99 % on time, `hyrule` 99.95-100 %, `boss` 99.90 %; worst 60 seconds 99.68 %. Frame 5109 at most 1 refresh late |
+| P2 heat, battery | **pass** | 26.6 minutes; round 2: `hyrule` locked (99.98 %), `boss` locked (99.80 %). CPU sensor 53.8 to at most 60.6 °C, GPU sensor 60.0 °C; never throttled |
+| P3 memory | **pass** | lowest available 470 MB in this round's 19 runs, in the first start; round 2 at most 5 MB under round 1 (`kokiri`) |
+| P4 stability | **pass** | 19 of 19 runs of this round clean, no page flip was busy |
+| P5 first start | **pass** | 12 s from the program's start to the first picture, the progress text captured on the panels ("865 of 1080 (8 s)"), then locked (99.99 %) |
+| P7 battery | measured | 3.41 W on average, 4.6 hours from 4247 mAh at that mean current; the charge fell from 50 to 40 % in 27 minutes, which gives 4.4 hours |
+
+One of the 19 runs is not locked: `kokiri` of round 2 of the chain, which P2 does not judge. A log
+write held the render thread for 141 ms, and frame 19680 came 5 refreshes late on the top panel
+and 6 on the bottom one (open point 16).
+
 **What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. The
 frame before it, 5108, brings 41 new textures. The game draws on meanwhile, so the rule sees no load
 pause. The texture work of that frame, step by step (2026-12-16, one replay each, the `TEXFRAME`
