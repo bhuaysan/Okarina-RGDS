@@ -15,6 +15,7 @@
 #include "calls.h"
 #include "fshader.h"
 #include "hud.h"
+#include "persist.h"
 #include "pica.h"
 #include "targets.h"
 #include "textures.h"
@@ -74,14 +75,17 @@ constexpr uint32_t kLeverSingle = 1u << 6;
 // kept for A/B; clear (every default): textures.h Storage::kAuto, a view on Panfrost. The app sets
 // textures::storage from it; pica-replay sets Storage::kView with PICA_REPLAY_TEXVIEW=1.
 constexpr uint32_t kLeverTexRgba8 = 1u << 7;
+// Bit 9 set: no persistent stream rings (persist.h), each write mapped, on every driver, for A/B;
+// clear (every default): a ring on Adreno. The app sets persist::mode from it.
+constexpr uint32_t kLeverNoRing = 1u << 9;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers =
-    kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle | kLeverTexRgba8;
-// The renderer's levers of the app's mask `lever`: bits 0, 5, 6 and 7 as given, bit 4 only when the
+    kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoRing;
+// The renderer's levers of the app's mask `lever`: bits 0, 5, 6, 7 and 9 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8)) |
+  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoRing)) |
          (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
@@ -470,6 +474,9 @@ class Pipeline final : public pica::Renderer {
   vshader::Cache shaders_;
   fshader::Cache programs_;
   textures::Cache textures_;
+  // The streams' rings where the driver wants them (persist.h): 0 and 1 are stream_'s, 2 is the
+  // instances' uniforms (ubo_). stream_[w] and ubo_ name the ring's present buffer then.
+  persist::Ring ring_[3];
   hud::Classifier hud_;  // the 2D draws' squash under kLeverHud
   // What the last drawn draw had, for profile::changes (profile.h): compared with the next one
   // while profile::on. `attr` holds per attribute its register, type, size and whether fixed,

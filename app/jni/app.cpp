@@ -3849,6 +3849,7 @@ void* run(void*) {
   // panel (bit 3): without the stretch the squash would make them too small.
   pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
   if ((pipeline::levers & pipeline::kLeverTexRgba8) != 0) textures::storage = textures::Storage::kRgba8;
+  persist::mode = (pipeline::levers & pipeline::kLeverNoRing) != 0 ? persist::Mode::kOff : persist::Mode::kAuto;
   LOG("textures: stored as %s (textures.h, Storage)", textures::through_view() ? "RGBA8UI, drawn through an RGBA8 view" : "RGBA8");
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
   targets::native_screens = g_opt.native == 1 || g_opt.native == 2;

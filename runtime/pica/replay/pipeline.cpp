@@ -177,10 +177,13 @@ Pipeline::~Pipeline() {
     free(h);
   }
   free(variants_);
-  if (ubo_ != 0) glDeleteBuffers(1, &ubo_);
-  if (vao_ == 0) return;
-  glDeleteVertexArrays(1, &vao_);
-  glDeleteBuffers(2, stream_);
+  if (ubo_ != 0 && !ring_[2].made()) glDeleteBuffers(1, &ubo_);
+  if (vao_ != 0) {
+    glDeleteVertexArrays(1, &vao_);
+    for (int w = 0; w < 2; ++w)
+      if (!ring_[w].made()) glDeleteBuffers(1, &stream_[w]);
+  }
+  for (persist::Ring& r : ring_) r.drop();
 }
 
 // The replay's bytes at physical `addr`, all `size` of them in VRAM or in FCRAM, or nullptr.
@@ -323,6 +326,12 @@ bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
   if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
   // kLeverDirect: the listed draws read the store given up here; they are made first.
   run_calls();
+  if (ring_[w].made()) {
+    if (!ring_[w].next()) return false;
+    stream_[w] = ring_[w].name();
+    stream_end_[w] = 0;
+    return true;
+  }
   glBindBuffer(target, stream_[w]);
   // "glBufferData creates a new data store ... Any pre-existing data store is deleted"
   // (glBufferData - Khronos (OpenGL ES 3).html): the draws before it, which GL runs in order,
@@ -343,6 +352,7 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
   *at = end;
   stream_end_[w] = end + bytes;
   if (bytes == 0) return reinterpret_cast<uint8_t*>(at);  // nothing to write; not nullptr
+  if (ring_[w].made()) return ring_[w].map() + end;
   return static_cast<uint8_t*>(glMapBufferRange(
       target, GLintptr(end), GLsizeiptr(bytes),
       GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
@@ -395,8 +405,12 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   if (vao_ == 0) {
     glGenVertexArrays(1, &vao_);
-    glGenBuffers(2, stream_);
     for (int w = 0; w < 2; ++w) {
+      if (persist::wanted() && ring_[w].make(kStreamBytes)) {
+        stream_[w] = ring_[w].name();
+        continue;
+      }
+      glGenBuffers(1, &stream_[w]);
       glBindBuffer(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, stream_[w]);
       glBufferData(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, kStreamBytes, nullptr,
                    GL_STREAM_DRAW);
@@ -413,7 +427,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       x = uint16_t(x - lo);
       memcpy(m + 2 * i, &x, 2);
     }
-    if (d.count != 0 && glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER) != GL_TRUE) return false;
+    if (d.count != 0 && !ring_[1].made() && glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER) != GL_TRUE)
+      return false;
   }
   // The vertex arrays, one after another in the vertex stream, all of a draw in one store: a
   // draw binds the buffer, so arrays left in a store given up would be read from the new one.
@@ -450,13 +465,15 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   if (any && end_at > first_at) {
     glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
-    uint8_t* m = static_cast<uint8_t*>(glMapBufferRange(
-        GL_ARRAY_BUFFER, GLintptr(first_at), GLsizeiptr(end_at - first_at),
-        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+    uint8_t* m = ring_[0].made()
+                     ? ring_[0].map() + first_at
+                     : static_cast<uint8_t*>(glMapBufferRange(
+                           GL_ARRAY_BUFFER, GLintptr(first_at), GLsizeiptr(end_at - first_at),
+                           GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
     if (m == nullptr) return false;
     for (uint32_t b = 0; b < 12; ++b)
       if (from[b] != nullptr) memcpy(m + (vertex_at_[b] - first_at), from[b], bytes_of[b]);
-    if (glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
+    if (!ring_[0].made() && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
   part.reset();
   part.emplace(profile::kDrawGl);
@@ -1252,6 +1269,10 @@ bool Pipeline::write_instances(const Held& h, uint32_t* at_out) {
   // Instance i's c0-c95 at i * 1536 bytes of a range of the block's size, in a stream like the
   // vertex streams: written unsynchronized, never twice before the store is given up.
   const uint32_t per = pica::kFloatUniforms * 16, range = ubo_slots_ * per;
+  if (ubo_ == 0 && persist::wanted() && ring_[2].make(kUboBytes)) {
+    ubo_ = ring_[2].name();
+    ubo_end_ = 0;
+  }
   if (ubo_ == 0) {
     glGenBuffers(1, &ubo_);
     glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
@@ -1264,10 +1285,21 @@ bool Pipeline::write_instances(const Held& h, uint32_t* at_out) {
     // kLeverDirect: the listed instanced draws read the store given up here. A hole's
     // (Slots) is written while the list runs: the calls before it are made already.
     if (!slots_on()) run_calls();
-    glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+    if (ring_[2].made()) {
+      if (!ring_[2].next()) return false;
+      ubo_ = ring_[2].name();
+      glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
+    } else {
+      glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+    }
     at = 0;
   }
   ubo_end_ = at + range;
+  if (ring_[2].made()) {
+    memcpy(ring_[2].map() + at, h.c, size_t(h.n) * per);
+    *at_out = at;
+    return true;
+  }
   void* m = glMapBufferRange(GL_UNIFORM_BUFFER, GLintptr(at), GLsizeiptr(h.n * per),
                              GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
                                  GL_MAP_UNSYNCHRONIZED_BIT);

@@ -103,6 +103,7 @@ void cpu() {
   // Bit 6 (kLeverSingle) as given, the slots when clear: 0, 24 and -1's 24 keep it clear.
   CHECK((pipeline::renderer_levers(0, false) & pipeline::kLeverSingle) == 0);
   CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverSingle) == 0);
+  CHECK(pipeline::renderer_levers(512, false) == pipeline::kLeverNoRing && pipeline::renderer_levers(536, true) == 528);
   CHECK(pipeline::renderer_levers(88, true) == 80 && pipeline::renderer_levers(64, false) == 64);
   // top_2d: 240 or 480 x 400 with c3 (0, 0, 0, 1).
   pica::VshConfig t = {};

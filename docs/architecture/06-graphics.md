@@ -216,6 +216,22 @@ No range is written twice before the stream gets new storage. Earlier, each draw
 buffers with `glBufferData`. On the device those uploads and the draw call were most of a draw's
 CPU time.
 
+The Adreno driver of the RG DDS does not keep such a write cheap. There each stream is a ring of
+three buffers, mapped once for good (`GL_EXT_buffer_storage`, `runtime/pica/replay/persist.h`),
+with a fence for each buffer left behind. Only that driver gets it; the RG DS and the Plus write as
+before. Measured
+on the RG DDS on 2026-12-17 with one build, a played recording of 325 s whose guest frames
+17020-17680 draw many instanced effects:
+
+| Streams | A draw call in that scene | Silence | Top pictures on time |
+| --- | --- | --- | --- |
+| mapped per write | 140 µs | 0.72 % | 97.69 % |
+| ring | 28 µs | none | 99.46 % |
+
+The boss replay (200 s) had 99.43 % on time and no silence with the ring, 98.97 % and 0.06 % in the
+build before it. The ring costs memory: the app's RSS was 364 MB against 291 MB.
+Lever bit 9 (`--ei lever 512`) turns the ring off, for A/B.
+
 The renderer makes one GL draw call per PICA200 draw, with one exception. The game sometimes
 draws the same thing many times in a row, and only the vertex shader's float uniforms change. The
 light ball and light arrow hits in the Ganondorf fight draw about 250 such quads per picture. The

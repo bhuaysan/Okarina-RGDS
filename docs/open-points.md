@@ -176,7 +176,8 @@ here.
     upper does not, and `Display.getRotation()` is 0, so the sensors' axes stay as they were.
     Aiming by hand with this build was not tried on the RG DS.
     The RG DDS renders at 3x without options since 2026-12-17 (`docs/architecture/06-graphics.md`,
-    "Internal resolution").
+    "Internal resolution"), and its instanced effects no longer stall the render thread (there,
+    "Vertex fetch and draws"). The maintainer played that for six minutes and found it smooth.
     Open: savestates in the app there (checked on the host only), its documentation, and the
     builder's settings: it always writes `native=2` and `lever=24`
     (`builder/oot3d_builder/settings.py`), so a built game does not get the 3x there.
