@@ -186,3 +186,12 @@ here.
     ended `END ok`; in the 28th the flip of frame 2 on DSI-1 was busy once and taken 2.3 ms later.
     One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 is judged again by the next
     acceptance round.
+19. The picture in between (`--lever 512`, 2026-12-17) is a prototype on the host
+    (`docs/architecture/04-native-execution.md`, "Picture-in-between lever"). Open:
+    - No device has run it. The render thread gets nearly twice the draws, and on the RG DDS that
+      thread is the bottleneck.
+    - The app does not know the lever and has not been tried with a picture at every VBlank.
+    - Particles, effects with their own vertices, texture animations and the HUD still change at
+      30 Hz. Whether that shows in motion has not been judged.
+    - The limits for a cut and a jump come from the boss recording alone.
+    - EUR and JPN are refused: their addresses have not been looked up.

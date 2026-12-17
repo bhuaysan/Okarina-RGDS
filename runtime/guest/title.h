@@ -24,6 +24,9 @@ struct Title {
   uint32_t divider_frame, divider_present;
   // main.cpp panel_patch (--lever 8): the camera's three `vstr s0, [r5, #20]`.
   uint32_t panel_sites[3];
+  // main.cpp interp_patch (--lever 512): the main loop's `bl` to the frame's draw, and the word the
+  // game counts the top screen's VBlanks in. 0, 0: not looked up for this title, the lever is refused.
+  uint32_t draw_call, vblank_count;
   // runtime/hle/ipc_cfg.cpp: SecureInfoGetRegion's byte, and the language block's byte for each
   // language the game offers; any other language gets `language_default`.
   uint8_t cfg_region;

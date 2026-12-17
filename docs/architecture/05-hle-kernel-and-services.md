@@ -51,8 +51,9 @@ calling thread in a `GuestCpu`. It does these steps:
 5. It calls the handler, which reads its arguments from `cpu->r[0]`–`cpu->r[4]` and writes its results.
 6. It calls `threads_preempt()`: if the call made a higher-priority thread ready, that thread runs first.
 
-One number is outside the 3DS range: `0x100` (`kSvcPollYield`). Only the poll yield stub of the
-title patch uses it. No `svc` instruction can carry it.
+Some numbers are outside the 3DS range: `0x100` (`kSvcPollYield`), which only the poll yield stub
+of the title patch uses, and `0x101` to `0x107` (`kSvcInterpBegin` on), which only the stubs of the
+picture-in-between lever use. No `svc` instruction can carry them.
 
 The table comes from `runtime/hle/svc_list.inc`. It has one line for each 3DS kernel call
 number from `0x01` to `0x3D`:
