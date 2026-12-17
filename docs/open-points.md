@@ -131,8 +131,12 @@ here.
     `REPLAY_TAG=morpha-empty`, `--frames 3200`) linked the 1080 programs of the list in 11.5 s before
     play and none in play; 31 programs loaded from the cache in play, the longest in 32 ms. Its
     11065 frames of silence all fall in the 3 s after the lid was opened: the lid was shut at the
-    start, so the run waited paused, and these frames do not compare with the 109690. Open: the
-    runs stood where Link enters each room; the fights were not played, so they may link more.
+    start, so the run waited paused, and these frames do not compare with the 109690. The
+    maintainer then fought Morpha to the end from that cache (2026-12-17, 13953 frames): none
+    linked in play, 24 loaded from the cache in at most 34 ms, every ten-second window after the
+    first ran at 100 %, and all 6625 frames of silence fell in the first 10 s. Open: the other
+    seven boss runs stood where Link enters the room; their fights were not played, so they may
+    link more.
 14. Closed on 2026-12-16: the first start no longer links pairs, so no choice of instanced pairs can
     be too short (point 10).
 15. Closed on 2026-12-16: the data abort at pc 0x003EF278 (address 0x98C, lr 0x00461794) in random
