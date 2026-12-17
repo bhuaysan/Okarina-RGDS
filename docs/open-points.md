@@ -203,9 +203,10 @@ here.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
-20. Link falls silent (the maintainer, 2026-12-17, played on the RG DDS): after a short L press Link
-    made no sound with the sword any more until the game was loaded again. The cause is found and
-    fixed in `runtime/hle/ipc_dsp.cpp`; not yet played on a device.
+20. Closed on 2026-12-17: Link fell silent (the maintainer, played on the RG DDS). After a short L
+    press Link made no sound with the sword any more until the game was loaded again. Fixed in
+    `runtime/hle/ipc_dsp.cpp`; the maintainer played the fixed build on the RG DDS the same evening
+    (recording `20261217-204500`) and Link kept his voice after L.
     - Cause: when a voice's last buffer ended, our DSP did not flag a new buffer id, so the game
       never took the buffer off its list, and a sound that waits for its sample's end never ended.
       Link's voice player holds 2 sounds. Two voices of priority 65 that never ended filled it
@@ -218,6 +219,6 @@ here.
       set active again without a buffer: 199417 before, 0 after.
     - ASSUMPTION: a 3DS reports id 0 with the flag there. It is read from the game's code, not seen
       on a 3DS; the comment at the place says what would prove it wrong.
-    Open: the maintainer plays it. Other sounds that waited for their sample's end now end as well,
-    so listen for any that stop too early. A savestate made before the fix keeps the sounds that
-    hung in it.
+    - Other sounds that waited for their sample's end now end as well. Nobody has listened for one
+      that stops too early; the RG DS and the Plus have not played the fix. A savestate made before
+      it keeps the sounds that hung in it.
