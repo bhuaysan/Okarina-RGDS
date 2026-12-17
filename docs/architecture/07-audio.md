@@ -441,6 +441,22 @@ This ends when the sound has recovered, or after 3 s at most.
 The sound now starts 243-314 ms after the wake. The rest of the gap is the system's slow phase
 lasting longer than the reserve.
 
+## Tracing the voices
+
+`OKARINA_DSP_TRACE` in the guest's environment (any value) prints which sounds the game starts.
+It changes nothing else, so a replay with it plays as one without it.
+
+- `dsptrace <frame> in <input> dirty <flags> active <before>-><after> had <buffer> reset <0|1>
+  emb <address> n <samples> fmt <format> q <bitmap>`: an input whose configuration starts,
+  stops, queues or switches it, at the audio frame counted from the DSP's start. `emb` is the
+  physical address of a new embedded buffer, 0 if there is none. The same sample address is the
+  same sound, so a sound can be followed through a run by its address.
+- `dspbusy <frame> active <n> playing <n> looping <n> <input>:<address>[L] ...`: once every
+  205 audio frames (about a second), the inputs playing and their buffers, `L` for a looping one.
+
+A sound can be tied to a button by its starts in the frames after the button's presses. That is
+how point 20 of [Open points](../open-points.md) was measured.
+
 ## Measuring silence
 
 A measured run on the device counts two things in the app's sound output:

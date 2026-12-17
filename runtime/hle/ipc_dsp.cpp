@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -137,6 +138,16 @@ struct DspInput {
   int32_t biquad_x1 = 0, biquad_x2 = 0, biquad_y1 = 0, biquad_y2 = 0;
 };
 DspInput g_inputs[kInputs];
+// OKARINA_DSP_TRACE in the environment (any value): a line on stderr for each input whose
+// configuration starts, stops, queues or (de)activates it ("dsptrace"), and once every 205 audio
+// frames, about a second, the inputs playing ("dspbusy"). For finding which sounds the game
+// starts; off, it changes nothing (docs/architecture/07-audio.md, "Tracing the voices").
+uint32_t g_trace_frame = 0;   // audio frames run by dsp_voices_frame
+int g_trace = -1;
+bool dsp_trace() {
+  if (g_trace < 0) g_trace = getenv("OKARINA_DSP_TRACE") != nullptr;
+  return g_trace == 1;
+}
 
 // The game stores each u32 of the configuration's buffer fields with its halfwords swapped
 // (`ror #16` before the store: 0x004BAF10, 0x004BAF20 embedded, 0x004BADBC, 0x004BADC8 queue)
@@ -330,6 +341,15 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
   if ((dirty & kDirtyGains) != 0 && (dirty & kDirtyGains) != kDirtyGains)
     hle_stop("DSP input %u: gain dirty flags 0x%08x, not all three", unsigned(i),
              unsigned(dirty & kDirtyGains));
+  if (dsp_trace() && (dirty & (kDirtyReset | kDirtyEmbedded | kDirtyActive | kDirtyQueue)))
+    fprintf(stderr,
+            "dsptrace %u in %u dirty %08x active %u->%u had %u reset %u emb %08x n %u fmt %04x "
+            "q %u\n",
+            unsigned(g_trace_frame), unsigned(i), unsigned(dirty), unsigned(in.active),
+            unsigned(c[160]), unsigned(in.has_buffer), unsigned((dirty & kDirtyReset) != 0),
+            (dirty & kDirtyEmbedded) ? unsigned(dsp_swapped(c + 172)) : 0u,
+            (dirty & kDirtyEmbedded) ? unsigned(dsp_swapped(c + 176)) : 0u,
+            unsigned(c[180] | c[181] << 8), unsigned((dirty & kDirtyQueue) ? c[74] : 0));
   // The stop path's flag (0x002C01E8-0x002C0210: active 0, then this bit; the pause path sets
   // active 0 alone): the input's buffers are forgotten (ledger A270).
   if (dirty & kDirtyReset) {
@@ -648,6 +668,7 @@ void dsp_output(const double* mix) {
 }
 
 void dsp_voices_frame() {
+  ++g_trace_frame;
   double mix[2 * kFrameSamples] = {};
   uint16_t count[2];
   for (uint32_t k = 0; k < 2; ++k) memcpy(&count[k], reinterpret_cast<void*>(kArea[k]), 2);
@@ -672,6 +693,23 @@ void dsp_voices_frame() {
   dsp_aux_frame(cur, aux, mix);
   dsp_output(mix);
   dsp_status_write();
+  if (dsp_trace() && g_trace_frame % 205 == 0) {
+    uint32_t on = 0, loop = 0, act = 0;
+    char ids[24 * 12] = {};
+    size_t o = 0;
+    for (uint32_t i = 0; i < kInputs; ++i) {
+      const DspInput& in = g_inputs[i];
+      act += in.active;
+      if (in.active && in.has_buffer) {
+        ++on;
+        loop += in.playing.looping;
+        o += snprintf(ids + o, sizeof ids - o, " %u:%08x%s", unsigned(i),
+                      unsigned(in.playing.address), in.playing.looping ? "L" : "");
+      }
+    }
+    fprintf(stderr, "dspbusy %u active %u playing %u looping %u%s\n", unsigned(g_trace_frame),
+            unsigned(act), unsigned(on), unsigned(loop), ids);
+  }
 }
 
 // --audio-out: a WAV file (RIFF, "fmt " PCM, 2 channels, 32728 Hz, 16 bits; then "data"),

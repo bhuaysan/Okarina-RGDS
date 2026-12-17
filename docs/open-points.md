@@ -197,3 +197,19 @@ here.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
+20. Link falls silent (the maintainer, 2026-12-17, played on the RG DDS): in the Deku Tree Link made
+    no sound any more, no voice with the sword and the like. The maintainer judges it independent
+    of the picture in between. The play's recording is `files/recordings/20261217-114020` on the
+    device (ASSUMPTION: this is the run where it happened; flips if the maintainer names another).
+    Reproduced on the host on 2026-12-17: the recording replayed to its end (95724 frames, the GX
+    fingerprints the app's) with `OKARINA_DSP_TRACE` (`docs/architecture/07-audio.md`, "Tracing
+    the voices"). After a B press the sword's samples (`0x21491D10`, `0x21490770`, `0x21490CD0`,
+    `0x21464E30` and others) started in 68 of 150 presses in minutes 7 to 19, in none of the 62
+    presses from minute 20 on. The last one started at guest frame 71016; just before, shield
+    and target (R+L) with A were held.
+    - Not the translator: the 32-bit and the 64-bit guest gave the same WAV, byte for byte
+      (326339 audio frames), so the RG DS and the Plus would lose the sound alike.
+    - Not the picture in between: `--lever 0` gave the same trace of voice starts.
+    - Not the DSP: no STOP, all 24 inputs started sounds to the end, and in minute 25 a mean of
+      5 played. The game no longer asks for those sounds.
+    Open: what the game does at frames 71016-72095, and why it stops asking.
