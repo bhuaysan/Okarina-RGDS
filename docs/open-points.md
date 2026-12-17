@@ -222,12 +222,25 @@ here.
     input taken out (from the boot, or from savestates at frames 70900 and 73700): three things
     together, each of them needed.
     - The lower screen's view button touched at frame 73634, (31, 31): first-person view.
-    - L held in frames 74400-74934, with Y pressed in between (L+Y about 25 times).
-    - Motion in frames 73640-74934: gyro or gravity, either one is enough. Without both there,
-      B swings with its sound at frames 75981 and 76011; without one of them it stays silent.
+    - One short press of L in that view, frame 74561, held into L+X at 74584. Without it (L
+      taken out of 74540-74600) the sound stays. Not needed: the L before it (74523-74555), L
+      after 74600, X and L+X, Y, the B at 74371.
+    - Motion in the view before that press, frames 73640-74400: gyro or gravity, either one is
+      enough. Without both there the sound stays; without one of them it is lost.
+    The game sends no Enable or Disable of the accelerometer or the gyroscope in frames
+    70900-76100, so HID switches nothing there.
+    The maintainer's third attempt (`20261217-162821`: touch, 29 s of looking around with
+    motion, L held 81 frames, then B) kept the sound too, so the condition is narrower.
+    Memory compared on the host: the words that differ alike between the silent run and the
+    runs with sound, at frames 74700 and 75500. The 28 in the image's data and 31 scattered in
+    the heap, set to the values with sound in the silent state, leave B silent; the rest lies in
+    one heap block, 0x0828C000-0x08291FFF, whose objects the two runs laid out differently
+    (setting it whole crashes the game, which is the patch's doing, not the port's).
     The touch alone does not do it (the same button at 13.98 minutes, sound after it), nor the
     buttons without the motion. The game then no longer starts the sword's sounds, also in the
-    Deku Tree. Open: whether the game does the same on a 3DS (a game bug) or only with our HID's
+    Deku Tree. The maintainer's attempt on the RG DDS (2026-12-17, `20261217-154626`: touch,
+    then L+Y about 20 times with strong motion, no B or X before) kept the sound, and so did a
+    second (`20261217-155543`: touch, then L+X for 10 frames, Y, B). Open: whether the game does the same on a 3DS (a game bug) or only with our HID's
     motion (`runtime/hle/ipc_hid.cpp`: gravity per frame, the gyro's turn as ring entries of at
     most 2000 with the rest carried). ASSUMPTION: a port bug; the same steps in Azahar with sound
     after them would support it, silence there would prove it wrong.
