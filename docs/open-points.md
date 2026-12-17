@@ -218,4 +218,16 @@ here.
     - Not the picture in between: `--lever 0` gave the same trace of voice starts.
     - Not the DSP: no STOP, all 24 inputs started sounds to the end, and in minute 25 a mean of
       5 played. The game no longer asks for those sounds.
-    Open: what the game does at frames 71016-72095, and why it stops asking.
+    The trigger, found on the host on 2026-12-17 by replaying the recording with parts of its
+    input taken out (from the boot, or from savestates at frames 70900 and 73700): three things
+    together, each of them needed.
+    - The lower screen's view button touched at frame 73634, (31, 31): first-person view.
+    - L held in frames 74400-74934, with Y pressed in between (L+Y about 25 times).
+    - Motion in frames 73640-74934: gyro or gravity, either one is enough. Without both there,
+      B swings with its sound at frames 75981 and 76011; without one of them it stays silent.
+    The touch alone does not do it (the same button at 13.98 minutes, sound after it), nor the
+    buttons without the motion. The game then no longer starts the sword's sounds, also in the
+    Deku Tree. Open: whether the game does the same on a 3DS (a game bug) or only with our HID's
+    motion (`runtime/hle/ipc_hid.cpp`: gravity per frame, the gyro's turn as ring entries of at
+    most 2000 with the rest carried). ASSUMPTION: a port bug; the same steps in Azahar with sound
+    after them would support it, silence there would prove it wrong.
