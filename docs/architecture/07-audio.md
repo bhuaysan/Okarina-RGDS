@@ -123,6 +123,12 @@ At each audio frame the handler does these steps (`dsp_voices_frame`):
 The status goes into both areas because the game reads it from one of them, chosen by a flag of
 its own. The handler does not need to know which.
 
+When a voice's last buffer ends, its status says "not enabled" and, for one audio frame, flags
+buffer id 0. The game takes a buffer off its list only when the flag is set and the reported id is a
+different one (`0x004A05D4`, `0x004A3BB4`), and its own ids start at 1. Without the flag the sound
+never ended and kept its place in its sound player. That is how Link lost his voice (point 20 of
+[Open points](../open-points.md)).
+
 ### The mixer
 
 | Part | What the port does |

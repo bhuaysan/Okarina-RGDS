@@ -203,23 +203,21 @@ here.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
-20. Link falls silent (the maintainer, 2026-12-17, played on the RG DDS): in the Deku Tree Link made
-    no sound any more, no voice with the sword and the like. The maintainer judges it independent
-    of the picture in between. The play's recording is `files/recordings/20261217-114020` on the
-    device (ASSUMPTION: this is the run where it happened; flips if the maintainer names another).
-    Its replay on the host (2026-12-17, 95724 frames, the app's GX fingerprints) does not show it:
-    - With `OKARINA_DSP_TRACE` (`docs/architecture/07-audio.md`, "Tracing the voices") Link's
-      sword and voice samples (`0x21491D10`, `0x21490770`, `0x21490CD0` and others) start after
-      B presses through the Deku Tree, and with the Deku Stick in the fight against its boss, with
-      the same gains from minute 4 to minute 21 (`0x21491D10` about 0.16, `0x21490770` 0.11).
-    - The B presses after that without them fall into a dialog (frames 72095-72400), the boss's
-      introduction (74371), the text of the heart container (75981, 76011) and the stone's cutscene
-      (minute 25): pictures of the replay (`pica-replay`) show no swing there. An earlier reading
-      of these presses as a silent Link, and the trigger drawn from replays with keys taken out
-      (the view button, motion, L), was wrong: those replays changed the course of the play.
-    - The 32-bit and the 64-bit guest give the same WAV, byte for byte, and `--lever 0` the same
-      voice trace, so the game's mix on the device had Link's sounds as the host's has.
-    Three attempts on the RG DDS that afternoon did not make Link silent.
-    Open: where the sound was lost if this is the run - after the guest's mix, in the app's
-    output on the RG DDS - or which run it was. A mark at the moment (the app's L3, `# mark` in
-    the recording) would say where to look.
+20. Link falls silent (the maintainer, 2026-12-17, played on the RG DDS): after a short L press Link
+    made no sound with the sword any more until the game was loaded again. The cause is found and
+    fixed in `runtime/hle/ipc_dsp.cpp`; not yet played on a device.
+    - Cause: when a voice's last buffer ended, our DSP did not flag a new buffer id, so the game
+      never took the buffer off its list, and a sound that waits for its sample's end never ended.
+      Link's voice player holds 2 sounds. Two voices of priority 65 that never ended filled it
+      (ids `0x0100055E` and, from the L press, `0x0100052E`), and it refused the sword's voice,
+      priority 64. The DSP now reports buffer id 0, flagged, at the end
+      ([Audio](architecture/07-audio.md), "What the port does").
+    - Measured on the host with the recording `20261217-173622` (35600 frames, RG DDS, marks at
+      30437, 30623 and 34810). The anchors and the 59 sword swings are the same before and after.
+      Voice starts in frames 29292-30700: 0 before, 11 after; 34514-35600: 0 before, 8 after. Inputs
+      set active again without a buffer: 199417 before, 0 after.
+    - ASSUMPTION: a 3DS reports id 0 with the flag there. It is read from the game's code, not seen
+      on a 3DS; the comment at the place says what would prove it wrong.
+    Open: the maintainer plays it. Other sounds that waited for their sample's end now end as well,
+    so listen for any that stop too early. A savestate made before the fix keeps the sounds that
+    hung in it.

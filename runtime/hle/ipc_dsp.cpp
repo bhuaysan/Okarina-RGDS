@@ -435,8 +435,17 @@ bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns) {
                                                uint16_t(next->id - in.playing.id)))
         next = &q;
     if (next == nullptr) {
+      // The last buffer ended: id 0, flagged. The game takes a buffer off its list only when the
+      // flag is set and the id reported is another one (0x004A05D4, 0x004A3C8C-0x004A3D20), and
+      // its own ids skip 0 (0x004A0704), so 0 ends them all. Without it a sound that waits for
+      // its sample's end never ended: two of them filled the voice player (at most 2 sounds) and
+      // Link fell silent (open point 20, recording 20261217-173622, L at frame 34514).
+      // ASSUMPTION: the DSP reports 0 with the flag here; flips if a 3DS is seen to report the
+      // last buffer's id, or no flag, after its end.
       in.has_buffer = false;
       in.position = 0;
+      in.buffer_id = 0;
+      in.buffer_id_dirty = true;
       return false;
     }
     next->pending = false;
