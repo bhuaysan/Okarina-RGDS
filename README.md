@@ -3,45 +3,47 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/device-Anbernic%20RG%20DS-8b8ed8?style=flat-square" alt="Device: Anbernic RG DS">
+  <img src="https://img.shields.io/badge/devices-RG%20DS%20%C2%B7%20RG%20DS%20Plus%20%C2%B7%20RG%20DDS-8b8ed8?style=flat-square" alt="Devices: Anbernic RG DS, RG DS Plus, RG DDS">
   <img src="https://img.shields.io/badge/status-pre--release-a5a7ae?style=flat-square" alt="Status: pre-release">
-  <img src="https://img.shields.io/badge/frame%20rate-30%20fps-8b8ed8?style=flat-square" alt="Frame rate: 30 fps">
+  <img src="https://img.shields.io/badge/frame%20rate-30%20%2F%2060%20fps-8b8ed8?style=flat-square" alt="Frame rate: 30 or 60 fps">
   <img src="https://img.shields.io/badge/game%20data-none%20included-a5a7ae?style=flat-square" alt="Game data: none included">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8b8ed8?style=flat-square" alt="License: GPL-3.0-or-later"></a>
 </p>
 
-A native port of *The Legend of Zelda: Ocarina of Time 3D* for the Anbernic RG DS.
+A native port of *The Legend of Zelda: Ocarina of Time 3D* for the Anbernic RG DS, RG DS Plus and RG DDS.
 
 The game code runs directly on the device. It is not an emulator. This project contains no game data.
 
 ## Status
 
-Pre-release. The game runs on the RG DS with picture, sound, saves and save states. Nobody has played it from start to end on this port yet, so some places and effects are not tested.
+Pre-release. The game runs on the RG DS, the RG DS Plus and the RG DDS with picture, sound and saves. Nobody has played it from start to end on this port yet, so some places and effects are not tested.
 
 If the game uses a graphics effect that the port does not have yet, the port leaves that effect out and shows a short note. The game continues.
 
 ## Features
 
 - Both screens. The bottom screen is a touch screen.
-- 30 fps.
-- 2× resolution.
-- The top screen uses the full panel.
-- Aim by motion (gyro).
-- Save states.
-- Saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game.
+- 60 fps on the RG DDS: the port draws a picture in between each two of the game's own. The RG DS and the RG DS Plus run at 30 fps. "Pictures a second" in the in-game menu switches between 30 and 60.
+- 3× resolution on the RG DDS, 2× on the RG DS and the RG DS Plus.
+- The top screen uses the full panel. On the RG DS and the RG DS Plus the view is widened to 4:3; the RG DDS's top panel has the 3DS screen's own shape.
+- Aim by motion (gyro) on the RG DS and the RG DDS. The RG DS Plus has no motion sensor.
+- Save states on the RG DS.
+- On Android, saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game. On the RG DS Plus, saves are in `/data/okarina`.
 
 ## What you need
 
-- An Anbernic RG DS. Other devices are not supported.
+- An Anbernic RG DS or RG DDS with its Android, or an RG DS Plus with BananaOS. Other devices are not supported.
 - Your own copy of the game, decrypted, as a `.cci` or `.3ds` file: the US version (Rev 1), the European version or the Japanese version. Make this file from your own game card with your own 3DS.
-- 1.5 GB of free storage.
+- 1.5 GB of free storage for the build on Android.
 
 `.cia` and `.cxi` files are not accepted. The game uses the language of your device if your version has it: English, French or Spanish in the US version; English, French, German, Italian or Spanish in the European version. If your version does not have it, the game is in English. The Japanese version is always in Japanese. The builder can set a fixed language instead, and "Game language" in the in-game menu changes it on either handheld; a change takes effect the next time the game starts. On the RG DS Plus the game is in English until you choose another language there.
 
 ## Install
 
+### RG DS and RG DDS
+
 1. Download the builder APK from the Releases page.
-2. Install the builder on the RG DS.
+2. Install the builder on the handheld.
 3. Make a folder with the name `Okarina-RGDS` in the device storage.
 4. Copy your game file into this folder.
 5. Open the builder. Android asks for two permissions. Allow them:
@@ -51,6 +53,17 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 7. Confirm the install. The game is now an app.
 
 You can remove the builder after the install.
+
+### RG DS Plus
+
+1. Download `Okarina.sh` from the Releases page.
+2. On a computer, copy `Okarina.sh` and your game file into the folder `roms/3ds` on the handheld's card.
+3. On the handheld, open the "Nintendo 3DS" shelf, start "Okarina" and press A when it says it is installed. The menu restarts.
+4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file and takes a few seconds longer.
+
+Hold the home key for 1.5 seconds to go back to the menu. Save in the game first.
+
+To update, copy the newer `Okarina.sh` over the old one and start "Okarina" again. Your saves stay. To uninstall, start "Okarina" and press Y; your saves stay in `/data/okarina`.
 
 ## Controls
 
@@ -66,7 +79,7 @@ L3 and R3 are the stick clicks. There is one save state. A new one replaces the 
 
 ## Settings
 
-Open **Okarina RGDS Settings** in the app list. You can change these settings:
+On the RG DS and the RG DDS, open **Okarina RGDS Settings** in the app list. You can change these settings:
 
 - Resolution. A larger size can cost speed; the menu says so.
 - Top screen: full panel, or the 3DS shape.
@@ -76,6 +89,8 @@ Open **Okarina RGDS Settings** in the app list. You can change these settings:
 A change applies at the next start of the game.
 
 You can also set these in the builder and build again. The game installs as an update. Your saves stay.
+
+On the RG DDS the settings screen still says 2× and 4:3 for what is 3× and the panel's own shape there.
 
 ## Problems
 
@@ -120,7 +135,7 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
    python3 builder/oot3d-builder build --rom game.cci --out okarina.apk
    ```
 
-4. Install the game APK on the RG DS:
+4. Install the game APK on the handheld:
 
    ```bash
    adb install -r okarina.apk
