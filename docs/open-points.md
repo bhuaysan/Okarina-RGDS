@@ -5,15 +5,16 @@ here.
 
 1. The Plus passes its rate criterion P1 since the evening of 2026-12-16
    (`v0.0.1-204-gc5d4337-dirty`, `docs/architecture/09-performance.md`, "P1 again"): 9 of 9 counted
-   runs locked, guest frame 5109 of `boss` at most 1 refresh late. Open:
+   runs locked, guest frame 5109 of `boss` at most 1 refresh late. The build of `main` repeated it on
+   2026-12-17 (`v0.0.1-214-gb929d42`, on battery), 9 of 9 again. Open:
    - Programs are held only for places the device has drawn before. A first visit loads them in the
      draw, so frame 5108 would take about 6 ms longer there; that was locked in most runs, not all.
    - The moved cadence (`ontime.h` `Slip`) also runs on the RG DS and is not measured there. Nor is
      the new ETC1 decode, which is tested on arm64 only.
 2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
-   then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
-   half a minute". That is a replay's result; the maintainer has not played a first start on
-   the device yet.
+   then played locked (P5 passes; it was about 50 s on 2026-12-13). On 2026-12-17 it was 12 s. The
+   text still says "about half a minute". That is a replay's result; the maintainer has not played
+   a first start on the device yet.
 3. The Linux build is the player's mode since 2026-12-14: a draw the renderer cannot make is
    left out, told once per kind (log line, a log in the game folder's `logs/`, a line over the
    top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
@@ -117,6 +118,7 @@ here.
 11. Closed on 2026-12-16: the Plus passes its heat criterion P2, on the charger (the build before
     point 1's last changes) and on battery (with them, at full brightness). All twelve replays locked,
     the CPU sensor at most 64.4 °C, nothing throttled (`docs/architecture/09-performance.md`).
+    The build of `main` passed on battery again on 2026-12-17; the charger was not repeated with it.
 12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
@@ -151,6 +153,10 @@ here.
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
     In the 12 runs of P1 that evening no second had more than 3.8 ms there, so it is rare, not gone.
+    On 2026-12-17 two of 19 runs had such a second: 39.5 ms in a `boss`, which stayed locked, and
+    141.2 ms with 0.5 ms of CPU in the second `kokiri` of the chain on battery. There frame 19680
+    came 5 and 6 refreshes late and the sound had an underrun of 22 frames, so that run is not
+    locked. It is the only run of that round that is not.
 17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
@@ -184,8 +190,8 @@ here.
     `END FAIL`, the only one of 268 kept runs. Such a flip is now tried again every 2 ms for up to
     100 ms (`app/linux/kms.cpp`, `flip_loop`). On the Plus (`v0.0.1-208-g997a783-dirty`) 40 short starts
     ended `END ok`; in the 28th the flip of frame 2 on DSI-1 was busy once and taken 2.3 ms later.
-    One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 is judged again by the next
-    acceptance round.
+    One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 passes in the acceptance round of
+    2026-12-17: 19 of 19 runs clean, none with a busy flip.
 19. The picture in between (`--lever 1024`, 2026-12-17) is a prototype, off by default
     (`docs/architecture/04-native-execution.md`, "Picture-in-between lever"). The app passes it on
     and queues its pictures one refresh apart. On the RG DDS a replay of a played recording showed
