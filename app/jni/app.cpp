@@ -514,8 +514,12 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 }
 // ROADMAP item 111 (docs/spikes/S22-frame-divider.md): the guest's lever bit 2 (runtime/hle/ipc.h
 // kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
-constexpr unsigned kGuestLeverDivider1 = 1u << 2;
-int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) != 0 ? 1 : 2; }
+// So does bit 10 (kLeverInterp, docs/architecture/04-native-execution.md "Picture-in-between
+// lever"): a picture in between at one VBlank, the step's own at the next.
+constexpr unsigned kGuestLeverDivider1 = 1u << 2, kGuestLeverInterp = 1u << 10;
+int64_t picture_spacing(unsigned lever) {
+  return (lever & (kGuestLeverDivider1 | kGuestLeverInterp)) != 0 ? 1 : 2;
+}
 // The spacing of one new picture with Start::pace 1: its distance in guest VBlanks from the
 // picture queued before it on its screen (`distance`, the frames between them: one frame record
 // per VBlank pair, ontime.h), when that is 1 to 3; else `spacing` (the cadence's, above). D31 (1)
@@ -751,7 +755,7 @@ struct DisplayClock {
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
                  "timing or swap interval 1)"
         : picture_spacing(unsigned(g_opt.lever)) == 1
-            ? "queued one refresh apart on the display's clock (guest lever divider 1)"
+            ? "queued one refresh apart on the display's clock (guest lever divider 1 or interp)"
             : "queued two refreshes apart on the display's clock");
   }
   // Round 130: before the swap of a picture on screen i, when queueing: the refresh it goes to

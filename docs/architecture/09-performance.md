@@ -383,7 +383,7 @@ to make the pictures in between: draw matching, matrix blending and one more pic
 That is a large new class of errors. The maintainer chose 30 fps at 2x instead.
 
 Since 2026-12-17 a prototype makes the pictures in between in the guest instead
-(`--lever 512`, [Native execution](04-native-execution.md#picture-in-between-lever)): the game's own
+(`--lever 1024`, [Native execution](04-native-execution.md#picture-in-between-lever)): the game's own
 draw runs a second time with blended matrices. It is for a device with room to spare, not for the
 two above. Its cost over the boss recording on the host, without and with the lever. The guest is
 the 64-bit one under QEMU, so its times compare with each other and not with a device's:
@@ -397,7 +397,27 @@ the 64-bit one under QEMU, so its times compare with each other and not with a d
 | frame record, frames 10001-12000 | 449 KB | 855 KB |
 | replay's draw time | 6.0 s | 11.2 s |
 
-The render thread's work nearly doubles. No device has been measured.
+The render thread's work nearly doubles.
+
+On the RG DDS (2026-12-17, one build, the played recording `recordings/20261217-001428` replayed,
+301 s window from guest frame 1209, lever 0 against 1024, two runs with the lever; `main` before
+the app knew the lever gave 29.92 fps and 99.50 % on time in the same replay):
+
+| | without | with (two runs) |
+| --- | --- | --- |
+| pictures a second, mean | 29.91 | 59.49 and 59.50 |
+| frame time p50 / p95 / max | 33.9 / 40.5 / 128 ms | 16.6 / 21.2 / 123 and 16.6 / 21.8 / 131 ms |
+| top pictures on time (against the guest's VBlanks) | 99.44 % | 99.58 and 99.68 % |
+| top intervals of 4 or more refreshes | 21 | 13 and 16 |
+| draws a guest frame | 75.4 | 145.6 |
+| render thread's work a frame, without the display, p50 / p95 | 1.0 / 13.7 ms | 3.8 / 8.4 and 3.8 / 8.2 ms |
+| GPU time a frame (timer queries) | 0.57 ms | 1.04 and 1.02 ms |
+| silence | none | none |
+| RSS app / guest | 364 / 103 MB | 362-366 / 103 MB |
+
+The guest's own time a frame (its MEASURE lines, frames 10001-19200) was 5.17 ms without and 4.90
+and 4.93 ms with the lever: the 6.6 ms a picture in between of the host did not show there, and why
+is not known.
 
 ### Dynamic resolution: out
 

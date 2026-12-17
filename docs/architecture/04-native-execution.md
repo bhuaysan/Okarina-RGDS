@@ -405,7 +405,7 @@ synthetic test program, is left alone.
 | Poll yield | `0x00494BE4` | always | A polling loop calls into the scheduler on each pass |
 | Frame divider (lever 4) | `0x0041AF74`, `0x003FD3C4` | `--lever 4` | The game draws at each VBlank instead of each second one |
 | Full panel (lever 8) | `0x00478F30`, `0x00478FD8`, `0x0047905C` | `--lever 8` | The camera shows more of the scene above and below |
-| Picture in between (lever 512) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 512` | Each step of the logic is drawn twice; USA Rev 1 only |
+| Picture in between (lever 1024) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 1024` | Each step of the logic is drawn twice; USA Rev 1 only |
 
 ### Poll yield
 
@@ -461,7 +461,8 @@ explains the renderer side. The guest prints `guest: lever panel` when the full 
 
 ### Picture-in-between lever
 
-A prototype, off by default and not wired into the app. The logic still steps at 30 Hz. Each step
+A prototype, off by default: lever bit 10 (`--ei lever 1024` in the app, which then queues the
+pictures one refresh apart). The logic still steps at 30 Hz. Each step
 is drawn twice: first with the camera and the model matrices half way between the last step and
 this one, then as the game draws it. The top screen gets a picture at every VBlank.
 
@@ -589,5 +590,5 @@ with exit code 137 and no named line.
 - `runtime/guest/main.cpp`: start sequence, poll yield, the divider, panel and picture-in-between levers
 - `runtime/hle/svc.cpp`: fault handler and its line, `hle_init()` system page fields
 - `runtime/hle/interp.cpp`: the picture in between
-- `runtime/hle/ipc.h`: lever bits 4, 8 and 512
+- `runtime/hle/ipc.h`: lever bits 4, 8 and 1024
 - `tools/run-guest.sh`: pid namespace, time limit, no core files

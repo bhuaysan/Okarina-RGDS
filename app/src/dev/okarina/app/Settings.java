@@ -38,7 +38,9 @@ final class Settings {
                                           "gyroinvert", "counter", "lang"};
     private static final int[] DEFAULT = {-1, -1, 1, 1, 100, 0, 0, 0};
     private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0, 0};
-    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1, 5};
+    // lever: bits 0 to 10, the renderer's and the guest's (runtime/pica/replay/pipeline.h
+    // kRendererLevers, runtime/hle/ipc.h kLevers*); 10 is the picture in between.
+    private static final int[] MAX = {2, 2047, 1, 1, 1000, 3, 1, 5};
     // The language setting's values (0 the device's, then 1-5).
     static final int LANGUAGES = 6;
 

@@ -284,7 +284,7 @@ Differs from the design above:
   (package, no `debuggable`, the activity by its full class name), not a second file.
 - `settings.properties` is checked: a value outside its range, not a whole number, or a key that
   is no setting refuses the start by name on the lower panel (the run does not start). Ranges:
-  native 0-2, lever 0-255, audio 0-1, gyro 0-1, gyrosens 1-1000, gyroinvert 0-3, counter 0-1,
+  native 0-2, lever 0-2047, audio 0-1, gyro 0-1, gyrosens 1-1000, gyroinvert 0-3, counter 0-1,
   lang 0-5. The key is `lang`, not `language`: `language` is the start's string extra, the
   guest's `--language` itself, and an extra of a settings key must be a whole number.
   Extras keep their old leniency.
