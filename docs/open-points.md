@@ -204,8 +204,11 @@ here.
       second and 426930 audio frames of silence. The render thread is the limit, and the guest's
       own lateness check did not see it. Since then a full frame queue leaves the picture in
       between out for 8 steps: `boss` 97.14 % on time, 14136 frames of silence, 74 % of its steps
-      blended; `hyrule` 99.29 %, 92 % blended (one replay each). Not yet at the acceptance's
-      level; a sign that comes sooner than a full queue would help. The RG DS has not run it.
+      blended; `hyrule` 99.29 %, 92 % blended (one replay each). Since then the render thread's
+      CPU share is the sooner sign: `boss` 97.6 % on time, no silence, 7 pictures 2+ late;
+      `hyrule` 99.7 %, about 70 % blended (two replays each). The rest of the late pictures come
+      from the flip and the queue margin at one refresh apart, not from the CPU or, on the
+      average, the GPU. That present path is the next step. The RG DS has not run it.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.

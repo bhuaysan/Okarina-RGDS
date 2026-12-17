@@ -474,6 +474,34 @@ scene that keeps time. 3 keeps them where the Plus has room and catches the boss
 speed, but not all of its late pictures. Two replays of the same build (backlog 2, 8 steps) showed
 6972 and 8062 top pictures in `hyrule`, so one replay each is a coarse comparison.
 
+A sooner sign than the full queue: the app writes its render thread's CPU time to the boundary
+(`app_busy_us`, layout 11) after each frame, and the guest leaves the picture in between out while
+that thread used 90 % or more of the last four steps. A share of wall time did not work: the
+render thread waits in its swap for a buffer the display still holds, and that share put 1739 of
+`hyrule`'s 6882 steps at 90 % or more in a replay that kept time, leaving 13 % of them blended.
+With the pictures one refresh apart the app also no longer presents a screen whose picture has not
+changed: the bottom screen in about 3000 to 3500 frames of a replay, about 0.6 ms each. The same
+build twice, `--lever 1080`:
+
+| | queue only | CPU share and queue, run 1 | run 2 |
+| --- | --- | --- | --- |
+| hyrule: steps with a picture in between | 92 % | 69 % | 74 % |
+| hyrule: top pictures on time | 99.29 % | 99.70 % | 99.69 % |
+| boss: steps with a picture in between | 74 % | 69 % | 70 % |
+| boss: top pictures on time | 97.14 % | 97.64 % | 97.57 % |
+| boss: 2 or more refreshes late | 18 | 7 | 7 |
+| boss: silence (audio frames over the run; in the window) | 14136 | 4001; 0 | 4001; 0 |
+
+The boss fight's CPU share sat mostly at 40 to 70 %, so its remaining late pictures are not the
+render thread's CPU. The GPU is not it either on the average: with Panfrost's profiling switched
+on for two replays (`/sys/bus/platform/devices/fde60000.gpu/profiling`, back to 0 after), the
+engines' times in the app's `fdinfo` gave the fragment engine 40-58 % of each 10 seconds with the
+lever and 25-43 % without, the vertex-tiler 13-33 % and 7-20 %. The late pictures' causes (the
+LATE lines) were the flip (46 and 40 %) and the queue margin (37 and 41 %), not the render (5 and
+7 %): at one refresh apart the present path's margins are what is left. The GL timer queries are
+no help on the Plus: they read 0.01 ms a frame, and with them on even `--lever 56` fell to 93.37 %
+on time.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out
