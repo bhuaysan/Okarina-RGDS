@@ -451,6 +451,9 @@ It changes nothing else, so a replay with it plays as one without it.
   stops, queues or switches it, at the audio frame counted from the DSP's start. `emb` is the
   physical address of a new embedded buffer, 0 if there is none. The same sample address is the
   same sound, so a sound can be followed through a run by its address.
+- `dspgain <frame> in <input> addr <address> gain <l a> <r a> <l b> <r b> aux <bus 0> <bus 1>`:
+  after an input's gains or embedded buffer changed, the mix-0 gains as the mixer will use
+  them and the first gain of each aux bus. A sound that starts but is not heard shows here.
 - `dspbusy <frame> active <n> playing <n> looping <n> <input>:<address>[L] ...`: once every
   205 audio frames (about a second), the inputs playing and their buffers, `L` for a looping one.
 

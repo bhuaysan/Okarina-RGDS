@@ -207,40 +207,19 @@ here.
     no sound any more, no voice with the sword and the like. The maintainer judges it independent
     of the picture in between. The play's recording is `files/recordings/20261217-114020` on the
     device (ASSUMPTION: this is the run where it happened; flips if the maintainer names another).
-    Reproduced on the host on 2026-12-17: the recording replayed to its end (95724 frames, the GX
-    fingerprints the app's) with `OKARINA_DSP_TRACE` (`docs/architecture/07-audio.md`, "Tracing
-    the voices"). After a B press the sword's samples (`0x21491D10`, `0x21490770`, `0x21490CD0`,
-    `0x21464E30` and others) started in 68 of 150 presses in minutes 7 to 19, in none of the 62
-    presses from minute 20 on. The last one started at guest frame 71016; just before, shield
-    and target (R+L) with A were held.
-    - Not the translator: the 32-bit and the 64-bit guest gave the same WAV, byte for byte
-      (326339 audio frames), so the RG DS and the Plus would lose the sound alike.
-    - Not the picture in between: `--lever 0` gave the same trace of voice starts.
-    - Not the DSP: no STOP, all 24 inputs started sounds to the end, and in minute 25 a mean of
-      5 played. The game no longer asks for those sounds.
-    The trigger, found on the host on 2026-12-17 by replaying the recording with parts of its
-    input taken out (from the boot, or from savestates at frames 70900 and 73700): three things
-    together, each of them needed.
-    - The lower screen's view button touched at frame 73634, (31, 31): first-person view.
-    - One short press of L in that view, frame 74561, held into L+X at 74584. Without it (L
-      taken out of 74540-74600) the sound stays. Not needed: the L before it (74523-74555), L
-      after 74600, X and L+X, Y, the B at 74371.
-    - Motion in the view before that press, frames 73640-74400: gyro or gravity, either one is
-      enough. Without both there the sound stays; without one of them it is lost.
-    The game sends no Enable or Disable of the accelerometer or the gyroscope in frames
-    70900-76100, so HID switches nothing there.
-    The maintainer's third attempt (`20261217-162821`: touch, 29 s of looking around with
-    motion, L held 81 frames, then B) kept the sound too, so the condition is narrower.
-    Memory compared on the host: the words that differ alike between the silent run and the
-    runs with sound, at frames 74700 and 75500. The 28 in the image's data and 31 scattered in
-    the heap, set to the values with sound in the silent state, leave B silent; the rest lies in
-    one heap block, 0x0828C000-0x08291FFF, whose objects the two runs laid out differently
-    (setting it whole crashes the game, which is the patch's doing, not the port's).
-    The touch alone does not do it (the same button at 13.98 minutes, sound after it), nor the
-    buttons without the motion. The game then no longer starts the sword's sounds, also in the
-    Deku Tree. The maintainer's attempt on the RG DDS (2026-12-17, `20261217-154626`: touch,
-    then L+Y about 20 times with strong motion, no B or X before) kept the sound, and so did a
-    second (`20261217-155543`: touch, then L+X for 10 frames, Y, B). Open: whether the game does the same on a 3DS (a game bug) or only with our HID's
-    motion (`runtime/hle/ipc_hid.cpp`: gravity per frame, the gyro's turn as ring entries of at
-    most 2000 with the rest carried). ASSUMPTION: a port bug; the same steps in Azahar with sound
-    after them would support it, silence there would prove it wrong.
+    Its replay on the host (2026-12-17, 95724 frames, the app's GX fingerprints) does not show it:
+    - With `OKARINA_DSP_TRACE` (`docs/architecture/07-audio.md`, "Tracing the voices") Link's
+      sword and voice samples (`0x21491D10`, `0x21490770`, `0x21490CD0` and others) start after
+      B presses through the Deku Tree, and with the Deku Stick in the fight against its boss, with
+      the same gains from minute 4 to minute 21 (`0x21491D10` about 0.16, `0x21490770` 0.11).
+    - The B presses after that without them fall into a dialog (frames 72095-72400), the boss's
+      introduction (74371), the text of the heart container (75981, 76011) and the stone's cutscene
+      (minute 25): pictures of the replay (`pica-replay`) show no swing there. An earlier reading
+      of these presses as a silent Link, and the trigger drawn from replays with keys taken out
+      (the view button, motion, L), was wrong: those replays changed the course of the play.
+    - The 32-bit and the 64-bit guest give the same WAV, byte for byte, and `--lever 0` the same
+      voice trace, so the game's mix on the device had Link's sounds as the host's has.
+    Three attempts on the RG DDS that afternoon did not make Link silent.
+    Open: where the sound was lost if this is the run - after the guest's mix, in the app's
+    output on the RG DDS - or which run it was. A mark at the moment (the app's L3, `# mark` in
+    the recording) would say where to look.
