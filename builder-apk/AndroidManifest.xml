@@ -16,7 +16,7 @@
      both are the app's classes (package dev.okarina.app), compiled in by build.sh; singleTop:
      the installer's status intents reach the running screen's onNewIntent. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.okarina.builder" android:versionCode="1" android:versionName="0.1">
+    package="dev.okarina.builder" android:versionCode="2" android:versionName="0.0.2">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
