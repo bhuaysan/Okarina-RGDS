@@ -197,6 +197,18 @@ final class Settings {
         return value[index(key)];
     }
 
+    // The value a start hands the native side. The builders and the settings screen write the
+    // defaults as numbers, native 2 (2x) and lever 24 (4:3 on), which are the RG DS's. They stand
+    // for "the device's default" there, so they go on as -1 and app.cpp's resolve_native and
+    // resolve_lever choose: the same 2 and 24 on the RG DS, the panels' size and no panel view on
+    // the RG DDS, whose top panel is not 4:3. Any other choice, and every extra, goes on as it is.
+    int forStart(String key) {
+        final int v = get(key);
+        if (from(key).equals(EXTRA)) return v;
+        if (key.equals("native") && v == 2 || key.equals("lever") && v == LEVER_ASPECT) return -1;
+        return v;
+    }
+
     String from(String key) {
         return source[index(key)];
     }

@@ -42,6 +42,10 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
    | Frame counter on R3 | off, on | `counter` |
    | Game language (if the version has it, else English) | the device's, English, French, German, Italian, Spanish | `lang` = 0 / 1-5 (cfg:u's byte) |
 
+   `native` 2 and `lever` 24 mean the device's default to the app (`Settings.java`, `forStart`): 2x
+   with 4:3 on the RG DS, 3x in the 3DS's shape on the RG DDS, whose top panel is 5:3. So 2x and 4:3
+   cannot be had on the RG DDS by a setting; Panel is 3x there too, and 3DS is 1x.
+
    Pacing, placement and debug values (`interval`, `skip`, `place`, `profile`, …) are not offered.
    The defaults are D46/D47's.
 

@@ -1236,7 +1236,7 @@ public final class Main extends Activity {
               romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               cfg.get("counter"), i.getIntExtra("place", PLACE),
-              cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
+              cfg.forStart("lever"), cfg.forStart("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
               text(i, "language", Settings.languageCode(cfg.get("lang"),

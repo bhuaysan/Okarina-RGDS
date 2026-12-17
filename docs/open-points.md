@@ -159,7 +159,8 @@ here.
     0.5 MB larger. The RG DS takes the 32-bit guest and runs as before (`boss` 99.37 %, `hyrule`
     99.61 % on time, one run each). On the RG DDS the app picks the 64-bit one: the developer APK
     replayed a played recording there on 2026-12-17 to `END ok`, 325 s with 99.41 % of the top
-    pictures on time and no silence.
+    pictures on time and no silence. A game built with the builder's default settings started there
+    the same day to its title, at 3x.
     The app's part is in since 2026-12-17: which display shows which screen, 60 Hz composition, the
     size of the picture, the sensors' axes. The maintainer played it on the RG DDS on 2026-12-16.
     The RG DS runs as before: replays in the developer app, the app before against the app with the
@@ -179,5 +180,4 @@ here.
     "Internal resolution"), and its instanced effects no longer stall the render thread (there,
     "Vertex fetch and draws"). The maintainer played that for six minutes and found it smooth.
     Open: savestates in the app there (checked on the host only), its documentation, and the
-    builder's settings: it always writes `native=2` and `lever=24`
-    (`builder/oot3d_builder/settings.py`), so a built game does not get the 3x there.
+    words of the builders and the settings screen, which say 2x and 4:3 for what is 3x and 5:3 there.

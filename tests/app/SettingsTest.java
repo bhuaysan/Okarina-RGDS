@@ -100,6 +100,22 @@ public final class SettingsTest {
         check(line.contains("native 2 (extra)") && line.contains("lever 8 (file)") && line.contains("gyro 1 (default)"),
               "the settings line: " + line);
 
+        // What a start hands on: the written defaults as -1 (the device's own), the rest as it is.
+        final Settings written = Settings.resolve(null, props("native", "2", "lever", "24", "gyrosens", "24"));
+        check(written.get("native") == 2 && written.get("lever") == 24 && written.forStart("native") == -1
+                  && written.forStart("lever") == -1 && written.forStart("gyrosens") == 24,
+              "the builder's 2x and 4:3 are not handed on as the device's default");
+        final Settings chosen = Settings.resolve(null, props("native", "1", "lever", "0"));
+        check(chosen.forStart("native") == 1 && chosen.forStart("lever") == 0
+                  && Settings.resolve(null, props("native", "0")).forStart("native") == 0
+                  && Settings.resolve(null, null).forStart("native") == -1,
+              "a choice is not handed on as it is");
+        final Map<String, Object> given = new HashMap<>();
+        given.put("native", 2);
+        given.put("lever", 24);
+        check(Settings.resolve(given, null).forStart("native") == 2 && Settings.resolve(given, null).forStart("lever") == 24,
+              "an extra is not handed on as it is");
+
         // The settings screen (item 144 slice 4): what a file means on the screen ...
         Settings dflt = Settings.resolve(null, null);
         check(dflt.resolution() == 2 && dflt.aspect() && dflt.sensitivity() == 100,
