@@ -116,7 +116,8 @@ elif [ "$okarina_pick" = 1 ]; then
 else
   oldext=$cext_set; added=$(printf '%s' "$new" | wordset); bpick=$cpick_set; oldpick=$cpick
 fi
-{ echo "ours=$pick"; [ "$bpick" = 1 ] && echo "oldpick=$oldpick"; echo "oldext=$oldext"; echo "added=$added"; } >"$state.okarina-tmp"
+# printf, not echo: a card's pick may hold backslashes, and some shells' echo rewrites them (dash).
+{ echo "ours=$pick"; [ "$bpick" = 1 ] && printf 'oldpick=%s\n' "$oldpick"; echo "oldext=$oldext"; echo "added=$added"; } >"$state.okarina-tmp"
 mv "$state.okarina-tmp" "$state"
 [ -f "$conf" ] || : >"$conf.okarina-new"
 src=$conf; [ -f "$conf" ] || src="$conf.okarina-new"
