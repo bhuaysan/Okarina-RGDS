@@ -611,6 +611,11 @@ render thread instead of 90 %) was tried in two replays each and gave nothing be
 With `--lever 56` (30 pictures) the same build had `boss` at 99.69 % and `hyrule` at 99.92 % on time,
 2 and 0 pictures 2 or more late, and no silence in the window (one replay each).
 
+On the RG DDS (the recording `20261217-001428`, a 301 s window, one replay each, the app of
+2026-12-17 first): 99.47 and 99.59 % of the top pictures on time, 31 and 12 pictures left out for a
+newer one over the run, 18218 and 0 audio frames of silence. The first run had one frame of 322 ms
+that the second did not, so its silence may be that frame's and not the old code's.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out

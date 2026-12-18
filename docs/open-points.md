@@ -229,7 +229,7 @@ here.
     and queues its pictures one refresh apart. On the RG DDS a replay of a played recording showed
     59.5 pictures a second against 29.9 without it ([Performance](architecture/09-performance.md)).
     Open:
-    - Nobody has played it. Particles, effects with their own vertices, texture animations and the
+    - Particles, effects with their own vertices, texture animations and the
       HUD still change at 30 Hz. Whether that shows in motion has not been judged.
     - The Plus does not hold it (2026-12-17, replays, [Performance](architecture/09-performance.md)):
       `hyrule` 99.12 % of the top pictures on time, `boss` 93.49 % with the game at 57.1 VBlanks a
@@ -247,8 +247,15 @@ here.
       99.5 % after; `hyrule` 96.3 and 99.5 % (two replays each after). What is left is the render
       thread: 69 % of `boss`'s steps and 39 % of `hyrule`'s have a picture in between, the rate
       changes between 60 and 30 some 360 and 870 times in a replay, and `boss` loses 80 to 130 ms
-      of sound at seconds 160 to 162. Nobody has played this build, and the RG DDS, which has the
-      same code at 60, was not run with it.
+      of sound at seconds 160 to 162. The maintainer played it on the Plus at 60 the same day
+      (16 minutes, 46 % of the steps with a picture in between, no silence after the first 10 s) and
+      was not bothered by the changes of rate. On the RG DDS one replay each of the recording above:
+      99.47 % of the top pictures on time with the app of 2026-12-17, 99.59 % with this one.
+    - On the RG DDS the bottom screen, which has a new picture every second VBlank, shows about one in
+      twelve of them a refresh late and as many early at 60 (83 % on time, 2026-12-18, the same before
+      the change). ASSUMPTION: Android queues it one refresh after its last picture (`Start::pace`
+      0), where the Plus counts the guest's VBlanks; a replay there with pace 1 that keeps 83 %
+      proves it wrong.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
