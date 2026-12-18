@@ -94,14 +94,28 @@ here.
    ran smoothly. That run's log counts 25 ms of silence after the first 10 seconds, all between
    seconds 110 and 120, and none after (`build/plus-runs/20261215-002016-gfx-2x-played`); its
    replay counts 24 ms, in seconds 187 and 188.
+   The limit in the lightning was not the GPU (2026-12-18,
+   `docs/architecture/09-performance.md`, "The lightning on the RG DS Plus"): its jobs take under
+   half of a second there, and the long waits in `eglSwapBuffers` fall in seconds with few draws,
+   where the render thread is early. The render thread's own work was the limit: 845-856 ms of a
+   second in the eight seconds with the most draws, 14000 a second. The Plus now joins repeats
+   that come in turn as the RG DS does, and the same seconds take 728-742 ms (three replays each,
+   one build, `--lever 120` against `56`); no replay had silence. On the host 268 frames of the
+   recording differ by it, one pixel in each of the fourteen compared, the case the maintainer
+   accepted for the RG DS.
+   The heat (the same section's "The RG DS Plus"): the fight's replay four times without a pause,
+   20.4 minutes on the charger, reached 68.8 °C and was not throttled. With the CPU's clock capped
+   as the thermal steps cap it, the game keeps its sound at 1416 MHz (1.09 s of silence before the
+   change) and loses 1.49 s of 270 at 1104 MHz (5.42 s before). The GPU's clock on demand was
+   tried and dropped: no cooler, more late pictures.
    Open:
-   - The GPU is still at its limit in the lightning (the render thread waits 248-406 ms a
-     second in `eglSwapBuffers` there), so the margin is small: the played run and its replay
-     each lost about 25 ms of sound in one such second, which the maintainer did not hear.
-   - BananaOS throttles the CPU at 70 °C and the fight ends at 66-70 °C
-     (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
-     of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
-     11500-12800 draws. What the temperature is after a long played session is not measured.
+   - The maintainer played this build on the Plus on 2026-12-18 for 7.8 minutes and found nothing
+     wrong: 100 % of real time, no silence after the first 10 s, 68.75 °C at most, not throttled
+     (`build/plus-runs/20261218-021529-lightning-played`). Whether that round reached the
+     lightning is not established.
+   - 68.8 °C is 1.2 °C under the first trip point, in a room whose temperature nobody read. A
+     session of hours, or a warm room, is not measured. At 1104 MHz, the fourth step, the sound
+     still breaks.
 10. The first start on the RG DS and the pairs linked in play. The first start links the 1080 stage
    programs in 18 s (9.4 minutes with the pairs before play), and the pairs link in play
    (`docs/architecture/06-graphics.md`, "The pairs, linked in play"). Nine replays from empty caches
@@ -164,6 +178,11 @@ here.
     141.2 ms with 0.5 ms of CPU in the second `kokiri` of the chain on battery. There frame 19680
     came 5 and 6 refreshes late and the sound had an underrun of 22 frames, so that run is not
     locked. It is the only run of that round that is not.
+    The same place again on 2026-12-18 (`plus-lightning-gpu`, the third of three `kokiri` replays):
+    frame 19678 came 5 refreshes late with 0.5 ms in the log's writes in that second. The guest
+    published it 60 ms after it was due (the `LATE` line's cause is `guest`, and the guest's log has
+    no `STALL` line for it), while the render thread waited 572 ms of the second for frames. So at
+    this place the log is not the only cause; what holds the guest there is not known.
 17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is

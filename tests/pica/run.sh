@@ -613,6 +613,18 @@ for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triang
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the slots and PICA_REPLAY_SINGLE=1"; same=0; fail=1; fi
 done
 [ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (6 synthetic recordings)"
+# The slots with separable programs (bit 5 of the lever, the RG DS Plus): the slots' own cases.
+for t in slots slots_edges; do
+  set +e
+  out=$(PICA_TEST_SEPARABLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_$t" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'the programs are separable' &&
+     [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $t" ] && ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $t with separable programs"
+  else
+    echo "FAIL: pica test $t with separable programs (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+  fi
+done
 # Round 285 (D63): the four 3.2 calls are made only through glcompat (the extension's on 3.1).
 # pipeline.cpp's glCopyImageSubData is in a path no draw reaches any more (nothing sets
 # Combiner::unknown_alpha since round 238), so no test could tell its revert; this does.

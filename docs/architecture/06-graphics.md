@@ -236,7 +236,9 @@ The renderer makes one GL draw call per PICA200 draw, with one exception. The ga
 draws the same thing many times in a row, and only the vertex shader's float uniforms change. The
 light ball and light arrow hits in the Ganondorf fight draw about 250 such quads per picture. The
 renderer joins these repeats into one instanced draw, up to 32 instances. Each instance reads its
-own float uniforms from a uniform buffer.
+own float uniforms from a uniform buffer. Up to four such draws are held at once, so repeats that
+come in turn (A B C A B C) join too; since 2026-12-18 also with the Plus's separable programs
+([Performance](09-performance.md), "The lightning on the RG DS Plus").
 
 ### Vertex shaders, translated at run time
 
@@ -664,7 +666,9 @@ by side.
 
 One accepted example: several held draws (below) can reorder opaque draws. Where two meshes meet
 at equal depth, one or two pixels a frame can change. In the Ganondorf recording, 37 of 15451
-frames differ. The maintainer accepted this after looking at them.
+frames differ. The maintainer accepted this after looking at them. The Plus draws this way since
+2026-12-18; a played fight of 18001 frames has 268 such frames there, one pixel in each of the
+fourteen compared.
 
 ## Screens and panels
 
