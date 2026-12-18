@@ -336,7 +336,9 @@ int tests(const char* dir) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (uint32_t c = 1; c <= kSamples; ++c) {
       write_input(*w.control, make(c));
-      for (volatile uint32_t d = 0; d < 64; d = d + 1) {
+      for (uint32_t d = 0; d < 64; ++d) {
+        volatile uint32_t pause = d;
+        (void)pause;
       }  // a pause, so that reads also fall between writes, not only into them
       if (c % kStride == 0) {
         // The wait ends when the reader has seen c; the time bound only keeps a dead reader from
