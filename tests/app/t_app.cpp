@@ -99,6 +99,9 @@
 //                 frame is read and shown (END ok)
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
+//   present-queue-run-60  present-queue-run with the guest's divider lever (pictures one refresh apart) and
+//                 the screens still changing on every second frame, as the bottom one does with
+//                 the pictures in between: the same 95 % are 2 refreshes apart
 // The GPU's completion after the swap (ROADMAP item 109, spike S19; app.cpp DisplayClock::done):
 //   measure-gpu-margin, measure-gpu-margin-1x  frames completing 26 ms after their swap: at the
 //                 4 ms queue margin (1x) some pictures complete after the composition queued for,
@@ -313,6 +316,7 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 int64_t vblank_spacing(int64_t spacing, int64_t distance, int64_t gap);  // app.cpp, Start::pace 1
+int64_t queue_spacing(int pace, int64_t spacing, int64_t distance, int64_t gap);  // app.cpp
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int resolve_lever(int given, bool synthetic = false, bool dds = false);    // app.cpp, ROADMAP D46
 int resolve_native(int given, bool dds = false);          // app.cpp, ROADMAP D46
@@ -3038,6 +3042,11 @@ int main(int argc, char** argv) {
               vblank_spacing(1, 7, 7) == 1 && vblank_spacing(1, 4, 1) == 4 &&
               vblank_spacing(2, 6, 2) == 6,
           "the spacing by guest VBlanks is not the distance, or a load pause does not keep the cadence's");
+    // Two apart pace 0 keeps the cadence's; one apart the distance counts with either.
+    check(queue_spacing(0, 2, 3, 3) == 2 && queue_spacing(1, 2, 3, 3) == 3 &&
+              queue_spacing(0, 1, 2, 2) == 2 && queue_spacing(1, 1, 2, 2) == 2 &&
+              queue_spacing(0, 1, 1, 1) == 1 && queue_spacing(0, 1, 5, 5) == 1,
+          "the queue's spacing is not the distance with pace 1 or one refresh apart, else the cadence's");
     // A picture 3 VBlanks after the last, ready in time for 2: queued 3 after it, not 2.
     {
       ++n;
@@ -3104,7 +3113,9 @@ int main(int argc, char** argv) {
             "a cadence far behind the guest does not go forward once after 8 pictures, then rest");
     }
     printf("present-queue: %d cases\n", n);
-  } else if (strcmp(g_case, "present-queue-run") == 0) {
+  } else if (strcmp(g_case, "present-queue-run") == 0 ||
+             strcmp(g_case, "present-queue-run-60") == 0) {
+    const bool sixty = strcmp(g_case, "present-queue-run-60") == 0;
     fake::frame_timestamps(1);
     fake::present_queue(1);
     fake::screen_change_every(2);
@@ -3115,11 +3126,14 @@ int main(int argc, char** argv) {
     a.profile = 1;
     a.warmup = 1;
     a.measure = 3;
+    if (sixty) a.lever = 4;
     start(a);
     const char* end = fake::log_wait("END ", 20000);
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
-    check(fake::log_lines("present: new pictures queued two refreshes apart on the display's "
-                          "clock") == 1,
+    check(fake::log_lines(sixty ? "present: new pictures queued one refresh apart on the display's "
+                                  "clock"
+                                : "present: new pictures queued two refreshes apart on the "
+                                  "display's clock") == 1,
           "the run does not say it queues new pictures");
     check(fake::log_lines("display clock: the top screen's compositor timing used") == 1 &&
               fake::log_lines("display clock: the bottom screen's compositor timing used") == 1,
