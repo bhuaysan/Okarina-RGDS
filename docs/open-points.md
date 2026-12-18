@@ -240,7 +240,15 @@ here.
       CPU share is the sooner sign: `boss` 97.6 % on time, no silence, 7 pictures 2+ late;
       `hyrule` 99.7 %, about 70 % blended (two replays each). The rest of the late pictures come
       from the flip and the queue margin at one refresh apart, not from the CPU or, on the
-      average, the GPU. That present path is the next step.
+      average, the GPU.
+      The present path was changed on 2026-12-18 ([Performance](architecture/09-performance.md),
+      "The present path at one refresh apart"): the app left out pictures that were in time, which
+      the on-time share did not show. Steps shown at their distance: `boss` 92.2 and 97.1 % before,
+      99.5 % after; `hyrule` 96.3 and 99.5 % (two replays each after). What is left is the render
+      thread: 69 % of `boss`'s steps and 39 % of `hyrule`'s have a picture in between, the rate
+      changes between 60 and 30 some 360 and 870 times in a replay, and `boss` loses 80 to 130 ms
+      of sound at seconds 160 to 162. Nobody has played this build, and the RG DDS, which has the
+      same code at 60, was not run with it.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.

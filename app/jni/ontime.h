@@ -129,6 +129,39 @@ struct Slip {
   }
 };
 
+// With the pictures one refresh apart (the pictures in between): how long a picture takes from the
+// guest's publish to its refresh. Every late picture moves the cadence back a refresh, and one
+// refresh apart nothing moved it forward again: on the RG DS Plus (2026-12-18, boss and hyrule,
+// --lever 1080) it grew to 92-106 ms (p95). The guest then waited for a free frame slot, which cost
+// sound and pictures in between. Past 4.5 refreshes for kLagPictures pictures in a row the cadence
+// goes one refresh forward: at a picture 2 or more VBlanks after the last (forward()), or, where
+// every VBlank has a picture, by leaving one out first (over(), DisplayClock::in_time).
+// A scene may need the time: there the next picture misses its refresh, Slip moves the cadence back
+// and this forward again, 80 times on the bottom screen of one boss replay. So for kLagRest VBlanks
+// after a move the limit is 5.5 refreshes.
+// ASSUMPTION: 4.5 refreshes (75 ms) leave the guest a free slot: a frame is done about 25 ms before
+// its refresh (the same replays), so about 50 ms, 3 slots, after its publish; flips if interp_report
+// counts many steps at backlog 3 while the lag stays under it.
+constexpr int64_t kLagHalves = 9, kLagRestHalves = 11;  // the limits, in half refreshes
+constexpr int kLagPictures = 8;
+constexpr int32_t kLagRest = 600;  // 10 s
+struct Lag {
+  int in_row = 0;
+  uint32_t moved = 0;  // the frame of the last move
+  bool any = false;
+  bool over() const { return in_row >= kLagPictures; }
+  // Frame `frame`'s picture, about to be queued for `due`, `distance` refreshes after the last: the
+  // refreshes to take off (0 or 1).
+  int64_t forward(uint32_t frame, int64_t due, int64_t pub, int64_t period, int64_t distance) {
+    const bool rest = any && int32_t(frame - moved) <= kLagRest;
+    if (due - pub <= (rest ? kLagRestHalves : kLagHalves) * period / 2) return in_row = 0;
+    if (in_row < kLagPictures) ++in_row;
+    if (!over() || distance < 2) return 0;
+    in_row = 0, moved = frame, any = true;
+    return 1;
+  }
+};
+
 }  // namespace ontime
 
 #endif  // APP_JNI_ONTIME_H

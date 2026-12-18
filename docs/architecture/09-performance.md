@@ -565,6 +565,52 @@ LATE lines) were the flip (46 and 40 %) and the queue margin (37 and 41 %), not 
 no help on the Plus: they read 0.01 ms a frame, and with them on even `--lever 56` fell to 93.37 %
 on time.
 
+#### The present path at one refresh apart (2026-12-18)
+
+The on-time share above hides pictures the app throws away: the picture after one left out is due
+that much later and counts as on time. A trace of every top picture on the Plus (frame, publish,
+queue, refresh queued for, refresh shown; `--lever 1080`, the windows above, on battery) showed
+how many of the game's steps reached the panel at their own distance, with no picture left out
+between them. `main` (f4e7b2d, which also has the cheaper draws of `docs/open-points.md`, point 9)
+against the changes below, two replays each (one of `hyrule` before):
+
+| | before | after |
+| --- | --- | --- |
+| boss: steps shown at their distance | 92.18 and 97.06 % | 99.52 and 99.54 % |
+| boss: shown pictures with others left out before them | 658 and 268 | 9 and 11 |
+| boss: top pictures on time, as counted above | 98.99 and 99.33 % | 99.54 and 99.55 % |
+| boss: 2 or more refreshes late | 2 and 1 | 4 and 5 |
+| boss: steps with a picture in between | 75 and 78 % | 69 and 69 % |
+| boss: silence in the window (audio frames) | 1627 and 741 | 6107 and 3750 |
+| hyrule: steps shown at their distance | 96.31 % | 99.53 and 99.57 % |
+| hyrule: shown pictures with others left out before them | 299 | 9 and 5 |
+| hyrule: top pictures on time, as counted above | 99.55 % | 99.60 and 99.60 % |
+| hyrule: steps with a picture in between | 50 % | 38 and 40 % |
+| hyrule: silence in the window (audio frames) | 1003 | 2390 and 1451 |
+
+What changed (`app/jni/app.cpp`, `app/jni/ontime.h`):
+
+- A new picture is no longer left out because two newer frames are published, as long as it still
+  reaches its refresh (`skip_present`, `DisplayClock::in_time`). One refresh apart that backlog is
+  the normal state.
+- A distance of 4 VBlanks made by pictures left out is no longer taken for a load pause
+  (`vblank_spacing`); the picture after it came a refresh early. This one also holds at 30.
+- The cadence goes forward again when a picture takes more than 4.5 refreshes from the guest's
+  publish to the panel (`ontime::Lag`). Without it the first change alone let that time grow to
+  92-106 ms (p95), and the guest waited for free slots: 61 % of `boss`'s steps and 32 % of
+  `hyrule`'s had a picture in between, with 7077 and 8443 audio frames of silence in `boss`. With
+  a limit and no rest after a move the bottom screen of one `boss` replay went back and forth, 174
+  uneven steps against 49 to 61.
+
+The price is fewer pictures in between and a little more silence. `boss` loses its sound in one
+place, seconds 160 to 162: a frame there takes the app 23 to 28 ms, too long for one refresh, and
+`main` lost some there too. A higher bar for the pictures in between to come back (60 % of the
+render thread instead of 90 %) was tried in two replays each and gave nothing beyond the spread
+(`boss` 99.15 and 99.61 %, 3270 frames of silence in both), so it is not in.
+
+With `--lever 56` (30 pictures) the same build had `boss` at 99.69 % and `hyrule` at 99.92 % on time,
+2 and 0 pictures 2 or more late, and no silence in the window (one replay each).
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out

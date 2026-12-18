@@ -536,16 +536,20 @@ int64_t picture_spacing(unsigned lever) {
 }
 // The spacing of one new picture with Start::pace 1: its distance in guest VBlanks from the
 // picture queued before it on its screen (`distance`, the frames between them: one frame record
-// per VBlank pair, ontime.h), when that is 1 to 3; else `spacing` (the cadence's, above). D31 (1)
-// calls a picture on time when its interval in refreshes equals that distance; a distance of
-// ontime::kPauseVBlanks or more is a load pause, left out there, so it keeps the cadence here.
+// per VBlank pair, ontime.h); `spacing` (the cadence's, above) for the same frame again and after a
+// load pause. D31 (1) calls a picture on time when its interval in refreshes equals that distance;
+// a load pause is left out there, so it keeps the cadence here. A pause is the game's own (`gap`,
+// the VBlanks since its new picture before this one, shown or not, as ontime.h counts it): a
+// distance of 4 made by pictures the app did not show is not one. Until 2026-12-18 it was taken for
+// one, and with the pictures in between the picture after three left out came a refresh early: 18
+// and 5 times in two boss replays and 12 times in one of hyrule on the RG DS Plus (--lever 1080).
 // Without audio back-pressure (okarina-linux has no sink yet) the guest runs ahead of real time
 // and a picture the game drew 3 VBlanks after the one before it is ready in time for 2: the
 // fixed spacing then shows it a refresh early (about once a second in p5-scene2 on the RG DS
 // Plus, round 299). Outside the anonymous namespace so that tests/app/t_app.cpp checks it
 // (present-queue).
-int64_t vblank_spacing(int64_t spacing, int64_t distance) {
-  return distance >= 1 && distance < ontime::kPauseVBlanks ? distance : spacing;
+int64_t vblank_spacing(int64_t spacing, int64_t distance, int64_t gap) {
+  return distance >= 1 && gap < ontime::kPauseVBlanks ? distance : spacing;
 }
 // ROADMAP item 111 (b) (docs/spikes/S23-full-panel-top.md): the guest's lever bit 3 (runtime/hle/
 // ipc.h kLeverPanel) widens the game's view to 4:3 squashed into the top's 5:3; the top is then
@@ -726,6 +730,7 @@ struct DisplayClock {
     int64_t target = 0;
     uint32_t target_frame = 0;  // the frame of that picture (Start::pace 1: vblank_spacing)
     ontime::Slip slip;  // a queued picture that missed its refresh moves the cadence
+    ontime::Lag lag;    // one refresh apart: a cadence too far behind the guest goes forward
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
     int64_t latency = 0;  // round 153: its composite-to-present latency (0: unknown)
@@ -794,14 +799,32 @@ struct DisplayClock {
     if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];  // round 153
     int64_t spacing = picture_spacing(unsigned(g_opt.lever));
-    if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
+    if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame), int64_t(gap));
     c.queued_at = int64_t(now_ns());
     if (c.target != 0) c.target += c.slip.take(c.target_frame);
+    if (c.target != 0 && picture_spacing(unsigned(g_opt.lever)) == 1)
+      spacing -= c.lag.forward(frame, c.target + spacing * v[1], int64_t(pub), v[1], spacing);
     const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
                                       queue_margin(g_opt.native));
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;
+  }
+  // Whether the frame just replayed (`frame`, `gap`) still reaches the refresh its cadence gives it
+  // on the top screen, with the pictures one refresh apart (skip_present's `in_time`). Under
+  // g_present_mu, the surface there. False with the pictures two apart or not queued.
+  bool in_time(EGLDisplay display, EGLSurface s) {
+    const Screen& c = screen[0];
+    int64_t v[3] = {};
+    if (!queue || !c.timing || c.target == 0 || picture_spacing(unsigned(g_opt.lever)) != 1 ||
+        !platform::compositor_timing(display, s, v) || v[1] <= 0)
+      return false;
+    const int64_t first = picture_refresh(0, int64_t(now_ns()), v[0], v[2], v[1], 1,
+                                          queue_margin(g_opt.native));
+    const int64_t distance = vblank_spacing(1, int64_t(frame - c.target_frame), int64_t(gap));
+    if (distance == 1 && c.lag.over()) return false;  // left out: the next one goes a refresh forward
+    const int64_t due = c.target + v[1] * distance;
+    return due > first - v[1] / 2;
   }
   // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
   // what the old surface left unresolved is lost (frame ids are the surface's).
@@ -810,7 +833,7 @@ struct DisplayClock {
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
-    c.slip = {};
+    c.slip = {}, c.lag = {};
     c.recents = 0;                   // round 148
     c.qp.forget(), c.phase_on = false;  // ROADMAP item 111 (a)
     if (!usable) return;
@@ -1944,6 +1967,13 @@ constexpr uint32_t kMaxSkipped = 3;
 // (backlog), 2 (cap1) and 3 (refresh), measured and not kept (docs/perf.md, round 115): new
 // pictures go to the display's refreshes by picture_refresh() now, not by which frames are
 // shown; their numbers are refused.
+// With the pictures one refresh apart (the pictures in between) two newer frames are the normal
+// backlog, not a sign of being behind: the render thread waits in its presents for the display.
+// There a new picture that still reaches its refresh (`in_time`, DisplayClock::in_time) is shown
+// whatever is published. On the RG DS Plus (2026-12-18, --lever 1080, one build) the rule without
+// it left out pictures before 658 and 268 of 8956 and 9446 shown ones in two replays of boss and
+// before 299 of 8292 in hyrule; the on-time counts do not show that, since a picture after one left
+// out is due that much later.
 enum SkipRule : int { kSkipNewest = 0, kSkipChanged = 4 };
 constexpr int kSkipRules = 5;  // the numbers 0-4, of which 1-3 are refused
 const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
@@ -1952,10 +1982,11 @@ const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 
 // Whether the frame just replayed goes unshown: `newer` frames after it are published,
 // `in_row` frames before it in a row went unshown (rule 4: of those with a new picture),
-// `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
+// `changed`: its screens are not the ones the last present showed (rule 4 only), `in_time`: above
+// (rule 4 only). Outside the
 // anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
-  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool in_time) {
+  if (rule == kSkipChanged) return !changed || (newer >= 2 && !in_time && in_row < kMaxSkipped);
   return newer >= 1 && in_row < kMaxSkipped;
 }
 
@@ -3551,7 +3582,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       ++r.wake_skipped;  // round 144: the guard, audio first
       continue;
     }
-    if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed)) {
+    bool in_time = false;
+    if (changed && newer >= 2) {
+      std::lock_guard<std::mutex> l(g_present_mu);
+      in_time = !g_paused && clock.in_time(display, g_surface[0]);
+    }
+    if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed, in_time)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;

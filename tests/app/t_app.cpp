@@ -307,12 +307,12 @@ extern "C" void Java_dev_okarina_app_Input_touch(JNIEnv*, jclass, jboolean, jflo
 extern "C" void Java_dev_okarina_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Input_counter(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Input_lost(JNIEnv*, jclass);  // item 146
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool in_time);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
 int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
-int64_t vblank_spacing(int64_t spacing, int64_t distance);  // app.cpp, Start::pace 1
+int64_t vblank_spacing(int64_t spacing, int64_t distance, int64_t gap);  // app.cpp, Start::pace 1
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int resolve_lever(int given, bool synthetic = false, bool dds = false);    // app.cpp, ROADMAP D46
 int resolve_native(int given, bool dds = false);          // app.cpp, ROADMAP D46
@@ -1042,7 +1042,7 @@ int main(int argc, char** argv) {
       check(skipped == 0, "a frame was not shown though the app was ahead");
     }
   } else if (strcmp(g_case, "skip-rules") == 0) {
-    struct C { int rule; uint32_t newer, in_row; bool skip; bool changed = true; };
+    struct C { int rule; uint32_t newer, in_row; bool skip; bool changed = true, in_time = false; };
     const C cases[] = {
         // 0 newest: any newer frame, at most 3 in a row
         {0, 0, 0, false}, {0, 1, 0, true}, {0, 3, 2, true}, {0, 1, 3, false}, {0, 2, 3, false},
@@ -1052,14 +1052,18 @@ int main(int argc, char** argv) {
         // frames, at most 3 in a row
         {4, 0, 0, true, false}, {4, 0, 3, true, false}, {4, 1, 0, true, false},
         {4, 0, 0, false}, {4, 1, 0, false}, {4, 2, 0, true}, {4, 3, 2, true}, {4, 2, 3, false},
+        // a changed one that still reaches its refresh is shown whatever is published; an
+        // unchanged one still is not, and rule 0 does not ask
+        {4, 2, 0, false, true, true}, {4, 3, 2, false, true, true}, {4, 3, 0, true, false, true},
+        {0, 1, 0, true, true, true},
     };
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      if (skip_present(c.rule, c.newer, c.in_row, c.changed) == c.skip) continue;
+      if (skip_present(c.rule, c.newer, c.in_row, c.changed, c.in_time) == c.skip) continue;
       char what[160];
-      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %s: %s", c.rule, c.newer,
-               c.in_row, c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
+      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %s%s: %s", c.rule, c.newer,
+               c.in_row, c.changed ? "changed" : "unchanged", c.in_time ? ", in time" : "", c.skip ? "shown" : "skipped");
       check(false, what);
     }
     printf("skip-rules: %d cases\n", n);
@@ -3026,15 +3030,18 @@ int main(int argc, char** argv) {
               picture_spacing(1024) == 1 && picture_spacing(1024 | 8) == 1,
           "the picture spacing does not follow the guest's divider (bit 2) and interp (bit 10) levers alone");
     // Start::pace 1: the spacing is the picture's distance in guest VBlanks from the one queued
-    // before it, 1 to 3; 0 (the same frame) and 4 or more (a load pause, D31) keep the cadence's.
-    check(vblank_spacing(2, 1) == 1 && vblank_spacing(2, 2) == 2 && vblank_spacing(2, 3) == 3 &&
-              vblank_spacing(2, 0) == 2 && vblank_spacing(2, 4) == 2 && vblank_spacing(2, -1) == 2 &&
-              vblank_spacing(1, 3) == 3 && vblank_spacing(1, 7) == 1,
-          "the spacing by guest VBlanks is not the distance from 1 to 3, else the cadence's");
+    // before it; the same frame again (0) and a load pause (D31: a gap of 4 or more to the game's
+    // own picture before it) keep the cadence's. A distance of 4 over pictures left out is no pause.
+    check(vblank_spacing(2, 1, 1) == 1 && vblank_spacing(2, 2, 2) == 2 && vblank_spacing(2, 3, 3) == 3 &&
+              vblank_spacing(2, 0, 2) == 2 && vblank_spacing(2, 4, 4) == 2 &&
+              vblank_spacing(2, -1, 2) == 2 && vblank_spacing(1, 3, 1) == 3 &&
+              vblank_spacing(1, 7, 7) == 1 && vblank_spacing(1, 4, 1) == 4 &&
+              vblank_spacing(2, 6, 2) == 6,
+          "the spacing by guest VBlanks is not the distance, or a load pause does not keep the cadence's");
     // A picture 3 VBlanks after the last, ready in time for 2: queued 3 after it, not 2.
     {
       ++n;
-      const int64_t got = picture_refresh(E - 2 * P, now, D, L, P, vblank_spacing(2, 3), 4000000);
+      const int64_t got = picture_refresh(E - 2 * P, now, D, L, P, vblank_spacing(2, 3, 3), 4000000);
       check(got == E + P, "pace 1: a picture 3 guest VBlanks after the last, ready for 2, is not "
                           "queued 3 refreshes after it");
     }
@@ -3076,6 +3083,25 @@ int main(int argc, char** argv) {
       slip.shown(12 + ontime::kSlipRest, E, E + P, P);
       check(none && one && rest && slip.take(14 + ontime::kSlipRest) == P,
             "the cadence does not move once for a picture one refresh late, then rest");
+    }
+    // One refresh apart a cadence more than 4.5 refreshes behind the guest for 8 pictures goes one
+    // forward, at a picture 2 or more after the last; one nearer picture starts the count again, and
+    // for kLagRest VBlanks after a move the limit is 5.5.
+    {
+      ontime::Lag lag;
+      uint32_t f = 0;
+      const auto run = [&](int pictures, int64_t halves, int64_t distance) {
+        int64_t moves = 0;
+        for (int k = 0; k < pictures; ++k) moves += lag.forward(f += 2, halves * P / 2, 0, P, distance);
+        return moves;
+      };
+      const bool near = run(40, 9, 2) == 0 && run(7, 10, 2) == 0 && run(1, 9, 2) == 0 && run(7, 10, 2) == 0;
+      const bool waits = run(20, 10, 1) == 0 && lag.over();
+      const bool once = run(1, 10, 2) == 1 && !lag.over();
+      const bool rests = run(ontime::kLagRest / 2, 10, 2) == 0 && run(8, 10, 2) == 1;
+      const bool far = run(7, 12, 2) == 0 && run(1, 12, 2) == 1;
+      check(near && waits && once && rests && far,
+            "a cadence far behind the guest does not go forward once after 8 pictures, then rest");
     }
     printf("present-queue: %d cases\n", n);
   } else if (strcmp(g_case, "present-queue-run") == 0) {
