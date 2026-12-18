@@ -251,11 +251,11 @@ here.
       (16 minutes, 46 % of the steps with a picture in between, no silence after the first 10 s) and
       was not bothered by the changes of rate. On the RG DDS one replay each of the recording above:
       99.47 % of the top pictures on time with the app of 2026-12-17, 99.59 % with this one.
-    - On the RG DDS the bottom screen, which has a new picture every second VBlank, shows about one in
-      twelve of them a refresh late and as many early at 60 (83 % on time, 2026-12-18, the same before
-      the change). ASSUMPTION: Android queues it one refresh after its last picture (`Start::pace`
-      0), where the Plus counts the guest's VBlanks; a replay there with pace 1 that keeps 83 %
-      proves it wrong.
+    - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
+      VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
+      each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now
+      counts there too (`app/jni/app.cpp`, `queue_spacing`). The same replay: 83.2 % of the bottom's
+      pictures on time before, 99.47 and 99.53 % after; the top's 99.59 and 99.79 % (twice).
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.

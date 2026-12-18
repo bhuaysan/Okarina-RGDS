@@ -125,7 +125,7 @@ struct Start {
   // Android gives 0; okarina-linux kProfileOffGpuTimer unless asked (cli.h).
   int profile_off;
   // 1: a new picture is queued as many refreshes after the one before it as the guest's VBlanks
-  // between them (1 to 3), 0: at the cadence's fixed spacing (2). Android gives 0 (its guest is
+  // between them, 0: at the cadence's fixed spacing (2; one refresh apart as with 1). Android gives 0 (its guest is
   // paced by the audio stream, D24), okarina-linux 1 (no sink yet: cli.cpp).
   int pace;
   // 1: the linked pairs of the shader cache's preload.keys are loaded before the guest starts

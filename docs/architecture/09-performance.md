@@ -616,6 +616,11 @@ On the RG DDS (the recording `20261217-001428`, a 301 s window, one replay each,
 newer one over the run, 18218 and 0 audio frames of silence. The first run had one frame of 322 ms
 that the second did not, so its silence may be that frame's and not the old code's.
 
+Its bottom screen has a new picture every second VBlank. Queued one refresh after the last, each went
+to the first refresh it could reach, and 83.18 % were on time (762 late, 749 early of 8983). Queued
+by its distance in guest VBlanks, as on the Plus (`queue_spacing`), the same replay gave 99.47 and
+99.53 % (35 and 33 late), and the top 99.79 % both times, with no silence.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out

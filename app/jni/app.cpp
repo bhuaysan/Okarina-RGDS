@@ -551,6 +551,14 @@ int64_t picture_spacing(unsigned lever) {
 int64_t vblank_spacing(int64_t spacing, int64_t distance, int64_t gap) {
   return distance >= 1 && gap < ontime::kPauseVBlanks ? distance : spacing;
 }
+// The spacing a new picture is queued with: by its distance with Start::pace 1, and always with the
+// pictures one refresh apart. There the bottom screen still has a new picture every second VBlank
+// only, so `spacing` 1 asks for a refresh that has passed, and each picture went to the first one
+// it could reach: on the RG DDS (2026-12-18, a 301 s replay at 60) 83 % of the bottom's were on
+// time, 762 late and 749 early of 8983.
+int64_t queue_spacing(int pace, int64_t spacing, int64_t distance, int64_t gap) {
+  return pace == 1 || spacing == 1 ? vblank_spacing(spacing, distance, gap) : spacing;
+}
 // ROADMAP item 111 (b) (docs/spikes/S23-full-panel-top.md): the guest's lever bit 3 (runtime/hle/
 // ipc.h kLeverPanel) widens the game's view to 4:3 squashed into the top's 5:3; the top is then
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
@@ -799,7 +807,7 @@ struct DisplayClock {
     if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];  // round 153
     int64_t spacing = picture_spacing(unsigned(g_opt.lever));
-    if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame), int64_t(gap));
+    if (c.target != 0) spacing = queue_spacing(g_opt.pace, spacing, int64_t(frame - c.target_frame), int64_t(gap));
     c.queued_at = int64_t(now_ns());
     if (c.target != 0) c.target += c.slip.take(c.target_frame);
     if (c.target != 0 && picture_spacing(unsigned(g_opt.lever)) == 1)
