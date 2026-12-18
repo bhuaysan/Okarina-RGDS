@@ -230,6 +230,13 @@ target_include_directories(app_t_linux_clock PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# okarina-linux's log, its ring and its thread (tests/app/t_linux_log.cpp), as build/app/t_linux_log.
+add_executable(app_t_linux_log tests/app/t_linux_log.cpp app/linux/log_ring.cpp)
+target_include_directories(app_t_linux_log PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_log PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_log PRIVATE pthread)
+set_target_properties(app_t_linux_log PROPERTIES OUTPUT_NAME t_linux_log
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 # The core on okarina-linux's platform over a fake DRM device (tests/app/t_linux_core.cpp): app.cpp
 # with platform_linux.cpp, kms.cpp and the Linux stand-ins, EGL and the replay the fakes' as t_app's.
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
