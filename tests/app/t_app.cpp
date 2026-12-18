@@ -751,12 +751,12 @@ int main(int argc, char** argv) {
     // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral), bit 5
     // (kLeverSeparable) and bit 6 (kLeverSingle: one held draw; clear is the slots) are the renderer's too: 1 and 32 alone, 25, 56
     // and 88 with the panel and HUD; 0, 24 and the default -1 (24) leave them clear.
-    const int masks[11] = {0, 5, 1, 16, 24, 25, 32, 56, 88, 184, 312};
-    const char* const guest[11] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8", "8", "8"};
-    const uint32_t renderer[11] = {0, 1, 1, 0, 16, 17, 32, 48, 80, 176, 304};
+    const int masks[12] = {0, 5, 1, 16, 24, 25, 32, 56, 88, 184, 312, 2072};
+    const char* const guest[12] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8", "8", "8", "8"};
+    const uint32_t renderer[12] = {0, 1, 1, 0, 16, 17, 32, 48, 80, 176, 304, 2064};
     int starts = 0, stops = 0;
     bool queue_set = false;
-    for (int i = 0; i < 11; ++i) {
+    for (int i = 0; i < 12; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -775,9 +775,9 @@ int main(int argc, char** argv) {
       if (guest[i] == nullptr)
         check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1, 16 or 32 passed --lever on");
       else
-        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25, 56, 88, 184 or 312 is not the guest's --lever 4 or 8");
+        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25, 56, 88, 184, 312 or 2072 is not the guest's --lever 4 or 8");
       check(pipeline::levers == renderer[i],
-            "the renderer's levers are not bits 0 and 5 to 8 and, with bit 3, bit 4 of the mask");
+            "the renderer's levers are not bits 0, 5 to 9 and 11 and, with bit 3, bit 4 of the mask");
       // Item 151: without bit 5 (the linked programs, the default) the run has a pair thread
       // (pairlink.h) and the pair queue, both gone at its end; with it (separable) neither.
       int s = 0, e = 0;
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
             "the pair thread is not started for a mask without bit 5, or not stopped at the run's end");
       starts = s, stops = e;
     }
-    check(starts == 7 && stops == 7, "not seven runs with a pair thread (every mask but 32 and 56)");
+    check(starts == 8 && stops == 8, "not eight runs with a pair thread (every mask but 32 and 56)");
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;
     a.image = "exit";

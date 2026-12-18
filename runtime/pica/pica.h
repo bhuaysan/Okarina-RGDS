@@ -186,6 +186,11 @@ constexpr uint32_t kFogEntries = 128;  // "Fog Look-Up Table, 128 elements" (3db
 bool lighting_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 constexpr uint32_t kLightTables = 24, kLightEntries = 256;
 
+// Set: Gpu::submit() hands every parameter of a command to its register's handler one by one, the
+// path before 2026-12-18, kept for A/B (replay/pipeline.h kLeverWords). Clear (the default): the runs
+// Gpu::block() knows are taken whole. Both leave the same state, stops included.
+extern bool word_by_word;
+
 class Gpu {
  public:
   // The frame number the next STOP line names. Processing state is not changed by it.
@@ -263,6 +268,11 @@ class Gpu {
   friend bool fog_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool lighting_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   bool write(uint32_t id, uint32_t param, uint32_t mask);
+  // Takes the parameters of one command from number `k` on as one run, if they are of a kind it
+  // knows and nothing in them stops: `words` the command, `left` how many are left, `reg` the
+  // register of the first. Returns how many it took; 0: write() takes the next one.
+  uint32_t block(const uint32_t* words, uint32_t k, uint32_t left, uint32_t reg, uint32_t mask,
+                 bool consecutive);
   void stop_at(uint32_t id);
 
   uint32_t regs_[kNumRegs] = {};

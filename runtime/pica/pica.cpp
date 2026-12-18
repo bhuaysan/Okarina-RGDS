@@ -157,6 +157,19 @@ constexpr Table make_table() {
 }
 constexpr Table kHandlers = make_table();
 
+// For each id, how many ids in a row from it on are only stored (store() above): 0 for an id with
+// a handler of its own.
+struct Runs {
+  uint16_t n[kNumRegs + 1];
+};
+constexpr Runs make_runs() {
+  Runs r{};
+  for (uint32_t id = kNumRegs; id-- > 0;)
+    r.n[id] = kHandlers.h[id] == store ? uint16_t(r.n[id + 1] + 1) : uint16_t(0);
+  return r;
+}
+constexpr Runs kStored = make_runs();
+
 // Register names, GPUREG_ prefix dropped, nullptr where the page lists none. Generated from
 // docs/reference/GPU_Internal Registers - 3dbrew.html by tools/gen-pica-names.py.
 constexpr const char* kNames[kNumRegs] = {
@@ -505,6 +518,95 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
   return buf;
 }
 
+bool word_by_word = false;
+
+// Of the 61000 parameters a picture of the Ganondorf fight's lightning writes (the recording's
+// frames 16800-16999), 30 % are float uniforms, 16 % the fog table, 7 % fixed attributes, and most of
+// the rest runs of registers that are only stored. One by one, each with its handler's call, they
+// were 17 % of the render thread on the RG DS Plus (docs/architecture/09-performance.md, "The
+// command lists in blocks"). Every condition here is one of the handlers' own: what does not meet
+// it is left to write(), which stops where it always did.
+uint32_t Gpu::block(const uint32_t* words, uint32_t k, uint32_t left, uint32_t reg, uint32_t mask,
+                    bool consecutive) {
+  if (reg >= kNumRegs) return 0;
+  // Parameter 0 stands before the header, the others after it in a row.
+  const uint32_t* const rest = words + 1;  // parameter j > 0 is rest[j]
+  const auto param = [&](uint32_t j) { return j == 0 ? words[0] : rest[j]; };
+  if (const uint32_t stored = kStored.n[reg]; stored != 0) {
+    const uint32_t n = consecutive ? (left < stored ? left : stored) : 1;
+    if (mask == 0xF) {
+      uint32_t j = 0;
+      if (k == 0) regs_[reg] = words[0], j = 1;
+      if (n > j) memcpy(&regs_[reg + j], &rest[k + j], (n - j) * sizeof(uint32_t));
+      memset(&written_[reg], 0xF, n);
+    } else {
+      const uint32_t bytes = byte_mask(mask);
+      for (uint32_t j = 0; j < n; ++j) {
+        regs_[reg + j] = (regs_[reg + j] & ~bytes) | (param(k + j) & bytes);
+        written_[reg + j] |= uint8_t(mask);
+      }
+    }
+    return n;
+  }
+  if (mask != 0xF) return 0;
+  if (reg >= 0x2C1 && reg <= 0x2C8 && !consecutive) {  // float32 uniforms (vsh_transfer)
+    if (!float32_ || pending_n_ != 0 || written(0x2C0) == 0 || float_at_ >= kFloatUniforms) return 0;
+    uint32_t n = left / 4;
+    if (n > kFloatUniforms - float_at_) n = kFloatUniforms - float_at_;
+    if (n == 0) return 0;
+    uint32_t first[4];
+    const uint32_t* p = nullptr;
+    for (uint32_t v = 0; v < n; ++v) {
+      const uint32_t at = k + 4 * v;
+      if (at == 0) {
+        first[0] = words[0], first[1] = rest[1], first[2] = rest[2], first[3] = rest[3];
+        p = first;
+      } else {
+        p = &rest[at];
+      }
+      const uint32_t xyzw[4] = {p[3], p[2], p[1], p[0]};
+      vsh_.f[float_at_] = {p[3], p[2], p[1], p[0], true};
+      memcpy(vsh_floats_[float_at_], xyzw, sizeof xyzw);
+      ++float_at_;
+    }
+    memcpy(pending_, p, sizeof pending_);  // as write() leaves it: save_state() copies it
+    regs_[reg] = p[3];
+    written_[reg] = 0xF;
+    return 4 * n;
+  }
+  if (reg >= 0x0E8 && reg <= 0x0EF && !consecutive) {  // the fog table, once complete (fog_lut)
+    if (fog_written_ != kFogEntries || fog_at_ >= kFogEntries || left > kFogEntries - fog_at_)
+      return 0;
+    uint32_t any = 0;
+    for (uint32_t j = k; j < k + left; ++j) any |= param(j);
+    if ((any >> 24) != 0) return 0;
+    uint32_t j = 0;
+    if (k == 0) fog_lut_[fog_at_] = words[0], j = 1;
+    memcpy(&fog_lut_[fog_at_ + j], &rest[k + j], (left - j) * sizeof(uint32_t));
+    fog_at_ += left;
+    regs_[reg] = param(k + left - 1);
+    written_[reg] = 0xF;
+    return left;
+  }
+  if (reg == 0x232 && consecutive && left == 4) {  // a fixed attribute (fixedattrib_index, _data)
+    const uint32_t index = param(k), i = index & 0xF;
+    if (fixed_n_ == 1 || fixed_n_ == 2 || i >= 12) return 0;
+    const uint32_t* p = &rest[k + 1];
+    regs_[0x232] = index;
+    memcpy(&regs_[0x233], p, sizeof fixed_words_);
+    memset(&written_[0x232], 0xF, 4);
+    memcpy(fixed_words_, p, sizeof fixed_words_);
+    fixed_n_ = 3;
+    fixed_[i][0] = p[2] & 0xFFFFFF;
+    fixed_[i][1] = (p[1] & 0xFFFF) << 8 | p[2] >> 24;
+    fixed_[i][2] = (p[0] & 0xFF) << 16 | p[1] >> 16;
+    fixed_[i][3] = p[0] >> 8;
+    fixed_set_ |= 1u << i;
+    return 4;
+  }
+  return 0;
+}
+
 bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
   if (id < kNumRegs) {
     const uint32_t bytes = byte_mask(mask);
@@ -553,6 +655,13 @@ Status Gpu::submit(const uint32_t* words, size_t count) {
       if (finalized_) {
         stop_at(kFinalize);
         break;
+      }
+      if (!word_by_word) {
+        const uint32_t took = block(words + i, k, extra + 1 - k, reg, mask, consecutive);
+        if (took != 0) {
+          k += took - 1;
+          continue;
+        }
       }
       if (!write(reg, k == 0 ? words[i] : words[i + 1 + k], mask)) break;
       if (reg == kFinalize) finalized_ = true;

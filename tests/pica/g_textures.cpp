@@ -346,6 +346,32 @@ void checks() {
     if (after != zero) printf("unit 0 holds texture %d, bound %d; unit 1 %d\n", after, zero, one);
     CHECK(zero != 0 && after == zero && one != 0 && one != zero);
   }
+  // Writes are compared only with the textures of their pages (textures.h pages_), and find the same
+  // as a comparison with every one (scan_all): two textures on one page, one across a page's end.
+  for (int all = 0; all < 2; ++all) {
+    textures::scan_all = all != 0;
+    textures::Cache cache;
+    CHECK(!cache.made_from(0x18050000, 64));
+    const pica::TexUnit a = unit(0x18050000, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit b = unit(0x18050400, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit c = unit(0x18051F00, pica::kTexRGBA8, 16, 16, 1);  // 1 KiB, two pages
+    const pica::TexUnit* const three[] = {&a, &b, &c};
+    for (const pica::TexUnit* t : three) {
+      rgba8(t->addr);
+      CHECK(cache.bind(0, *t, mem(t->addr)) == pica::kNumRegs);
+    }
+    CHECK(cache.size() == 3 && !cache.made_from(0x18050100, 0x300) && cache.made_from(0x180500FF, 1));
+    cache.written(0x18050800, 64);  // their page, neither's bytes
+    CHECK(cache.size() == 3);
+    cache.written(a.addr, 4);
+    CHECK(cache.size() == 2 && !cache.made_from(a.addr, 4) && cache.made_from(b.addr, 4));
+    CHECK(cache.made_from(0x180522FF, 1) && !cache.made_from(0x18052300, 0x1000));
+    cache.written(0x18052000, 4);  // c's second page
+    CHECK(cache.size() == 1 && !cache.made_from(c.addr, c.bytes));
+    cache.written(0x18000000, 0x600000);  // more pages than are looked up
+    CHECK(cache.size() == 0 && !cache.made_from(b.addr, 4));
+  }
+  textures::scan_all = false;
   // Spike S44 (profile.h, TexMiss): with tex_slow_ns 1 ns every miss is kept, with its texture,
   // its decode and GL parts within its whole, and the thread's rusage; a hit is not; with
   // tex_slow_ns 0 nothing is. The memory counters are read when /proc has them.

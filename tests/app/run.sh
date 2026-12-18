@@ -232,6 +232,7 @@ timeout -s KILL 60 "$BUILD/app/t_shader_link" "$FIX/shader-link" >"$FIX/t_shader
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tle=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_log" >"$FIX/t_linux_log.txt" 2>&1; tll=$?
 mkdir -p "$FIX/linux-audio"
 timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
 mkdir -p "$FIX/linux-core"
@@ -267,6 +268,11 @@ if [ "$tlx" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_clock.txt")" = "PASS linux_c
   echo "ok:   okarina-linux's display clock on a fake DRM device: a flip's event time is its picture's present time (a mode set's not known, a refused flip never shown), the mode's frame and blanking the timing, a flip held to the refresh the core chose (100 ms at most, named), missed vblanks counted late and 2+, a refresh early early, a load pause apart (ontime.h), event times not CLOCK_MONOTONIC refused by name (t_linux_clock)"
 else
   echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
+fi
+if [ "$tll" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_log.txt")" = "PASS linux_log" ]; then
+  echo "ok:   okarina-linux's log while its write hangs: the callers go on, the lines whole and in order, also from four threads; a full ring drops and counts them where they are missing and still takes the END line; exit, SIGTERM, SIGSEGV and abort empty it first (t_linux_log)"
+else
+  echo "FAIL: t_linux_log (exit $tll):"; sed 's/^/      /' "$FIX/t_linux_log.txt" | tail -n 12; fail=1
 fi
 if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_audio" ]; then
   echo "ok:   okarina-linux's sound over a fake ALSA PCM: the guest paced at the DSP's real rate (204.55 audio frames a second +-10 %) by the sink's blocking writes, faded in with no step; underruns and their silence counted and ramped; the device's underrun recovered as an xrun; a lost device named, the guest still paced by the clock and every period counted silent; pause faded out, dropped, nothing read, resumed faded in; an unconfigured, refused or misshapen device named (t_linux_audio)"

@@ -85,14 +85,20 @@ constexpr uint32_t kLeverNoHold = 1u << 8;
 // Bit 9 set: no persistent stream rings (persist.h), each write mapped, on every driver, for A/B;
 // clear (every default): a ring on Adreno. The app sets persist::mode from it.
 constexpr uint32_t kLeverNoRing = 1u << 9;
+// Bit 11 set: each parameter of a command list handed over one by one (pica.h word_by_word) and each
+// write compared with every texture held (textures.h scan_all), the path before 2026-12-18, for A/B;
+// clear (every default): runs of them taken whole, and only pages textures came from compared.
+// The app sets both from it; pica-replay with PICA_REPLAY_WORDS=1. (Bit 10 is the guest's.)
+constexpr uint32_t kLeverWords = 1u << 11;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle |
-                                     kLeverTexRgba8 | kLeverNoHold | kLeverNoRing;
-// The renderer's levers of the app's mask `lever`: bits 0 and 5 to 9 as given, bit 4 only when the
+                                     kLeverTexRgba8 | kLeverNoHold | kLeverNoRing | kLeverWords;
+// The renderer's levers of the app's mask `lever`: bits 0, 5 to 9 and 11 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoHold | kLeverNoRing)) |
+  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoHold |
+                   kLeverNoRing | kLeverWords)) |
          (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;

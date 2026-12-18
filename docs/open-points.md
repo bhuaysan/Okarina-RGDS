@@ -100,7 +100,8 @@ here.
    where the render thread is early. The render thread's own work was the limit: 845-856 ms of a
    second in the eight seconds with the most draws, 14000 a second. The Plus now joins repeats
    that come in turn as the RG DS does, and the same seconds take 728-742 ms (three replays each,
-   one build, `--lever 120` against `56`); no replay had silence. On the host 268 frames of the
+   one build, `--lever 120` against `56`); no replay had silence. Since the command lists are taken
+   in blocks ("The command lists in blocks" there) they take 600-603 ms. On the host 268 frames of the
    recording differ by it, one pixel in each of the fourteen compared, the case the maintainer
    accepted for the RG DS.
    The heat (the same section's "The RG DS Plus"): the fight's replay four times without a pause,
@@ -166,7 +167,8 @@ here.
       adult: the game fills the place itself, 39 runs walk out to Kakariko, 9 are still inside at
       the end, none aborts. Scene 60 was not entered through its hole.
     The sweep and `room-state.py` now fill the place for these entrances.
-16. A log line can block the render thread on the Plus. In the third `hyrule` of P1 on 2026-12-16
+16. A log line could block the render thread on the Plus; since 2026-12-18 a thread of its own
+    writes the log (the end of this point). In the third `hyrule` of P1 on 2026-12-16
     the second of guest frames 2966-3025 counts 86.6 ms in the log's writes and 0.6 ms of CPU for
     them (`LEDGER`, "log"), and frame 2968 came 2 refreshes late. Six earlier runs of 2026-12-14
     and 2026-12-15 have a second with 14 to 267 ms there, of about 120 runs with a ledger. The log goes
@@ -183,6 +185,22 @@ here.
     published it 60 ms after it was due (the `LATE` line's cause is `guest`, and the guest's log has
     no `STALL` line for it), while the render thread waited 572 ms of the second for frames. So at
     this place the log is not the only cause; what holds the guest there is not known.
+    Since 2026-12-18 `app_log` puts the line into a ring in memory and the log's own thread writes it
+    (`app/linux/log_ring.h`). Five `kokiri` replays on the Plus that day, four of them with 16 MB
+    written and synced to the card every 5 s to provoke the stall. The seconds with more than 2 ms
+    in the log's writes, and the longest:
+
+    | Build | Card load | Over 2 ms | Longest |
+    | --- | --- | --- | --- |
+    | before (`v0.0.2-9-gf4e7b2d-dirty`) | yes | 5 of 298, 5 of 298 | 398.0 ms, 213.4 ms |
+    | with the ring | yes | 0 of 298, 0 of 298 | 1.0 ms, 0.6 ms |
+    | with the ring | no | 0 of 298 | 0.8 ms |
+
+    No line was dropped. The load alone brings the stall, which fits the assumption above. The
+    pictures still came late under the load with the ring (up to 31 refreshes), so the card holds
+    something else up too.
+    Open: what that is, what holds the guest at frame 19678, and P1 with the ring
+    (`accept.sh rate`).
 17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is

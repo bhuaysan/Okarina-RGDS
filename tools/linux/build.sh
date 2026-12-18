@@ -43,6 +43,7 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e "/replay/mai
 mkdir -p /tmp/o
 pids=""
 for f in app/jni/app.cpp app/jni/motion_core.cpp app/jni/input_core.cpp app/linux/evdev.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
+         app/linux/log_ring.cpp \
          app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp app/linux/audio_alsa.cpp \
          app/linux/alsa_ops.cpp app/linux/text.cpp app/linux/message.cpp app/linux/message_show.cpp \
          app/jni/shader_link.cpp app/linux/prelink.cpp app/linux/prelink_run.cpp $PICA; do

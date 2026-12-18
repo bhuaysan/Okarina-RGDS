@@ -2,8 +2,8 @@
 // Linux - the RG DS under BananaOS. The two 3DS screens go to two DRM connectors by KMS, each a
 // GBM surface with an EGL window surface on EGL_PLATFORM_GBM_KHR
 // (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
-// measured on their events (kms.h, platform_linux.cpp); the log
-// goes to stderr; the run is the core's, started from the command line (cli.h) and ended by its
+// measured on their events (kms.h, platform_linux.cpp); the log goes to stderr by a thread of its
+// own (log_ring.h); the run is the core's, started from the command line (cli.h) and ended by its
 // own end, SIGINT, SIGTERM or the home key. The sound goes to an ALSA PCM (audio_alsa.cpp); the
 // input comes from evdev (evdev.h; its reader thread is the input thread of app/jni/input.h); the
 // gyro is a stand-in (standins.cpp).
@@ -26,12 +26,10 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <atomic>
 
@@ -43,24 +41,12 @@
 #include "evdev.h"
 #include "input.h"
 #include "kms.h"
+#include "log_ring.h"
 #include "menu.h"
 #include "message.h"
 #include "pcm.h"
 #include "platform_linux.h"
 #include "prelink.h"
-
-// app_log.h on Linux: one line on stderr, written whole by one write().
-void app_log(const char* fmt, ...) {
-  char line[4096];
-  va_list a;
-  va_start(a, fmt);
-  int n = vsnprintf(line, sizeof line - 1, fmt, a);
-  va_end(a);
-  if (n < 0) return;
-  if (size_t(n) > sizeof line - 2) n = int(sizeof line - 2);
-  line[n++] = '\n';
-  (void)!write(2, line, size_t(n));
-}
 
 namespace {
 kms::Device* g_device = nullptr;
@@ -76,6 +62,7 @@ EGLDisplay egl_display() {
 }  // namespace platform
 
 int main(int argc, char** argv) {
+  if (!log_ring::start(2)) LOG("log: no thread for it: each line is written by its caller");
   cli::Options o;
   char err[512];
   const int p = cli::parse(argc, argv, &o, err, sizeof err);
@@ -85,6 +72,7 @@ int main(int argc, char** argv) {
   }
   if (p != 0) {
     LOG("%s", err);
+    log_ring::flush();  // the line before the usage
     fputs(cli::usage(), stderr);
     return 2;
   }
@@ -237,6 +225,7 @@ int main(int argc, char** argv) {
   char line[800];
   snprintf(line, sizeof line, "%s", end != nullptr ? end : "");
   core::stop(id);
+  log_ring::flush();  // room for the closing line, whatever the run left in the ring
   if (line[0] != '\0') LOG("okarina-linux: %s", line);
   kms::device_close(g_device);
   return 0;
