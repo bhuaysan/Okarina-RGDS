@@ -109,7 +109,10 @@ here.
    change) and loses 1.49 s of 270 at 1104 MHz (5.42 s before). The GPU's clock on demand was
    tried and dropped: no cooler, more late pictures.
    Open:
-   - The maintainer has not played the fight with this build.
+   - The maintainer played this build on the Plus on 2026-12-18 for 7.8 minutes and found nothing
+     wrong: 100 % of real time, no silence after the first 10 s, 68.75 °C at most, not throttled
+     (`build/plus-runs/20261218-021529-lightning-played`). Whether that round reached the
+     lightning is not established.
    - 68.8 °C is 1.2 °C under the first trip point, in a room whose temperature nobody read. A
      session of hours, or a warm room, is not measured. At 1104 MHz, the fourth step, the sound
      still breaks.
