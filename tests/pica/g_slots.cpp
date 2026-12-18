@@ -111,6 +111,13 @@ bool g_swapped = false;
 // A step: draw kind `kind` moved by c20 = (dx, dy, dz) - or, for kind kRead, a read of the colour
 // buffer's memory (a flush point), for kind kRewrite kind 0's vertices written anew, one cell up.
 constexpr uint32_t kRead = 100, kRewrite = 101;
+// PICA_TEST_SEPARABLE=1: every case with separable programs (kLeverSeparable, the RG DS Plus's
+// path), where a hole binds the variant's pipeline instead of its linked program.
+bool separable() {
+  const char* e = getenv("PICA_TEST_SEPARABLE");
+  return e != nullptr && strcmp(e, "1") == 0;
+}
+
 // `blend`: BLEND_FUNC for this draw (0: the run's). With the run's `constant`, the colour is
 // the last combiner stage's constant (TEXENV5, source Constant, Replace), the kind's from the
 // palette - a value of the fragment stage's uniforms (pica_const), one program for all kinds.
@@ -133,7 +140,8 @@ Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
   quads();
   memset(vram + (kColour - pica::kVramPhysical), 0, size_t(kW) * kH * 4);
   memset(vram + (kDepth - pica::kVramPhysical), 0xFF, size_t(kW) * kH * 4);  // depth 1: far
-  pipeline::levers = slots ? 0 : pipeline::kLeverSingle;
+  pipeline::levers = (slots ? 0 : pipeline::kLeverSingle) |
+                     (separable() ? pipeline::kLeverSeparable : 0);
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   if (slots) p.hold_repeats();
@@ -236,6 +244,7 @@ int main() {
   CHECK(opened);
   const uint32_t slots = vshader::instance_slots();
   CHECK(slots >= 2);
+  if (separable()) printf("the programs are separable\n");
   static Step steps[400];
 
   // 1. A B A B ... 10 of each, each in a cell of its own: A's 9 repeats and B's join their held

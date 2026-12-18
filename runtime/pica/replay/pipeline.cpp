@@ -1321,9 +1321,12 @@ bool Pipeline::join_slot(const pica::Gpu& gpu, const pica::Draw& d) {
     if (gl_.draws() != h.listed && !h.commuting) break;
     if (h.n == 1) {
       // The variant: a linked program (a pending pair's is not taken), given at the hole the
-      // values the held draw's program had when it was held (snapshot()).
+      // values the held draw's program had when it was held (snapshot()). With kLeverSeparable a
+      // pipeline with the held draw's own fragment program (one per source, fshader.h).
       fshader::Program vp;
-      if (h.program.linked == 0 || !find_variant(gpu, h, &vp) || vp.linked == 0) {
+      const bool linked = (levers & kLeverSeparable) == 0;
+      if ((linked && h.program.linked == 0) || !find_variant(gpu, h, &vp) ||
+          (linked ? vp.linked == 0 : vp.fragment != h.program.fragment)) {
         // Never joined: it leaves the open slots, so that this draw's own takes its place.
         memmove(open_ + i, open_ + i + 1, (nopen_ - i - 1) * sizeof *open_);
         --nopen_;
@@ -1405,13 +1408,18 @@ void Pipeline::draw_hole(uint32_t id) {
     glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
                       GLsizeiptr(ubo_slots_ * pica::kFloatUniforms * 16));
     // The variant in use for this call; then the held draw's program again, which the list
-    // put in use before the hole (bind(): a linked program) and the calls after it expect.
-    glUseProgram(h.variant_program.linked);
+    // put in use before the hole (bind()) and the calls after it expect.
+    const bool linked = h.variant_program.linked != 0;
+    if (linked) glUseProgram(h.variant_program.linked);
+    else glBindProgramPipeline(h.variant_program.pipeline);
     // Its values: the held draw's program's (its record when the first repeat joined), but c,
     // which the instances read from the uniform buffer; then its own b, depth and squash. Sent
     // at once, through the variant's record, which only holes send to under the lever.
-    Sent& vs = sent(h.variant_program.linked);
-    for (int u = 0; u < kUniforms; ++u)
+    // With kLeverSeparable the fragment program is the held draw's own (join_slot()), and it holds
+    // the held draw's values here: they were listed before the hole, and those of the draws after
+    // it are sent later. The variant's vertex program is sent to by holes alone.
+    Sent& vs = sent(linked ? h.variant_program.linked : h.variant_program.vertex);
+    for (int u = 0; linked && u < kUniforms; ++u)
       if (u != kUC && h.snap[u])
         set(vs, Uniform(u), h.snap + kUniforms + kUniformAt.at[u], calls::direct());
     const GLint bools = GLint(h.bools);
@@ -1422,7 +1430,8 @@ void Pipeline::draw_hole(uint32_t id) {
     // ASSUMPTION as issue_held(): GL draws the instances in order.
     glDrawElementsInstanced(h.mode, GLsizei(h.count), GL_UNSIGNED_SHORT,
                             reinterpret_cast<const void*>(uintptr_t(h.index_at)), GLsizei(h.n));
-    glUseProgram(h.program.linked);
+    if (linked) glUseProgram(h.program.linked);
+    else glBindProgramPipeline(h.program.pipeline);
     ++instanced_calls_;
   }
   if (profile::on) {

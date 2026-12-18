@@ -64,12 +64,16 @@ constexpr uint32_t kLeverHud = 1u << 4;
 constexpr uint32_t kLeverSeparable = 1u << 5;
 // Bit 6 clear (every default: 24, 0, -1, the builder's settings, pica-replay without env): several
 // held draws at once (Pipeline, "Slots"), a repeat joining the held draw of its kind across draws
-// of other kinds - only with the deferral and linked programs (bits 0 and 5 clear): each held
+// of other kinds - only with the deferral (bit 0 clear): each held
 // draw's call is a hole in the list (calls.h), made when the list runs. Set: one held draw,
 // joined only by the draws directly after it (the path before), kept for A/B and as a fallback;
-// pica-replay sets it with PICA_REPLAY_SINGLE=1. Source: ROADMAP item 151 step (3d) - a Ganondorf
-// fight frame draws three kinds in turn, A B C A B C ..., about half of its draw calls; the RG DS
-// screening in docs/perf.md 2026-12-08; its depth-tie pixels accepted by the owner, ROADMAP D57.
+// pica-replay sets it with PICA_REPLAY_SINGLE=1. Source: a Ganondorf fight frame draws three kinds
+// in turn, A B C A B C ..., about half of its draw calls (docs/architecture/09-performance.md, "The
+// Ganondorf fight, step by step"); its depth-tie pixels were accepted by the maintainer
+// (docs/architecture/06-graphics.md, "Picture equality").
+// With separable programs too (bit 5, the RG DS Plus) since 2026-12-18: in the fight's lightning
+// the game makes 14000 draws a second, and the render thread was busy 845-856 ms of such a second
+// (docs/architecture/09-performance.md, "The lightning on the RG DS Plus").
 constexpr uint32_t kLeverSingle = 1u << 6;
 // Bit 7 set: the game's textures in GL_RGBA8 storage on every driver, the path before 2026-12-16,
 // kept for A/B; clear (every default): textures.h Storage::kAuto, a view on Panfrost. The app sets
@@ -306,7 +310,8 @@ class Pipeline final : public pica::Renderer {
   static constexpr uint32_t kMaxInstances = vshader::kMaxInstances;
   struct Held {
     // Slots: whether the draw commutes (above), gl_.draws() after its hole, and its linked
-    // program's values when held (snapshot(): kUniforms flags, then Sent::last's layout).
+    // program's values when held (snapshot(): kUniforms flags, then Sent::last's layout; unused
+    // with kLeverSeparable, draw_hole()).
     bool commuting;
     uint32_t listed;
     uint8_t* snap;
@@ -340,7 +345,7 @@ class Pipeline final : public pica::Renderer {
   uint32_t nopen_ = 0, parked_ = 0;
   uint64_t closes_ = 0, parked_at_ = 0;
   bool slots_on() const {
-    return holds_ && (levers & (kLeverSingle | kLeverDirect | kLeverSeparable)) == 0;
+    return holds_ && (levers & (kLeverSingle | kLeverDirect)) == 0;
   }
   void close_slots() { nopen_ = parked_ = 0, ++closes_; }
   // A repeat of an open slot's draw joins it (true); else the open slots are parked.
