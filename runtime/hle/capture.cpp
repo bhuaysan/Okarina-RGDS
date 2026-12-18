@@ -361,6 +361,19 @@ void capture_interp_tell(uint32_t word) {
   if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_interp, word);
 }
 
+uint32_t g_boots_told = 0;   // capture_boots_tell's word, for a boundary set after it
+
+uint32_t capture_boots(uint32_t otherwise) {
+  if (g_boundary.control == nullptr) return otherwise;
+  const uint32_t word = boundary::load(g_boundary.control->app_boots);
+  return boundary::boots_ok(word) ? word : 0;
+}
+
+void capture_boots_tell(uint32_t word) {
+  g_boots_told = word;
+  if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_boots, word);
+}
+
 uint32_t capture_app_busy_us() {
   return g_boundary.control == nullptr ? 0 : boundary::load(g_boundary.control->app_busy_us);
 }
@@ -683,6 +696,7 @@ bool capture_boundary_set(const char* path, const char** why) {
   }
   boundary::set_state(g_boundary, boundary::kRunning, 0);
   if (g_interp_told != 0) boundary::store(g_boundary.control->guest_interp, g_interp_told);
+  if (g_boots_told != 0) boundary::store(g_boundary.control->guest_boots, g_boots_told);
   start();
   return true;
 }

@@ -251,6 +251,31 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: --interp-offer (exit $go, as eur $goe, value 2 $go2)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: interp' "$FIX/guest-interp-offer.txt" "$FIX/guest-interp-offer-eur.txt" "$FIX/guest-interp-offer-2.txt"; fail=1
     fi
+    # --boots (boots_patch, runtime/hle/boots.cpp): boots.c presses the d-pad and checks what is used.
+    bt_ok=1
+    for w in "none:boots: none" "33:boots: iron left, hover right" "2:boots: hover left, right off" "0:boots: none"; do
+      opt=""; [ "${w%%:*}" = none ] || opt="--boots ${w%%:*}"
+      set +e
+      # shellcheck disable=SC2086
+      sh tools/run-guest.sh "$FIX/guest/boots.elf" 30 "$FIX/guest/guest" --title usa $opt >"$FIX/guest-boots.txt" 2>&1; gb=$?
+      set -e
+      if [ "$gb" -ne 0 ] || [ "$(grep -a '^debug: ' "$FIX/guest-boots.txt" | tr '\n' ' ')" != "debug: ${w#*:} debug: PASS boots " ]; then
+        echo "FAIL: boots.elf ${opt:-without --boots} (exit $gb)"; grep -a -e '^debug' -e '^guest: FAIL' -e '^guest: STOP' "$FIX/guest-boots.txt"; bt_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --boots 33 >"$FIX/guest-boots-eur.txt" 2>&1; gbe=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title usa --boots 33 >"$FIX/guest-boots-other.txt" 2>&1; gbo=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --boots 3 >"$FIX/guest-boots-3.txt" 2>&1; gb3=$?
+    set -e
+    if [ "$bt_ok" -eq 1 ] && [ "$gbe" -eq 0 ] && [ "$gbo" -eq 0 ] && [ "$gb3" -eq 2 ] &&
+       grep -q "^guest: boots not offered: boots: the player's item call is not known for EUR$" "$FIX/guest-boots-eur.txt" &&
+       grep -q "^guest: boots not offered: boots: the player's words are not this image's" "$FIX/guest-boots-other.txt" &&
+       grep -q '^guest: FAIL boots: 3 is not a word' "$FIX/guest-boots-3.txt"; then
+      echo "ok:   --boots puts the boots on the d-pad's left and right, not for a child, without them or where the game bars them (boots.c); as EUR or on other words the run goes on without, named; a wrong word refused"
+    else
+      echo "FAIL: --boots (as eur $gbe, other words $gbo, word 3 $gb3)"; grep -a -h -e '^guest: FAIL' -e '^guest: boots' "$FIX/guest-boots-eur.txt" "$FIX/guest-boots-other.txt" "$FIX/guest-boots-3.txt"; fail=1
+    fi
     # The title rows (runtime/guest/title.h, ROADMAP item 145): t_poll_yield with its loop at the
     # EUR and JPN rows' poll sites passes as those rows (as the USA row, whose site holds no
     # branch in it, it is refused by name); t_cfg_title answers each row's region and language

@@ -66,6 +66,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "../hle/boots.h"
 #include "../hle/interp.h"
 #include "../hle/ipc.h"
 #include "../shared/boundary.h"
@@ -314,7 +315,7 @@ constexpr uint32_t kInterpStub = kStubBase + kStubSize - kPage + 0x200;
 constexpr uint32_t kDrawSort = 0x28, kDrawUpdates = 0x658, kDrawScene = 0x6CC, kDrawBottom = 0xC58, kDrawPresent = 0xD40;
 
 // A8.8.18 B and A8.8.25 BL (immediate) A1: imm24 = (target - (at + 8)) / 4.
-constexpr uint32_t kB = 0xEA000000u, kBeq = 0x0A000000u, kBl = 0xEB000000u;
+constexpr uint32_t kB = 0xEA000000u, kBeq = 0x0A000000u, kBne = 0x1A000000u, kBl = 0xEB000000u;
 constexpr uint32_t branch_word(uint32_t op, uint32_t at, uint32_t target) {
   return op | (((target - (at + 8)) >> 2) & 0x00FFFFFFu);
 }
@@ -323,13 +324,14 @@ uint32_t branch_target(uint32_t at, uint32_t word) { return at + 8 + uint32_t(in
 constexpr uint32_t kNop = 0xE1A00000u;   // mov r0, r0
 
 struct StubWriter {
+  uint32_t base = kInterpStub;
   uint32_t code[128];
   uint32_t n = 0;
-  uint32_t at() const { return kInterpStub + n * 4; }
+  uint32_t at() const { return base + n * 4; }
   void op(uint32_t w) { code[n++] = w; }
   void branch(uint32_t kind, uint32_t target) { op(branch_word(kind, at(), target)); }
   uint32_t later() { return n++; }   // a branch to a place not written yet
-  void here(uint32_t from, uint32_t kind) { code[from] = branch_word(kind, kInterpStub + from * 4, at()); }
+  void here(uint32_t from, uint32_t kind) { code[from] = branch_word(kind, base + from * 4, at()); }
   void call(uint32_t number) {
 #if defined(__aarch64__)
     for (int i = 0; i < 5; ++i) op(kNop);   // the calls stand at the same addresses in both guests
@@ -344,6 +346,26 @@ struct StubWriter {
 #endif
   }
 };
+
+struct SiteWord { uint32_t at, word; };
+
+// Writes the stub into the stub area's last page, then each site's new word.
+bool place_stub(const char* what, const StubWriter& s, const SiteWord* sites, size_t count, const char** why) {
+  const auto write = [](uint32_t at, const uint32_t* words, uint32_t n) {
+    void* page = reinterpret_cast<void*>(at & ~(kPage - 1));
+    if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) return false;
+    memcpy(reinterpret_cast<void*>(at), words, n * 4);
+    if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) return false;
+    __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at + n * 4));
+    return true;
+  };
+  bool ok = write(s.base, s.code, s.n);
+  for (size_t i = 0; ok && i < count; ++i) ok = write(sites[i].at, &sites[i].word, 1);
+  if (ok) return true;
+  snprintf(g_why, sizeof g_why, "%s: cannot open a page for writing or give it back its protection", what);
+  *why = g_why;
+  return false;
+}
 
 bool interp_patch(const Image& image, const Title* title, uint64_t image_hash, unsigned stub_bytes,
                   const char** why) {
@@ -377,7 +399,7 @@ bool interp_patch(const Image& image, const Title* title, uint64_t image_hash, u
     return false;
   }
   StubWriter s;
-  struct { uint32_t at, word; } sites[5];
+  SiteWord sites[5];
   // The main loop's call: r0 the renderer, r1 the state, lr the game's.
   sites[0] = {site, branch_word(kBl, site, s.at())};
   s.call(kSvcInterpBegin);
@@ -433,31 +455,70 @@ bool interp_patch(const Image& image, const Title* title, uint64_t image_hash, u
   s.op(0xE1A00004u);             // mov r0, r4
   s.branch(kB, draw + kDrawPresent);
 
-  void* page = reinterpret_cast<void*>(kInterpStub & ~(kPage - 1));
-  if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
-    *why = "interp: cannot open the stub page for writing";
-    return false;
-  }
-  memcpy(reinterpret_cast<void*>(kInterpStub), s.code, s.n * 4);
-  if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) {
-    *why = "interp: cannot give the stub page back its protection";
-    return false;
-  }
-  __builtin___clear_cache(reinterpret_cast<char*>(kInterpStub), reinterpret_cast<char*>(kInterpStub) + s.n * 4);
-  for (const auto& p : sites) {
-    void* site_page = reinterpret_cast<void*>(p.at & ~(kPage - 1));
-    if (mprotect(site_page, kPage, PROT_READ | PROT_WRITE) != 0) {
-      *why = "interp: cannot open the page for writing";
-      return false;
-    }
-    *reinterpret_cast<uint32_t*>(p.at) = p.word;
-    if (mprotect(site_page, kPage, PROT_READ | PROT_EXEC) != 0) {
-      *why = "interp: cannot give the page back its protection";
-      return false;
-    }
-    __builtin___clear_cache(reinterpret_cast<char*>(p.at), reinterpret_cast<char*>(p.at + 4));
-  }
+  if (!place_stub("interp", s, sites, sizeof sites / sizeof sites[0], why)) return false;
   interp_set(title->vblank_count);
+  return true;
+}
+
+// --boots: the d-pad's boots (runtime/hle/boots.cpp says what was found). The player's routine asks
+// for the item of button r4 with one `bl`; with r4 = 6, no item button pressed, and the d-pad's left
+// or right newly down, the stub asks boots_press for an item and hands it to the game's own use of an
+// item, the `bl` 0xE0 further on. Then it answers 255, "no item", as a press of an empty button does.
+// Nothing here waits for a VBlank, so no savestate holds an address of the stub.
+constexpr uint32_t kBootsStub = kStubBase + kStubSize - kPage + 0x400;   // after the interp stubs' 128 words
+static_assert(kBootsStub == kInterpStub + sizeof StubWriter::code);
+constexpr uint32_t kItemUse = 0xE0;
+
+bool boots_patch(const Image& image, const Title* title, uint64_t image_hash, unsigned stub_bytes,
+                 const char** why) {
+  if (title == nullptr) {
+    *why = unknown_title("boots", image_hash);
+    return false;
+  }
+  const uint32_t site = title->item_call;
+  if (site == 0) {
+    snprintf(g_why, sizeof g_why, "boots: the player's item call is not known for %s", title->name);
+    *why = g_why;
+    return false;
+  }
+  const auto read = [&image](uint32_t at) {
+    return at >= image.exec_addr && at <= image.exec_addr + image.exec_size - 4 && (at & 3) == 0
+               ? *reinterpret_cast<const uint32_t*>(at) : 0u;
+  };
+  if (read(site - 8) != 0xE1A01004u || read(site - 4) != 0xE1A0000Bu ||      // mov r1, r4; mov r0, r11
+      (read(site) >> 24) != 0xEB || read(site + 4) != 0xE35000FEu ||         // cmp r0, #254
+      read(site + kItemUse - 8) != 0xE1A01006u || read(site + kItemUse - 4) != 0xE1A0000Bu ||
+      (read(site + kItemUse) >> 24) != 0xEB) {
+    snprintf(g_why, sizeof g_why, "boots: the player's words are not this image's (%s's code.elf only)", title->name);
+    *why = g_why;
+    return false;
+  }
+  if (stub_bytes > kStubSize - kPage) {
+    *why = "boots: the stub area's last page is in use";
+    return false;
+  }
+  const uint32_t item_of = branch_target(site, read(site));
+  const uint32_t use = branch_target(site + kItemUse, read(site + kItemUse));
+  StubWriter s;
+  s.base = kBootsStub;
+  const SiteWord site_word = {site, branch_word(kBl, site, s.at())};
+  s.op(0xE3540006u);                                       // cmp r4, #6
+  s.branch(kBne, item_of);
+  s.op(0xE2862A02u);                                       // add r2, r6, #0x2000
+  s.op(0xE59229C8u);                                       // ldr r2, [r2, #0x9c8]
+  s.op(0xE5922004u);                                       // ldr r2, [r2, #4]
+  s.op(0xE3120030u);                                       // tst r2, #0x30
+  s.branch(kBeq, item_of);
+  s.call(kSvcBoots);
+  s.op(0xE3520000u);                                       // cmp r2, #0
+  s.branch(kBeq, item_of);
+  s.op(0xE92D4010u);                                       // push {r4, lr}
+  s.op(0xE1A01006u);                                       // mov r1, r6; r0 is the play state already
+  s.branch(kBl, use);
+  s.op(0xE3A000FFu);                                       // mov r0, #255
+  s.op(0xE8BD8010u);                                       // pop {r4, pc}
+  if (!place_stub("boots", s, &site_word, 1, why)) return false;
+  boots_title(title->save_block);
   return true;
 }
 }  // namespace
@@ -467,7 +528,8 @@ int main(int argc, char** argv) {
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, stop_at = false, input = false, measure = false,
-       audio_out = false, record = false, gx_hash = false, lever = false, interp_offer = false;
+       audio_out = false, record = false, gx_hash = false, lever = false, interp_offer = false,
+       boots = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool svc_trace = false;
@@ -552,6 +614,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       interp_offer = true;   // runtime/hle/ipc.h kLeverInterp: the hooks offered to the app's menu
+    } else if (strcmp(argv[i], "--boots") == 0 && !boots) {
+      if (!boots_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL boots: %s is %s\n", argv[i + 1], why);
+        return 2;
+      }
+      boots = true;   // the hook offered; which boots is the app's word, or this one without the app
     } else if (strcmp(argv[i], "--lever") == 0 && !lever) {
       lever = true;   // nothing printed: the log is the same with and without a lever
       if (!lever_set(argv[i + 1], &why)) {
@@ -612,7 +680,7 @@ int main(int argc, char** argv) {
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
                     "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy] "
-                    "[--title usa|eur|jpn] [--language <code>] [--interp-offer 1]\n");
+                    "[--title usa|eur|jpn] [--language <code>] [--interp-offer 1] [--boots <n>]\n");
     return 2;
   }
   Image image;
@@ -692,6 +760,16 @@ int main(int argc, char** argv) {
     } else {
       fprintf(stderr, "guest: interp not offered: %s\n", why);
       capture_interp_tell(boundary::kInterpUnavailable);
+    }
+  }
+  if (boots) {
+    // Offered as the pictures in between are: a title without the hook plays on without it.
+    if (boots_patch(image, title, image_hash, st.stub_bytes, &why)) {
+      fprintf(stderr, "guest: boots offered\n");
+      capture_boots_tell(boundary::kBootsAvailable);
+    } else {
+      fprintf(stderr, "guest: boots not offered: %s\n", why);
+      capture_boots_tell(boundary::kBootsUnavailable);
     }
   }
   if (!fs_save_lock(&why) || !fs_save_recover(&why)) {
