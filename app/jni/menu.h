@@ -16,7 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../runtime/shared/boundary.h"
 #include "../linux/text.h"
+#include "input.h"
 
 namespace menu {
 
@@ -26,9 +28,12 @@ enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kK
 // end the run, or take State::set and State::brightness as they now are.
 enum Action : int { kNone, kRedraw, kClose, kSave, kLoad, kShot, kQuit, kSetting };
 enum Item : int {
-  kResume, kSaveState, kLoadState, kFps60, kRender, kCounter, kBrightness, kDeadZone, kLanguage,
+  kResume, kSaveState, kLoadState, kFps60, kRender, kCounter, kBrightness, kControls, kLanguage,
   kScreenshot, kInfo, kQuitGame, kItems
 };
+
+// The controls' page (State::page 2), its own list.
+enum Control : int { kL2, kR2, kPadLeft, kPadRight, kDeadZone, kControlsBack, kControlItems };
 
 constexpr int kSlots = 4;  // savestates <states>/slot1 .. slot4; the chords keep <states>/quick
 
@@ -99,8 +104,12 @@ struct Settings {
   int language = 0;    // the game's language at the next start (language_name): 0 Auto, 1..5
   int fps60 = -1;      // the pictures in between (app.cpp interp_default): 1 on, 0 off, -1 not
                        // chosen, the device's default; switched at once, while the game runs
+  int trigger[2] = {kTriggerSlot1, kTriggerSlot2};  // what L2 and R2 do (input.h Trigger)
+  int boots[2] = {boundary::kBootsIron, boundary::kBootsHover};  // the d-pad's left and right
+                       // (boundary.h app_boots): the boots it puts on and takes off, 0 none
 };
 constexpr int kDeadZoneMax = 30, kDeadZoneStep = 5;
+constexpr int kBootsChoices = 3;  // none, iron, hover
 constexpr int kBrightnessMin = 5, kBrightnessStep = 5;
 
 // "name=value" lines; an unknown name or a value out of range leaves the default. A file of
@@ -118,6 +127,10 @@ inline void parse(const char* text, Settings* s) {
       else if (strcmp(name, "dead_zone") == 0 && v >= 0 && v <= kDeadZoneMax && v % kDeadZoneStep == 0)
         s->dead_zone = v;
       else if (strcmp(name, "language") == 0 && v >= 0 && v <= kLanguageMax) s->language = v;
+      else if (strcmp(name, "l_two") == 0 && v >= 0 && v < kTriggers) s->trigger[0] = v;
+      else if (strcmp(name, "r_two") == 0 && v >= 0 && v < kTriggers) s->trigger[1] = v;
+      else if (strcmp(name, "pad_left") == 0 && v >= 0 && v < kBootsChoices) s->boots[0] = v;
+      else if (strcmp(name, "pad_right") == 0 && v >= 0 && v < kBootsChoices) s->boots[1] = v;
       else if (strcmp(name, "fps") == 0 && (v == 30 || v == 60)) s->fps60 = v == 60 ? 1 : 0;
     }
     p = strchr(p, '\n');
@@ -125,8 +138,9 @@ inline void parse(const char* text, Settings* s) {
   }
 }
 inline void format(const Settings& s, char* out, size_t size) {
-  const int n = snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render,
-                         s.counter, s.dead_zone, s.language);
+  const int n = snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\nl_two=%d\nr_two=%d\n"
+                         "pad_left=%d\npad_right=%d\n", s.render, s.counter, s.dead_zone, s.language,
+                         s.trigger[0], s.trigger[1], s.boots[0], s.boots[1]);
   if (s.fps60 >= 0 && n > 0 && size_t(n) < size)
     snprintf(out + n, size - size_t(n), "fps=%d\n", s.fps60 == 1 ? 60 : 30);
 }
@@ -155,8 +169,9 @@ inline bool save(const char* path, const Settings& s) {
 
 struct State {
   bool open = false;
-  int page = 0;  // 0 the list, 1 the info page
+  int page = 0;  // 0 the list, 1 the info page, 2 the controls
   int sel = kResume;
+  int control = kL2;  // the controls' page's choice
   int slot = 1;  // 1..kSlots
   Settings set;
   int brightness = -1;   // the panels' brightness in percent; -1: the platform has none
@@ -191,6 +206,50 @@ inline bool step_language(State& s, int d) {
   return true;
 }
 
+// A key on the controls' page. B and "Back" go to the list.
+inline Action key_controls(State& s, Key k) {
+  const int d = k == kKeyLeft ? -1 : 1;
+  switch (k) {
+    case kKeyUp:
+      s.control = (s.control + kControlItems - 1) % kControlItems;
+      return kRedraw;
+    case kKeyDown:
+      s.control = (s.control + 1) % kControlItems;
+      return kRedraw;
+    case kKeyBack:
+      s.page = 0;
+      return kRedraw;
+    case kKeyAccept:
+      if (s.control == kControlsBack) {
+        s.page = 0;
+        return kRedraw;
+      }
+      if (s.control == kDeadZone) return kNone;
+      break;
+    case kKeyLeft:
+    case kKeyRight: break;
+    default: return kNone;
+  }
+  switch (s.control) {
+    case kL2:
+    case kR2: {
+      int& t = s.set.trigger[s.control - kL2];
+      t = (t + kTriggers + d) % kTriggers;
+      return kSetting;
+    }
+    case kPadLeft:
+    case kPadRight: {
+      int& b = s.set.boots[s.control - kPadLeft];
+      b = (b + kBootsChoices + d) % kBootsChoices;
+      return kSetting;
+    }
+    case kDeadZone:
+      s.set.dead_zone = step(s.set.dead_zone, d * kDeadZoneStep, 0, kDeadZoneMax);
+      return kSetting;
+    default: return kNone;
+  }
+}
+
 // One key. The menu is open; kKeyToggle and B close it.
 inline Action key(State& s, Key k) {
   if (k == kKeyToggle) return kClose;
@@ -201,6 +260,7 @@ inline Action key(State& s, Key k) {
     }
     return kNone;
   }
+  if (s.page == 2) return key_controls(s, k);
   const bool was_confirm = s.confirm;
   s.confirm = false;
   if (k != kKeyAccept || s.sel != kQuitGame) s.message[0] = '\0';
@@ -235,9 +295,6 @@ inline Action key(State& s, Key k) {
           if (s.brightness < 0) return kNone;
           s.brightness = step(s.brightness, d * kBrightnessStep, kBrightnessMin, 100);
           return kSetting;
-        case kDeadZone:
-          s.set.dead_zone = step(s.set.dead_zone, d * kDeadZoneStep, 0, kDeadZoneMax);
-          return kSetting;
         case kLanguage:
           return step_language(s, d) ? kSetting : kNone;
         default:
@@ -257,6 +314,9 @@ inline Action key(State& s, Key k) {
           return kSetting;
         case kLanguage: return step_language(s, 1) ? kSetting : kNone;
         case kScreenshot: return kShot;
+        case kControls:
+          s.page = 2;
+          return kRedraw;
         case kInfo:
           s.page = 1;
           return kRedraw;
@@ -283,6 +343,7 @@ struct View {
   int language_auto = 1;         // the language Auto gives this run (language_of the platform's)
   int fps60 = 0;                 // the guest's word on the pictures in between (boundary.h
                                  // guest_interp): 0 not told yet, 1 available, 2 not available
+  int boots = 0;                 // the guest's word on the d-pad's boots (boundary.h guest_boots)
   char info[kInfoLines][kInfoCols] = {};
 };
 
@@ -325,7 +386,7 @@ inline const char* label(int item) {
   static const char* const names[kItems] = {
       "Resume", "Save state", "Load state", "Pictures a second", "Top screen size", "Frame counter",
       "Brightness",
-      "Stick dead zone", "Game language", "Screenshot", "Info", "Quit game"};
+      "Controls", "Game language", "Screenshot", "Info", "Quit game"};
   return item >= 0 && item < kItems ? names[item] : "";
 }
 inline void value(const State& s, const View& v, int item, char* out, size_t size) {
@@ -350,7 +411,7 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       if (s.brightness < 0) snprintf(out, size, "not available");
       else snprintf(out, size, "< %d %% >", s.brightness);
       break;
-    case kDeadZone: snprintf(out, size, "< %d %% >", s.set.dead_zone); break;
+    case kControls: snprintf(out, size, "..."); break;
     case kLanguage: {
       const int* list;
       if (s.region < 0) snprintf(out, size, "not known yet");
@@ -362,8 +423,34 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
     default: break;
   }
 }
+inline const char* control_label(int item) {
+  static const char* const names[kControlItems] = {"L2",          "R2",   "D-pad left",
+                                                   "D-pad right", "Stick dead zone", "Back"};
+  return item >= 0 && item < kControlItems ? names[item] : "";
+}
+inline void control_value(const State& s, const View& v, int item, char* out, size_t size) {
+  static const char* const triggers[kTriggers] = {"off", "Item slot I", "Item slot II", "Ocarina", "View"};
+  static const char* const boots[kBootsChoices] = {"off", "Iron Boots", "Hover Boots"};
+  out[0] = '\0';
+  switch (item) {
+    case kL2:
+    case kR2: snprintf(out, size, "< %s >", triggers[s.set.trigger[item - kL2]]); break;
+    case kPadLeft:
+    case kPadRight:
+      if (v.boots == int(boundary::kBootsUnavailable)) snprintf(out, size, "not available");
+      else snprintf(out, size, "< %s >", boots[s.set.boots[item - kPadLeft]]);
+      break;
+    case kDeadZone: snprintf(out, size, "< %d %% >", s.set.dead_zone); break;
+    default: break;
+  }
+}
 inline const char* hint(const State& s, const View& v) {
   if (s.page == 1) return "A or B: back";
+  if (s.page == 2) {
+    if (s.control != kPadLeft && s.control != kPadRight) return "Left/Right: choose   B: back";
+    return v.boots == int(boundary::kBootsUnavailable) ? "Not in this game version."
+                                                       : "Press: on. Press again: off.";
+  }
   switch (s.sel) {
     case kLoadState: return "A: load. The game restarts from it.";
     case kSaveState: return "A: save   Left/Right: slot";
@@ -408,21 +495,25 @@ inline void paint_top(const State& s, const View& v, const Canvas& c) {
     print(c, pad, c.h - row + (row - text::kGlyphH * k) / 2 + k, k, s.message, kText);
   }
 }
-// The bottom screen: the list, or the info page.
+// The bottom screen: the list, the controls or the info page.
 inline void paint_bottom(const State& s, const View& v, const Canvas& c) {
   const int k = scale_of(c), row = row_of(c), pad = 6 * k, up = (row - text::kGlyphH * k) / 2 + k;
   fill(c, 0, 0, c.w, c.h, kPanel);
   if (s.page == 1) {
     for (int i = 0; i < kInfoLines; ++i) print(c, pad, 2 * k + i * row + up, k, v.info[i], kText);
   } else {
-    for (int i = 0; i < kItems; ++i) {
+    const bool controls = s.page == 2;
+    const int items = controls ? int(kControlItems) : int(kItems), sel = controls ? s.control : s.sel;
+    for (int i = 0; i < items; ++i) {
       const int y = 2 * k + i * row;
-      if (i == s.sel) fill(c, 0, y, c.w, row, kChosen);
+      if (i == sel) fill(c, 0, y, c.w, row, kChosen);
       else if (i > 0) fill(c, pad, y, c.w - 2 * pad, 1, kLine);
-      print(c, pad, y + up, k, label(i), i == kQuitGame && i != s.sel ? kDanger : kText);
+      print(c, pad, y + up, k, controls ? control_label(i) : label(i),
+            !controls && i == kQuitGame && i != sel ? kDanger : kText);
       char val[48];
-      value(s, v, i, val, sizeof val);
-      print(c, c.w - pad - width(val, k), y + up, k, val, i == s.sel ? kText : kValue);
+      if (controls) control_value(s, v, i, val, sizeof val);
+      else value(s, v, i, val, sizeof val);
+      print(c, c.w - pad - width(val, k), y + up, k, val, i == sel ? kText : kValue);
     }
   }
   fill(c, 0, c.h - row, c.w, 1, kLine);

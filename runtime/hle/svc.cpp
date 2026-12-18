@@ -10,6 +10,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include "boots.h"
 #include "../guest/guest.h"
 #include "interp.h"
 #include "ipc.h"
@@ -127,14 +128,15 @@ bool g_svc_in_memory = false;
 FILE* g_svc_trace = nullptr;   // --svc-trace
 
 // The stubs' calls (svc_handlers.h), from kSvcInterpBegin on.
-constexpr Entry kInterp[] = {
+constexpr Entry kStubs[] = {
     {"InterpBegin", interp_begin},     {"InterpSort", interp_sort},   {"InterpCamera", interp_camera},
     {"InterpUpdates", interp_updates}, {"InterpScene", interp_scene}, {"InterpBottom", interp_bottom},
-    {"InterpEnd", interp_end}};
+    {"InterpEnd", interp_end},         {"Boots", boots_press}};
+static_assert(sizeof kStubs / sizeof kStubs[0] == kSvcStubLast - kSvcInterpBegin + 1);
 
 const char* svc_name(uint32_t svc) {
   if (svc == kSvcPollYield) return "PollYield";
-  if (svc >= kSvcInterpBegin && svc <= kSvcInterpEnd) return kInterp[svc - kSvcInterpBegin].name;
+  if (svc >= kSvcInterpBegin && svc <= kSvcStubLast) return kStubs[svc - kSvcInterpBegin].name;
   return svc < 0x80 && kSvc[svc].name ? kSvc[svc].name : "unknown";
 }
 
@@ -368,9 +370,9 @@ void svc_trace_return(const GuestCpu* cpu, uint32_t site) {
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
   static const Entry kPollYield = {"PollYield", [](GuestCpu*) { threads_poll_yield(); }};
-  const bool ours = cpu->svc >= kSvcPollYield && cpu->svc <= kSvcInterpEnd;   // a patch's stub
+  const bool ours = cpu->svc >= kSvcPollYield && cpu->svc <= kSvcStubLast;   // a patch's stub
   const Entry& e = cpu->svc == kSvcPollYield ? kPollYield
-                   : ours                    ? kInterp[cpu->svc - kSvcInterpBegin]
+                   : ours                    ? kStubs[cpu->svc - kSvcInterpBegin]
                                              : kSvc[cpu->svc & 0x7Fu];
   const char* name = (cpu->svc < 0x80 || ours) && e.name ? e.name : "unknown";
   const SvcCall call = {cpu->svc, {cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[4]},

@@ -54,6 +54,10 @@ done
 $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.drawcall=0x416390 -Wl,--section-start=.draw=0x418b88 \
   -Wl,--section-start=.pollsite=0x494be4 -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 -O1 \
   -ffreestanding -fno-builtin -Wall -Wextra -Werror -o "$OUT/interp.elf" rt.s interp.c rt_mem.c
+# --boots' program (boots_patch) with the item call at the USA row's place.
+$CC $TARGET $LINK -Wl,-N -Wl,--section-start=.itemcall=0x34d1ec -Wl,--section-start=.pollsite=0x494be4 \
+  -Wl,--section-start=.saveblock=0x587958 -Wl,-z,stack-size=0x4000 -O1 \
+  -ffreestanding -fno-builtin -Wall -Wextra -Werror -o "$OUT/boots.elf" rt.s boots.c rt_mem.c
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
 # (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
 python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((p ^ (p >> 8)) & 0xFF for p in range(0x3000)))' "$OUT/romfs.bin"

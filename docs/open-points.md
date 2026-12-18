@@ -296,3 +296,16 @@ here.
     - Other sounds that waited for their sample's end now end as well. Nobody has listened for one
       that stops too early; the RG DS and the Plus have not played the fix. A savestate made before
       it keeps the sounds that hung in it.
+21. L2, R2 and the d-pad's left and right have work since 2026-12-18 (branch `button-map`): item slots
+    I and II, the Iron and the Hover Boots, changed on the menu's page "Controls"
+    (`docs/architecture/08-boundary-and-app.md`, "Keys of the port"). Checked on the host with the
+    100 % save on both guests (`docs/architecture/04-native-execution.md`, "The boots on the d-pad").
+    On the RG DS (2026-12-18, the developer app, presses put into the joypad's event device with
+    `sendevent`): the boots on, changed and off, L2 and R2 on their slots and L2 on the Ocarina,
+    the menu's page, and a change there at once in play.
+    The maintainer then played it on the RG DS (2026-12-18, the 100 % save) and reports that all of it
+    works.
+    Open:
+    - The RG DS Plus has not run it.
+    - The d-pad's up and down are free.
+    - EUR and JPN have no address for the boots' hook; L2 and R2 work there.

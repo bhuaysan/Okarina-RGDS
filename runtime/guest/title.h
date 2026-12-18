@@ -27,6 +27,9 @@ struct Title {
   // main.cpp interp_patch (--lever 512): the main loop's `bl` to the frame's draw, and the word the
   // game counts the top screen's VBlanks in. 0, 0: not looked up for this title, the lever is refused.
   uint32_t draw_call, vblank_count;
+  // main.cpp boots_patch (--boots): the player's `bl` that asks for the pressed button's item, and the
+  // save block (runtime/hle/boots.cpp). 0, 0: not looked up for this title, the boots are not offered.
+  uint32_t item_call, save_block;
   // runtime/hle/ipc_cfg.cpp: SecureInfoGetRegion's byte, and the language block's byte for each
   // language the game offers; any other language gets `language_default`.
   uint8_t cfg_region;

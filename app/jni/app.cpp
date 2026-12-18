@@ -524,6 +524,9 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 constexpr unsigned kGuestLeverDivider1 = 1u << 2, kGuestLeverInterp = 1u << 10;
 std::atomic<bool> g_interp_on{true};      // interp_default's at each start
 std::atomic<bool> g_interp_offered{false};  // this run's Options::interp_offer
+// The boots on the d-pad (runtime/hle/boots.cpp): the menu's choice for the guest (boundary.h
+// app_boots), and the guest's word on them (guest_boots). Offered with the pictures in between.
+std::atomic<uint32_t> g_boots_want{0}, g_boots_word{0};
 std::atomic<uint32_t> g_interp_word{0};  // the run's guest_interp (boundary.h): 0 not told yet
 int64_t picture_spacing(unsigned lever) {
   if ((lever & kGuestLeverDivider1) != 0) return 1;
@@ -2460,6 +2463,8 @@ void menu_apply(const menu::State& s, int brightness_before) {
   g_counter.store(s.set.counter != 0);
   g_interp_on.store(menu::fps60_on(s));
   input_dead_zone(s.set.dead_zone);
+  input_triggers(s.set.trigger[0], s.set.trigger[1]);
+  g_boots_want.store(boundary::boots_word(uint32_t(s.set.boots[0]), uint32_t(s.set.boots[1])));
   if (s.brightness >= 0 && s.brightness != brightness_before) platform::set_brightness(s.brightness);
 }
 
@@ -2475,6 +2480,7 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   v->fps60 = (unsigned(g_opt.lever) & kGuestLeverInterp) != 0 ? int(boundary::kInterpAvailable)
              : !g_opt.interp_offer ? int(boundary::kInterpUnavailable)
                                    : int(g_interp_word.load());
+  v->boots = g_opt.interp_offer ? int(g_boots_word.load()) : int(boundary::kBootsUnavailable);
   v->language_auto = menu::language_of(g_menu.region, g_opt.language);
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
     char dir[1300];
@@ -3029,7 +3035,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   // Before the guest starts: its first step reads it (interp.cpp).
   boundary::store(m.control->app_interp, g_interp_on.load() ? 1u : 0u);
+  boundary::store(m.control->app_boots, g_boots_want.load());
   g_interp_word.store(0);  // until this run's guest says
+  g_boots_word.store(0);
   if (sound && !audio::start(&m)) {
     m.control->audio_consumer = 0;  // before the guest starts: it never waits on a silent stream
     sound = false;
@@ -3092,7 +3100,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -3125,6 +3133,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (g_opt.interp_offer) {  // the pictures in between for the menu's switch (picture_spacing)
     argv[argc++] = const_cast<char*>("--interp-offer");
     argv[argc++] = const_cast<char*>("1");
+    argv[argc++] = const_cast<char*>("--boots");  // the hook; which boots is app_boots' word
+    argv[argc++] = const_cast<char*>("0");
   }
   if (profile_has(core::kProfileOffGuest)) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
@@ -3346,7 +3356,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // written after each frame it took. Not wall time: a swap that waits for a buffer the display
   // still holds is the display's pace, not work.
   bool busy_due = false;
-  uint32_t interp_stored = boundary::load(c.app_interp);
+  uint32_t interp_stored = boundary::load(c.app_interp), boots_stored = boundary::load(c.app_boots);
   while (!g_quit) {
     // The pictures in between: the menu's switch to the guest, the guest's word to the menu.
     if (const uint32_t want = g_interp_on.load() ? 1u : 0u; want != interp_stored) {
@@ -3355,6 +3365,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       LOG("interp: the pictures in between switched %s", want != 0 ? "on" : "off");
     }
     g_interp_word.store(boundary::load(c.guest_interp), std::memory_order_relaxed);
+    if (const uint32_t want = g_boots_want.load(); want != boots_stored) {
+      boundary::store(c.app_boots, want);
+      boots_stored = want;
+    }
+    g_boots_word.store(boundary::load(c.guest_boots), std::memory_order_relaxed);
     if (busy_due) {
       struct timespec cpu;
       clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
@@ -4295,6 +4310,8 @@ uint64_t start(const Start& a) {
   g_opt.interp_offer = !(g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_interp_offered.store(g_opt.interp_offer);
   input_dead_zone(g_menu.set.dead_zone);
+  input_triggers(g_menu.set.trigger[0], g_menu.set.trigger[1]);
+  g_boots_want.store(boundary::boots_word(uint32_t(g_menu.set.boots[0]), uint32_t(g_menu.set.boots[1])));
   g_menu_language_now = g_menu.set.language;
   g_menu_render_now = g_opt.native != 1 ? 0 : -1;
   for (int i = 0; i < menu::kRenders && g_opt.native == 1; ++i) {

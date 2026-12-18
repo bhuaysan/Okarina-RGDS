@@ -43,6 +43,8 @@ enum : uint32_t {
   kSvcInterpScene,
   kSvcInterpBottom,
   kSvcInterpEnd,
+  kSvcBoots,   // the boots on the d-pad (boots.h), from main.cpp boots_patch's stub
+  kSvcStubLast = kSvcBoots,
 };
 
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
