@@ -93,6 +93,21 @@ void input_place(int x, int y, int w, int h, int width);
 // is mapped with it.
 void input_dead_zone(int percent);
 
+// What L2 and R2 do (the in-game menu's "Controls"): the 3DS has neither, so each can hold a finger on
+// one of the bottom screen's buttons that are there in play. The points are the middle of each button
+// in the 320x240 picture (read off a captured frame of the USA game, 2026-12-18).
+enum Trigger : int { kTriggerOff, kTriggerSlot1, kTriggerSlot2, kTriggerOcarina, kTriggerView, kTriggers };
+constexpr uint32_t trigger_xy(int what) {
+  return what == kTriggerSlot1     ? 292u | 27u << 16
+         : what == kTriggerSlot2   ? 292u | 212u << 16
+         : what == kTriggerOcarina ? 28u | 212u << 16
+         : what == kTriggerView    ? 28u | 25u << 16
+                                   : 0u;
+}
+// The choice for L2 and R2, from the menu's settings (app.cpp: at the run's start and when the player
+// changes it). A trigger held meanwhile takes it at its next press.
+void input_triggers(int l2, int r2);
+
 // The platform's input events, each mapped and written into the boundary's input block
 // (input_core.cpp). All are called by one thread, the platform's input thread (Android's UI
 // thread, okarina-linux's evdev reader), which also owns the state they keep between calls.
@@ -101,6 +116,9 @@ namespace input {
 void pad(uint32_t bits);
 // L3 (which 0) or R3 (1) pressed or released (chord.h: the mark, the counter, the savestates).
 void thumb(int which, bool down);
+// L2 (which 0) or R2 (1) pressed or released: a finger on the button input_triggers chose, while no
+// real finger is down; a real one always wins.
+void trigger(int which, bool down);
 // The first finger on the bottom screen's surface at (x, y) (from its top left, in surface
 // pixels), or lifted (down false); mapped by touch_pixel onto where input_place said the image is.
 void touch(bool down, float x, float y);

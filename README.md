@@ -27,7 +27,8 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 - 3× resolution on the RG DDS, 2× on the RG DS and the RG DS Plus.
 - The top screen uses the full panel. On the RG DS and the RG DS Plus the view is widened to 4:3; the RG DDS's top panel has the 3DS screen's own shape.
 - Aim by motion (gyro) on the RG DS and the RG DDS. The RG DS Plus has no motion sensor.
-- Save states on the RG DS.
+- Item slots I and II on L2 and R2, and the Iron and Hover Boots on the D-pad. You can change these buttons in the in-game menu.
+- Save states on the RG DS and the RG DS Plus.
 - On Android, saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game. On the RG DS Plus, saves are in `/data/okarina`.
 
 ## What you need
@@ -67,15 +68,21 @@ To update, copy the newer `Okarina.sh` over the old one and start "Okarina" agai
 
 ## Controls
 
-The buttons, the stick and the touch screen work as on the 3DS. The RG DS adds these functions:
+The buttons, the stick and the touch screen work as on the 3DS. The port adds these functions:
 
 | Buttons | Function |
 | --- | --- |
+| L2 | Use item slot I |
+| R2 | Use item slot II |
+| D-pad left | Put on the Iron Boots. Press again to take them off |
+| D-pad right | Put on the Hover Boots. Press again to take them off |
 | L3 + R3 | Save a state |
 | SELECT + L3 + R3 (hold SELECT first) | Load the state |
 | R3 | Show or hide the frame counter |
 
-L3 and R3 are the stick clicks. There is one save state. A new one replaces the old one.
+L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots.
+
+To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbernic's mark and select **Controls**. L2 and R2 can also open the Ocarina or the View. The boots on the D-pad work in the US version only, and only when Link is an adult and has the boots.
 
 ## Settings
 

@@ -98,6 +98,8 @@ struct Mapper {
   int sent_tx = -1, sent_ty = -1;
   bool thumb_down[2] = {false, false};
   bool thumb_now[2] = {false, false};
+  bool trigger_down[2] = {false, false};  // L2, R2 (BTN_TL2, BTN_TR2)
+  bool trigger_now[2] = {false, false};
   // The menu key (BTN_MODE: the key with Anbernic's mark on the RG DS Plus, pad_bit's comment).
   bool mode_down = false, mode_now = false;
 

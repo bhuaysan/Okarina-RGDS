@@ -212,6 +212,36 @@ int main() {
   send(j, EV_KEY, BTN_TR2, 1);  // no 3DS button
   syn(j);
   check(until([] { return sample().pad == 0; }), "all released; BTN_TR2 (ZR) is no 3DS button");
+  // L2 and R2 hold a finger on the button chosen for them; a real finger wins while it is down.
+  send(j, EV_KEY, BTN_TR2, 0);
+  syn(j);
+  settle();
+  check(sample().touch_down == 0, "R2 does nothing while no button is chosen for it");
+  input_triggers(kTriggerSlot1, kTriggerSlot2);
+  send(j, EV_KEY, BTN_TL2, 1);
+  syn(j);
+  check(until([] { return sample().touch_down == 1 && sample().touch_xy == (292u | 27u << 16); }),
+        "BTN_TL2 touches item slot I");
+  send(j, EV_KEY, BTN_TR2, 1);
+  syn(j);
+  check(until([] { return sample().touch_xy == (292u | 212u << 16); }), "BTN_TR2 after it, slot II");
+  send(t, EV_ABS, ABS_X, 512);
+  send(t, EV_ABS, ABS_Y, 384);
+  send(t, EV_KEY, BTN_TOUCH, 1);
+  syn(t);
+  check(until([] { return sample().touch_down == 1 && sample().touch_xy == (160u | 120u << 16); }),
+        "a real finger wins");
+  send(t, EV_KEY, BTN_TOUCH, 0);
+  send(t, EV_ABS, ABS_X, 512);
+  send(t, EV_ABS, ABS_Y, 300);
+  syn(t);
+  check(until([] { return sample().touch_xy == (292u | 212u << 16); }), "lifted, R2 holds again");
+  send(j, EV_KEY, BTN_TR2, 0);
+  syn(j);
+  check(until([] { return sample().touch_xy == (292u | 27u << 16); }), "R2 up, L2 still holds slot I");
+  send(j, EV_KEY, BTN_TL2, 0);
+  syn(j);
+  check(until([] { return sample().touch_down == 0 && sample().touch_xy == 0; }), "both up, no touch");
   // The menu key (BTN_MODE, the RG DS Plus's key with Anbernic's mark): its press opens the menu,
   // and what the game held is released for it.
   send(j, EV_KEY, BTN_EAST, 1);

@@ -55,6 +55,10 @@ uint32_t g_pad_held = 0;                 // the pad as the platform gave it last
 bool g_menu_was = false;
 uint32_t g_menu_mask = 0;
 float g_stick[2] = {0, 0};               // the stick as the platform gave it last
+uint32_t g_finger_xy = 0, g_finger = 0;  // the real finger (input thread only)
+int g_held[2] = {kTriggerOff, kTriggerOff};  // what L2 and R2 hold down now (input thread only)
+int g_newest = 0;                        // the trigger pressed last: with both held, its button
+std::atomic<int> g_trigger[2] = {kTriggerOff, kTriggerOff};  // input_triggers
 std::atomic<int> g_dead_zone{10};        // percent (input_dead_zone)
 
 // Changes the sample by `set` and writes it, under g_mu.
@@ -78,6 +82,21 @@ uint32_t cpad_now() {
   return stick_cpad(g_stick[0], g_stick[1], float(g_dead_zone.load(std::memory_order_relaxed)) / 100.0f);
 }
 
+// The game's touch: the finger, else the button a held trigger stands for.
+void set_touch() {
+  uint32_t xy = g_finger_xy, down = g_finger;
+  if (down == 0) {
+    const int what = g_held[g_newest] != kTriggerOff ? g_held[g_newest] : g_held[1 - g_newest];
+    xy = trigger_xy(what);
+    down = what != kTriggerOff ? 1 : 0;
+  }
+  if (xy == g_sample.touch_xy && down == g_sample.touch_down) return;
+  publish([xy, down](boundary::Input& in) {
+    in.touch_xy = xy;
+    in.touch_down = down;
+  });
+}
+
 // Whether the menu has the input, with what its opening and closing do to the game's sample.
 // Called at each event: the render thread closes the menu by itself ("Resume"), so its closing
 // is seen at the first event after it.
@@ -87,6 +106,8 @@ bool menu_has_input() {
     g_menu_was = true;
     g_chord.release();
     g_chord.pad(0, kPadSelect);
+    g_finger_xy = g_finger = 0;
+    g_held[0] = g_held[1] = kTriggerOff;  // the next press is the game's again
     publish([](boundary::Input& in) {
       in.pad = 0;
       in.cpad = 0;
@@ -133,6 +154,11 @@ void input_place(int x, int y, int w, int h, int width) {
 
 void input_dead_zone(int percent) {
   g_dead_zone.store(percent < 0 ? 0 : percent > 100 ? 100 : percent, std::memory_order_relaxed);
+}
+
+void input_triggers(int l2, int r2) {
+  g_trigger[0].store(l2 > 0 && l2 < kTriggers ? l2 : int(kTriggerOff), std::memory_order_relaxed);
+  g_trigger[1].store(r2 > 0 && r2 < kTriggers ? r2 : int(kTriggerOff), std::memory_order_relaxed);
 }
 
 namespace input {
@@ -189,6 +215,17 @@ void thumb(int which, bool down) {
   }
 }
 
+void trigger(int which, bool down) {
+  if (which != 0 && which != 1) return;
+  if (menu_has_input()) return;
+  const int what = down ? g_trigger[which].load(std::memory_order_relaxed) : int(kTriggerOff);
+  if (what == g_held[which]) return;
+  g_held[which] = what;
+  if (down) g_newest = which;
+  LOG("input: %s %s", which == 0 ? "L2" : "R2", down ? "down" : "up");
+  set_touch();
+}
+
 void touch(bool down, float x, float y) {
   if (menu_has_input()) return;
   uint32_t xy = 0, touched = 0;
@@ -197,14 +234,12 @@ void touch(bool down, float x, float y) {
     for (int i = 0; i < 5; ++i) p[i] = __atomic_load_n(&g_place[i], __ATOMIC_RELAXED);
     touched = touch_pixel(p, x, y, &xy) ? 1 : 0;
   }
-  if (xy == g_sample.touch_xy && touched == g_sample.touch_down) return;
-  if (touched != g_sample.touch_down)
+  if (xy == g_finger_xy && touched == g_finger) return;
+  if (touched != g_finger)
     LOG("input: touch %s at %.1f %.1f -> %u %u", touched ? "down" : "up", double(x), double(y),
         unsigned(xy & 0xFFFF), unsigned(xy >> 16));
-  publish([xy, touched](boundary::Input& in) {
-    in.touch_xy = xy;
-    in.touch_down = touched;
-  });
+  g_finger_xy = xy, g_finger = touched;
+  set_touch();
 }
 
 void stick(float x, float y) {
@@ -221,11 +256,13 @@ void stick(float x, float y) {
 // ROADMAP item 146: the platform's buttons stopped reaching the app (Android: the window lost the
 // focus). What is held now would stay held for the game until the same control moves again:
 // every button (SELECT included) is released, the stick centred and both clicks counted as up
-// with no action (chord.h, release). The touch is left alone: its own end (Android's
+// with no action (chord.h, release), and so are L2 and R2. The finger is left alone: its own end (Android's
 // ACTION_UP/CANCEL) ends it, as before.
 void lost(const char* why) {
   g_chord.release();
   g_pad_held = 0;
+  g_held[0] = g_held[1] = kTriggerOff;
+  set_touch();
   const bool held = g_sample.pad != 0 || g_sample.cpad != 0;
   if (held) {
     publish([](boundary::Input& in) {

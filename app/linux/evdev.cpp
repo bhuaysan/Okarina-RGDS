@@ -56,8 +56,8 @@ int classify(const Caps& c, const char* name, const char* path, const char* touc
 // 315 START; each face button to the 3DS button of its name). BTN_A, BTN_B, BTN_X and BTN_Y are
 // the kernel's names of 304, 305, 307 and 308 (BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST), so the
 // same physical buttons give the same 3DS buttons as on Android. The d-pad's keys (BTN_DPAD_*),
-// for a joypad that reports its d-pad as buttons rather than the hat. L2/R2, C and Z have no 3DS
-// button and are not mapped, as on Android. MODE (316) is the menu key, not a 3DS button either
+// for a joypad that reports its d-pad as buttons rather than the hat. C and Z have no 3DS button and
+// are not mapped, as on Android; L2/R2 have none either and go to input::trigger (Mapper::event). MODE (316) is the menu key, not a 3DS button either
 // (Mapper::event): on the RG DS Plus it is the key with Anbernic's mark beside the home key,
 // read at the device on 2026-12-14 (seven presses, each a 1 and a 0 of code 316 from
 // retrogame_joypad; the home key 309 from adc-keys-back).
@@ -146,6 +146,8 @@ void Mapper::event(const struct input_event& e) {
         const bool down = e.value != 0;
         if (e.code == BTN_THUMBL || e.code == BTN_THUMBR) {
           thumb_now[e.code == BTN_THUMBR ? 1 : 0] = down;
+        } else if (e.code == BTN_TL2 || e.code == BTN_TR2) {
+          trigger_now[e.code == BTN_TR2 ? 1 : 0] = down;
         } else if (e.code == BTN_MODE) {
           mode_now = down;
         } else if (const uint32_t b = pad_bit(e.code)) {
@@ -220,6 +222,12 @@ void Mapper::sync() {
         input::thumb(i, thumb_down[i]);
       }
     }
+    for (int i = 0; i < 2; ++i) {
+      if (trigger_now[i] != trigger_down[i]) {
+        trigger_down[i] = trigger_now[i];
+        input::trigger(i, trigger_down[i]);
+      }
+    }
     const float x = axis(stick_x, sx), y = axis(stick_y, sy);
     if (x != sent_sx || y != sent_sy) {
       sent_sx = x, sent_sy = y;
@@ -250,6 +258,7 @@ void Mapper::sync() {
 void Mapper::release() {
   if (role == kJoypad) {
     keys = 0, hat_x = hat_y = 0, thumb_now[0] = thumb_now[1] = false, mode_now = false;
+    trigger_now[0] = trigger_now[1] = false;
     sx = int((int64_t(stick_x.minimum) + stick_x.maximum) / 2);
     sy = int((int64_t(stick_y.minimum) + stick_y.maximum) / 2);
   } else if (role == kTouch) {
@@ -278,6 +287,8 @@ void read_state(int fd, Mapper& m) {
       if (bit(keys, c)) m.keys |= pad_bit(c);
     m.thumb_now[0] = bit(keys, BTN_THUMBL);
     m.thumb_now[1] = bit(keys, BTN_THUMBR);
+    m.trigger_now[0] = bit(keys, BTN_TL2);
+    m.trigger_now[1] = bit(keys, BTN_TR2);
     m.mode_now = bit(keys, BTN_MODE);
     const int axes[4] = {ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y};
     int* to[4] = {&m.sx, &m.sy, &m.hat_x, &m.hat_y};
