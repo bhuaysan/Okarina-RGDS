@@ -365,8 +365,10 @@ was not the picture's.
 
 With all three the lightning's seconds (271-275) held at least 57.9 guest VBlanks a second in
 the four runs, against as few as 54.8 before the third. The render thread still waits 248-361 ms
-a second in `eglSwapBuffers` in seconds 272-274, and 348-430 ms in second 113, so the GPU is at
-its limit in those seconds; the margin is small. The slow seconds left are those: the guest made
+a second in `eglSwapBuffers` in seconds 272-274, and 348-430 ms in second 113. We took that for the
+GPU's limit; measured on 2026-12-18 it is not ([Performance](09-performance.md), "The lightning on
+the RG DS Plus"): the GPU's jobs take under half of such a second, and the render thread's own work
+was the limit in the seconds with the most draws. The slow seconds left are those: the guest made
 57.3-58.8 VBlanks in them and the ring did not run empty.
 
 The in-game menu's "Smoothing" is gone with these changes: the maintainer allowed it, and the

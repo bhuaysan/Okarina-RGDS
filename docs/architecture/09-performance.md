@@ -352,6 +352,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: a present no longer waits for the flip in flight; one flip in flight and one held behind it (`app/linux/kms.cpp`) | replay of the fight against Ganondorf, seconds 225-300: the render thread's wait for flip events 311, 314 → 54-115 ms a second | 2026-12-14 |
 | RG DS Plus: the DisplayTransfer's copy and the sharp present read one texel per pixel and nothing else (`runtime/pica/replay/targets.cpp`, `app/jni/blit.h`) | the same replay, with the row above: silence after 10 s 580, 781 → 0 ms in four runs; seconds under 59 guest VBlanks 15, 16 → 0-2 of 75 ([Audio](07-audio.md) has the steps) | 2026-12-14 |
 | RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked in 6 of 7, before in 0 of 3 | 2026-12-16 |
+| RG DS Plus: several held draws with separable programs too, as on the RG DS (`runtime/pica/replay/pipeline.h`, `kLeverSingle`) | replay of the fight against Ganondorf: GL draw calls a run 1.17 M → 0.71 M; the render thread in the eight heaviest seconds busy 845-856 → 728-742 ms a second ("The lightning on the RG DS Plus") | 2026-12-18 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -376,6 +377,68 @@ The fight was the hardest place. Each step had a spike that named the cause befo
 
 A change of a fragment shader's uniform values also cost the driver 100-150 µs a draw on a
 bench. A frame-wide uniform buffer was tried first, but it did not touch the floor of step 1.
+
+### The lightning on the RG DS Plus
+
+Until 2026-12-18 we took the fight's lightning for the GPU's limit on the Plus, because the render
+thread waits long in `eglSwapBuffers` there. Measured, it was the render thread's CPU. One replay of
+the played fight (`build/plus-runs/20261215-002016-gfx-2x-played`, 18674 frames, default settings,
+`--profile 1`), Panfrost's job times read once a second:
+
+| Second of the replay | Draws | Render thread busy | GPU fragment / vertex jobs | Wait in the swap |
+| --- | --- | --- | --- | --- |
+| 253, the lightning | 14082 | 901 ms | 35-38 % / 19-21 % | 19 ms |
+| 265-270, a close-up of Ganondorf | 3900-4105 | 440-478 ms | 39-40 % / 7-8 % | 154-188 ms |
+
+The job times count a job's wait as well, so they are upper bounds. No second of the five runs
+read this way had the fragment jobs above 45 %. The long swaps are in the seconds with the fewest
+draws: there the render thread is early and waits for a buffer the display still holds. The replays
+of 2026-12-14, before the three changes of [Audio](07-audio.md), read 48-52 % at most at 2x in the
+same way.
+
+The cause: the Plus draws with separable programs (`--lever 56`), and step 5 above, several held
+draws, was written for linked programs only. So the lightning's draws that come in turn, A B C A B
+C, each made a GL call of their own. With separable programs a held draw's instanced call needs
+less than with linked ones: the variant's pipeline has the held draw's own fragment program, whose
+values are the held draw's at that place in the list, so only the variant's vertex program is sent
+to (`Pipeline::draw_hole`).
+
+The same build, `--lever 120` (one held draw, the path before) against `--lever 56`, the same
+replay, three runs each, Panfrost's profiling on (2026-12-18; the first run after the install is
+the first of the new path's):
+
+| | one held draw | several |
+| --- | --- | --- |
+| GL draw calls a run | 1 169 207 | 707 960 |
+| draws joined as instances | 181 747 in 19 721 calls | 642 994 in 37 292 calls |
+| render thread busy, mean of the eight seconds with the most draws | 845, 853, 856 ms | 728, 735, 742 ms |
+| and its wait for frames there | 94, 99, 130 ms | 212, 261, 262 ms |
+| its busiest second | 880, 901, 924 ms | 764, 769, 787 ms |
+| its least wait in any second | 0, 44, 71 ms | 0, 131, 136 ms |
+| draw stage, mean a frame | 5.61-5.73 ms | 4.34-4.43 ms |
+| GPU vertex jobs, mean (two runs each) | 15.2, 15.3 % | 12.8, 12.8 % |
+| top pictures late (by 2 or more refreshes) | 13 (1), 7 (0), 6 (0) | 8 (0), 7 (0), 7 (0) |
+| silence | none | none |
+
+The late pictures left are single ones, a refresh late, in the first two minutes and none in the
+lightning. Four more runs of the new path without the profiling (the chain of "Heat, power and
+battery") had 8, 7, 7 and 8, none by 2 or more.
+
+The pictures: on the host the recording's 18001 frames give 268 digests that differ between the two
+paths with separable programs, and 260 with linked programs, which the RG DS draws with. Fourteen
+of them compared at 2x: one differs in no pixel of the top screen, thirteen in one pixel of
+384 000. It is the accepted case of [Graphics](06-graphics.md), "Picture equality": two meshes at
+equal depth. `tests/pica` runs the slots' cases with separable programs as well. On the Plus both
+panels' pictures at guest frame 16931, in the lightning, are equal byte for byte between the two
+paths (`--shot 16931`, one replay each).
+
+The other scenes with the new path, the acceptance's windows (2026-12-18): `hyrule` and `boss` once
+each, both locked (99.90 and 99.71 % of the top pictures on time in the window). `kokiri`
+three times: the second locked; the first, the first run to read the village's files from the card
+again after 250 MB of our measuring files had been copied there, had guest stalls of 36 to 477 ms
+at five frames no earlier run stalled at; the third had frame 19678 five refreshes late, published
+late by the guest ([open point 16](../open-points.md)). In neither was the render thread busy in
+the slow second: it waited 511 and 572 ms of it for frames.
 
 ### The program cache
 
@@ -618,8 +681,38 @@ The acceptance chain of 2026-12-15 (26.6 minutes of `kokiri`, `hyrule` and `boss
 charger) rose from 55.0 to at most 64.4 °C and was never throttled. The same chain on battery rose
 from 45.6 to 63.9 °C, at 20.9 °C in the room.
 
-Open: a player reaches the fight against Ganondorf after a long session, not from a start at
-55 °C. The chain does not hold that fight, so no run shows what the temperature is then.
+A player reaches the fight against Ganondorf after a long session, not from a start at 55 °C,
+and the chain does not hold that fight. So on 2026-12-18 the fight's replay ran four times without
+a pause, 20.4 minutes, with nothing else measuring: the build with several held draws, on the
+charger with the battery full, the first start at 50 °C; nobody read the room's temperature. The CPU
+sensor's highest value in the four replays was 66.9, 67.5, 68.8 and 68.8 °C, the GPU sensor's at
+most 67.5 °C. Nothing was throttled, no replay had silence, and each had 7 or 8 top pictures a
+refresh late. So twenty minutes of the heaviest scene we have end 1.2 °C under the first trip
+point. A warmer room than that night's would reach it. What a real session of hours does is still
+not measured; this is the worst case we can replay.
+
+**When it throttles all the same.** The thermal steps cap the CPU's clock. The same replay with
+the clock capped by hand from its start (`scaling_max_freq`; BananaOS puts it back when the game
+ends), one run each, the path before (`--lever 120`) against several held draws (2026-12-18):
+
+| Cap | Path | Silence in the 270 s | Top pictures late (by 2 or more) | Fewest guest VBlanks in a second |
+| --- | --- | --- | --- | --- |
+| 1416 MHz | one held draw | 1.09 s (0.40 %) | 100 (1) | 51.1 |
+| 1416 MHz | several | none | 23 (1) | 57.8 |
+| 1104 MHz | one held draw | 5.42 s (2.01 %) | 385 (21) | 43.4 |
+| 1104 MHz | several | 1.49 s (0.55 %) | 125 (4) | 48.8 |
+
+1416 MHz is the third step down. The game now keeps its sound there; at 1104 MHz it does not.
+
+**The GPU's clock on demand: dropped.** BananaOS gives the shelf the profile `performance`, the
+CPU at 1992 MHz and the GPU at 800 MHz, both fixed. The GPU's jobs take under half of a second
+("The lightning on the RG DS Plus"), so we tried its profile `superdrastic` for the same chain: the
+CPU fixed, the GPU `simple_ondemand` (`banana-perf superdrastic` a few seconds after each start; the
+menu sets its own profile again when the game ends). The governor held 800 MHz most of the time,
+about 760 MHz on average over the samples of `mem.txt`. The CPU
+sensor's highest value in the four replays was 67.5, 68.1, 66.2 and 65.0 °C, which is no clear
+gain: the room may have cooled over the 45 minutes. The pictures were worse: 13, 10, 12 and 14 late
+in a replay, 3 or 4 of them by 2 or more refreshes, against 7 or 8 and none. The profile stays.
 
 The battery is 4247 mAh (`charge_full_design`). In the chain on battery the game drew 3.55 W on
 average, 815-892 mA a replay (2026-12-15, brightness 499 of 1666, WLAN on for SSH). `current_avg`
