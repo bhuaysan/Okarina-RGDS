@@ -20,7 +20,7 @@ jobs:
   gate:
     name: ci/gate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25  # with the APKs and the NDK's download
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -34,5 +34,17 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends \
             pkg-config libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+      # The builder's tests judge its window and its signatures and fail without these. The packages
+      # are docs/toolchain.md's; the runner has an SDK of its own, without this NDK. The
+      # guest's tests stay a named skip here: the runner gives a user no pid namespace.
+      - name: PySide6, Android build-tools and NDK
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends \
+            python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets zip
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "build-tools;35.0.0" "platforms;android-34" "ndk;27.2.12479018" >/dev/null
+          echo "ANDROID_SDK=$ANDROID_HOME" >>"$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >>"$GITHUB_ENV"
       - name: Local CI, full stage (build + every test area + guard; no ROM here)
         run: sh tools/preflight.sh
