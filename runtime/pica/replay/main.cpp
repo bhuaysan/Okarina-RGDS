@@ -424,6 +424,10 @@ int main(int argc, char** argv) {
   // holds several.
   if (const char* l = getenv("PICA_REPLAY_SINGLE"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverSingle;
+  // The command lists word by word and every texture compared (pipeline.h kLeverWords), as the app's
+  // --ei lever bit 11.
+  if (const char* l = getenv("PICA_REPLAY_WORDS"); l != nullptr && strcmp(l, "1") == 0)
+    pica::word_by_word = textures::scan_all = true;
   // The streams as persistent rings (persist.h), as on the RG DDS.
   if (const char* r = getenv("PICA_REPLAY_RING"); r != nullptr && strcmp(r, "1") == 0)
     persist::mode = persist::Mode::kOn;

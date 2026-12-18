@@ -991,6 +991,10 @@ namespace pipeline {
 uint32_t levers = 0;  // the renderer's lever (pipeline.h); no pipeline here
 }  // namespace pipeline
 
+namespace pica {
+bool word_by_word = false;  // pica.h's switch; the app sets it
+}  // namespace pica
+
 namespace targets {
 bool native_screens = false;  // targets.h's switch; the app sets it
 bool twice_screens = false;   // the same
@@ -998,7 +1002,8 @@ uint32_t screen_size[2][2] = {{384, 640}, {480, 640}};  // the same
 }  // namespace targets
 
 namespace textures {
-Storage storage = Storage::kAuto;  // textures.h's switch; the app sets it
+Storage storage = Storage::kAuto;  // textures.h's switches; the app sets them
+bool scan_all = false;
 bool through_view() { return false; }
 }  // namespace textures
 

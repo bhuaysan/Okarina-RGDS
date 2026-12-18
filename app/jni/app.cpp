@@ -3115,7 +3115,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
   char lever[16];
-  // Bits 0, 4, 5, 6 and 7 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
+  // Bits 0, 4 to 9 and 11 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
   // the guest's, which refuses a bit no lever has (exit 2, its log says why).
   if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);
@@ -4009,6 +4009,7 @@ void* run(void*) {
   // panel (bit 3): without the stretch the squash would make them too small.
   pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
   if ((pipeline::levers & pipeline::kLeverTexRgba8) != 0) textures::storage = textures::Storage::kRgba8;
+  pica::word_by_word = textures::scan_all = (pipeline::levers & pipeline::kLeverWords) != 0;
   persist::mode = (pipeline::levers & pipeline::kLeverNoRing) != 0 ? persist::Mode::kOff : persist::Mode::kAuto;
   LOG("textures: stored as %s (textures.h, Storage)", textures::through_view() ? "RGBA8UI, drawn through an RGBA8 view" : "RGBA8");
   // Before the session's first bind (targets.h: not changed while a Targets is in use).

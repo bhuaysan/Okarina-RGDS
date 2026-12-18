@@ -353,6 +353,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: the DisplayTransfer's copy and the sharp present read one texel per pixel and nothing else (`runtime/pica/replay/targets.cpp`, `app/jni/blit.h`) | the same replay, with the row above: silence after 10 s 580, 781 → 0 ms in four runs; seconds under 59 guest VBlanks 15, 16 → 0-2 of 75 ([Audio](07-audio.md) has the steps) | 2026-12-14 |
 | RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked in 6 of 7, before in 0 of 3 | 2026-12-16 |
 | RG DS Plus: several held draws with separable programs too, as on the RG DS (`runtime/pica/replay/pipeline.h`, `kLeverSingle`) | replay of the fight against Ganondorf: GL draw calls a run 1.17 M → 0.71 M; the render thread in the eight heaviest seconds busy 845-856 → 728-742 ms a second ("The lightning on the RG DS Plus") | 2026-12-18 |
+| the command lists' long runs taken whole, and a write to memory compared only with the textures of its pages (`runtime/pica/pica.cpp` `Gpu::block`, `runtime/pica/replay/textures.h`) | replay of the fight against Ganondorf on the RG DS Plus: the render thread in the eight heaviest seconds busy 726-739 → 600-603 ms a second ("The command lists in blocks") | 2026-12-18 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -439,6 +440,51 @@ again after 250 MB of our measuring files had been copied there, had guest stall
 at five frames no earlier run stalled at; the third had frame 19678 five refreshes late, published
 late by the guest ([open point 16](../open-points.md)). In neither was the render thread busy in
 the slow second: it waited 511 and 572 ms of it for frames.
+
+### The command lists in blocks
+
+With the repeats joined, the render thread's stages in the eight heaviest seconds of the same replay
+were, over five runs of 2026-12-18 (`--profile 1 --lever 56`): GL calls 245-261 ms a second, parse
+238-245, arrays 72-76, config 53-56, the transfers 50-54; the present's parts took 37-40 ms of CPU. Only
+2.1 % of the draw calls could have been merged with the one before, and none had the same arrays.
+
+A profile by function (simpleperf, four windows of 6 s around those seconds, 15372 samples of the
+render thread) split the parse:
+
+| Part of the parse | Share of it |
+| --- | --- |
+| the command lists, one parameter at a time (`Gpu::write`, `Gpu::submit`, the registers' handlers) | 62 % |
+| two linear searches of the texture cache for every write to memory (`Cache::made_from`, `Cache::written`) | 19 % |
+| the C library, most likely the copy of the written memory | 8 % |
+| `draw_config`, `framebuffer` | 4 % |
+
+A picture of the lightning writes about 61000 parameters (the host recording's frames 16800-16999):
+30 % are the vertex shader's float uniforms, 16 % the fog table, 7 % fixed attributes, and most of the
+rest are runs of registers that are only stored. `Gpu::block` takes these runs whole. Anything that a
+handler would stop at, and any other form, still goes through `Gpu::write`. The texture cache counts its
+textures by pages of 4 KiB, and a write to a page without one is not searched for: there are some 480
+writes to memory a picture, most of them under 128 bytes.
+
+One build, `--lever 2104` (bit 11 set, the path before) against `--lever 56`, three runs each in turn
+(old, new, new, old, old, new), the first run after the install left out, Panfrost's profiling off:
+
+| | before | blocks |
+| --- | --- | --- |
+| render thread busy, mean of the eight seconds with the most draws | 726, 737, 739 ms | 600, 601, 603 ms |
+| parse there | 249-256 ms | 133-138 ms |
+| its wait for frames there | 170, 249, 266 ms | 373, 377, 383 ms |
+| its busiest second | 763, 780, 800 ms | 624, 636, 643 ms |
+| render thread busy, mean of every second | 437-446 ms | 387-388 ms |
+| GL draw calls a run | 707 960 (one run 707 875) | 707 960 |
+| top pictures late (by 2 or more refreshes) | 9 (0), 10 (1), 6 (1) | 8 (0), 6 (1), 9 (0) |
+| silence, output frames of 12.96 million | 0, 314, 0 | 0, 0, 0 |
+
+The late pictures did not change: they were not the render thread's. The pictures are the same:
+`tools/replay-same.sh` against main gives SAME for the recording's 18001 frames, with linked and with
+separable programs. `tests/pica/t_blocks.cpp` compares the two paths' processors byte for byte.
+
+Dividing the render thread was considered from the same numbers and not done: the three cores left
+are the guest's.
 
 ### The program cache
 

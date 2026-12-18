@@ -100,7 +100,8 @@ here.
    where the render thread is early. The render thread's own work was the limit: 845-856 ms of a
    second in the eight seconds with the most draws, 14000 a second. The Plus now joins repeats
    that come in turn as the RG DS does, and the same seconds take 728-742 ms (three replays each,
-   one build, `--lever 120` against `56`); no replay had silence. On the host 268 frames of the
+   one build, `--lever 120` against `56`); no replay had silence. Since the command lists are taken
+   in blocks ("The command lists in blocks" there) they take 600-603 ms. On the host 268 frames of the
    recording differ by it, one pixel in each of the fourteen compared, the case the maintainer
    accepted for the RG DS.
    The heat (the same section's "The RG DS Plus"): the fight's replay four times without a pause,

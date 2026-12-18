@@ -15,6 +15,7 @@
 namespace textures {
 
 Storage storage = Storage::kAuto;
+bool scan_all = false;
 
 namespace {
 // glTextureView as this driver's extension names it, or null (textures.h, Storage). Looked up once
@@ -150,6 +151,7 @@ Cache::~Cache() {
     }
   if (samplers_[0] != 0) glDeleteSamplers(3, samplers_);
   free(entries_);
+  free(pages_);
 }
 
 Cache::Size* Cache::size_of(uint32_t width, uint32_t height, uint32_t levels) {
@@ -269,6 +271,7 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
       if (entries_ == nullptr) abort();
     }
     entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture};
+    count_pages(entries_[n_ - 1], 1);
   }
   if (samplers_[0] == 0) glGenSamplers(3, samplers_);
   const GLuint s = samplers_[n];
@@ -303,7 +306,26 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
   return glGetError() == GL_NO_ERROR ? pica::kNumRegs : 0x111;
 }
 
+void Cache::count_pages(const Entry& e, int by) {
+  if (pages_ == nullptr) pages_ = static_cast<uint16_t*>(calloc(kPages, sizeof *pages_));
+  if (pages_ == nullptr) abort();
+  const uint64_t last = uint64_t(e.addr) + (e.bytes != 0 ? e.bytes - 1 : 0);
+  for (uint64_t p = e.addr >> kPageBits; p <= last >> kPageBits; ++p)
+    pages_[p % kPages] = uint16_t(pages_[p % kPages] + by);
+}
+
+// True only when made_from() would find nothing; a write of many pages is left to the scan.
+bool Cache::no_texture_in(uint32_t addr, uint32_t size) const {
+  if (n_ == 0 || size == 0) return n_ == 0;
+  const uint64_t first = addr >> kPageBits, last = (uint64_t(addr) + size - 1) >> kPageBits;
+  if (last - first >= 64) return false;
+  for (uint64_t p = first; p <= last; ++p)
+    if (pages_[p % kPages] != 0) return false;
+  return true;
+}
+
 bool Cache::made_from(uint32_t addr, uint32_t size) const {
+  if (!scan_all && no_texture_in(addr, size)) return false;
   const uint64_t end = uint64_t(addr) + size;
   for (uint32_t i = 0; i < n_; ++i)
     if (addr < uint64_t(entries_[i].addr) + entries_[i].bytes && entries_[i].addr < end) return true;
@@ -311,11 +333,13 @@ bool Cache::made_from(uint32_t addr, uint32_t size) const {
 }
 
 void Cache::written(uint32_t addr, uint32_t size) {
+  if (!scan_all && no_texture_in(addr, size)) return;
   const uint64_t end = uint64_t(addr) + size;
   for (uint32_t i = 0; i < n_;) {
     const Entry& e = entries_[i];
     if (addr < uint64_t(e.addr) + e.bytes && e.addr < end) {
       glDeleteTextures(1, &e.texture);
+      count_pages(e, -1);
       entries_[i] = entries_[--n_];
     } else {
       ++i;

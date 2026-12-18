@@ -68,7 +68,7 @@ public final class SettingsTest {
 
         // A bad value in the file is refused by name, never defaulted - also under an extra.
         final String[][] bad = {{"native", "3"}, {"native", "two"}, {"native", ""}, {"lever", "-1"},
-                                {"lever", "2048"}, {"audio", "2"}, {"gyro", "yes"},
+                                {"lever", "4096"}, {"audio", "2"}, {"gyro", "yes"},
                                 {"gyrosens", "0"}, {"gyrosens", "1001"}, {"gyrosens", "1.5"},
                                 {"gyroinvert", "4"}, {"counter", "-1"}, {"counter", "0x1"}};
         for (String[] b : bad) {
@@ -82,7 +82,7 @@ public final class SettingsTest {
         final String unknown = refusal(null, props("nativ", "1"));
         check(unknown != null && unknown.contains("nativ"), "an unknown key is not refused by name");
         // The edges that are good.
-        check(refusal(null, props("native", "0", "lever", "0", "lever", "2047", "gyrosens", "1",
+        check(refusal(null, props("native", "0", "lever", "0", "lever", "4095", "gyrosens", "1",
                                   "gyroinvert", "3", "counter", "1")) == null, "good edges refused");
         check(Settings.resolve(null, props("gyrosens", "1000")).get("gyrosens") == 1000, "1000 refused");
 

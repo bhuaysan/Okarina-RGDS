@@ -31,6 +31,9 @@ enum class Storage {
   kView    // the view wherever an extension gives it: the host's tests
 };
 extern Storage storage;  // read at each upload; set before the first
+// Set: every write to memory is compared with every texture held, the path before 2026-12-18, kept for
+// A/B (pipeline.h kLeverWords). Clear (the default): only a write to a page a texture was made from.
+extern bool scan_all;
 // Whether an upload goes through a view now. Needs a current GLES context.
 bool through_view();
 
@@ -102,6 +105,14 @@ class Cache final : public targets::Watcher {
     uint32_t addr, bytes, format, width, height, levels, texture;
   };
   Entry* entries_ = nullptr;
+  // How many textures held were made from each page of 4 KiB of physical memory, by the page
+  // number's low 16 bits (VRAM and FCRAM do not meet there; two pages that did would only be
+  // scanned for nothing). The game's uniforms and vertices, some 480 writes a picture in the Ganondorf
+  // fight, go to pages no texture came from.
+  static constexpr uint32_t kPageBits = 12, kPages = 1u << 16;
+  uint16_t* pages_ = nullptr;
+  void count_pages(const Entry& e, int by);
+  bool no_texture_in(uint32_t addr, uint32_t size) const;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
   uint32_t samplers_[3] = {}, bound_[3] = {}, sampler_calls_ = 0;
   // Round 121: what each sampler was last sent (bind()); `set` false before the first.
