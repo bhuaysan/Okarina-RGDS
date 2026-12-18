@@ -584,10 +584,9 @@ const char* recordings() {
   qsort(names, size_t(n), sizeof names[0],
         [](const void* x, const void* y) { return strcmp((const char*)x, (const char*)y); });
   out[0] = 0;
-  for (int i = 0; i < n; ++i) {
-    strncat(out, names[i], sizeof out - strlen(out) - 1);
-    strncat(out, "|", sizeof out - strlen(out) - 1);
-  }
+  size_t used = 0;
+  for (int i = 0; i < n && used < sizeof out; ++i)
+    used += size_t(snprintf(out + used, sizeof out - used, "%s|", names[i]));
   return out;
 }
 // ROADMAP item 126: the end logs in <files>/logs (app/jni/end_log.h names: yyyymmdd-hhmmss.txt):
@@ -1107,7 +1106,11 @@ int main(int argc, char** argv) {
       snprintf(what, sizeof what, "the stream did not start with 20 frames in the ring: %s",
                s != nullptr ? s : "(no line)");
       check(ring_at_start(s) >= 20, what);
-      if (pass == 2) g_fast = true, usleep(300000), g_fast = false;
+      if (pass == 2) {
+        g_fast = true;
+        usleep(300000);
+        g_fast = false;
+      }
       const char* n = fake::log_wait("AUDIO after the pause: back to normal", 3500, at, &at);
       check(n != nullptr, "the wake did not end within 3 s");
       if (pass == 2) {
@@ -1167,7 +1170,9 @@ int main(int argc, char** argv) {
     check(fake::swaps() - h0 >= 8, "the presents did not come back after the hold");
     // The sound recovers early (the player drains fast, as wake-ring's pass 2): the rule stays
     // until the 3 s line all the same.
-    g_fast = true, usleep(300000), g_fast = false;
+    g_fast = true;
+    usleep(300000);
+    g_fast = false;
     const char* early = fake::log_wait("AUDIO after the pause: back to normal", 1500, at);
     check(early != nullptr && atoi(strstr(early, "normal ") + 7) < 2500,
           "the sound's phases did not end before 2.5 s");
@@ -1224,7 +1229,9 @@ int main(int argc, char** argv) {
     // The sound recovers early (the player drains fast, as wake-ring's pass 2): still -16 until
     // the 3 s line, then the old values.
     usleep(300000);
-    g_fast = true, usleep(300000), g_fast = false;
+    g_fast = true;
+    usleep(300000);
+    g_fast = false;
     const char* back = fake::log_wait("AUDIO after the pause: back to normal", 1500, at, &at);
     check(back != nullptr && atoi(strstr(back, "normal ") + 7) < 2500,
           "the sound's phases did not end before 2.5 s");
