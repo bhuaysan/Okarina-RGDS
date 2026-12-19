@@ -137,6 +137,9 @@ bool state_saves_set(const char* mode, const char** why);
 // segments) by address, length and bytes. Taken before apply_patches, it is the decoded image's
 // identity, the key of runtime/guest/title.cpp's table; state_image_set takes it after.
 uint64_t state_image_hash(const Image& image);
+// --state-part-fd <n> (with --boundary): the app's shared memory for its part of a state
+// (boundary.h StatePart). With it the app's saves are written behind the game (state.cpp).
+bool state_part_set(const char* fd, const char** why);
 // After protect_image(), before the game starts, when either switch is given: the image's hash.
 void state_image_set(const Image& image);
 // --state-load <dir>: replace the process by the state. false: why (nothing of the guest ran).
@@ -226,12 +229,14 @@ uint8_t* capture_shadow_at(uint32_t offset);
 // --boundary's savestate words (runtime/shared/boundary.h, "Savestates"): whether the boundary is
 // on; the app's newest request not taken yet (its kind, 0 none; its directory into `dir`,
 // boundary::kStatePathBytes); the answer to it; the ask for the renderer's part of the state of
-// `frame` in `dir` (true: the app wrote renderer.bin; the app's stop or its death end the run);
+// `frame` in `dir` ("": in the shared memory, boundary.h StatePart) and the wait for its answer
+// (true: the app wrote it; the app's stop or its death end the run);
 // the end of this guest for a load of `dir` (exit 7).
 bool capture_boundary_on();
 uint32_t capture_boundary_state_request(char* dir);
 void capture_boundary_state_answer(uint32_t result);
-bool capture_boundary_ask_renderer(uint32_t frame, const char* dir);
+bool capture_boundary_ask_begin(uint32_t frame, const char* dir);
+bool capture_boundary_ask_wait();
 [[noreturn]] void capture_boundary_load_end(const char* dir);
 uint32_t svc_net_inside();                                          // runtime/guest/trap.cpp
 uint32_t svc_net_sites(uint32_t* out);   // the sites reported (out: 64), their count

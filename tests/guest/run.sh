@@ -47,6 +47,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         st "$FIX/save-kill-syscalls.txt" "$FIX/save-kill-syscalls" tests/guest/save_kill_syscalls.sh "$FIX/guest/guest" "$FIX/guest"
         if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
           st "$FIX/state-frames.txt" "$FIX/state-frames" tests/guest/state_frames.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD"
+          st "$FIX/state-behind.txt" "$FIX/state-behind" tests/guest/state_behind.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD"
         fi
         st "$FIX/save-kill.txt" "$FIX/save-kill" tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-lock.txt" "$FIX/save-lock" tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest"
@@ -1963,6 +1964,15 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
       echo "ok:   savestates with frame records (--capture, --boundary, the app's requests): $(sed -n 's/^STATE-FRAMES: PASS //p' "$FIX/state-frames.txt") (tests/guest/state_frames.sh)"
     else
       echo "FAIL: savestates with frame records (tests/guest/state_frames.sh):"; cat "$FIX/state-frames.txt"; fail=1
+    fi
+    # tests/guest/state_behind.sh: the files written by a thread while the game goes on (the app's
+    # saves): the same pictures after a load, the run's end waits for them, their syncs come in the
+    # power-loss order, and a kill at any of the thread's calls leaves a whole state or the older one.
+    if grep -q '^STATE-BEHIND: PASS' "$FIX/state-behind.txt"; then
+      grep '^skip  ' "$FIX/state-behind.txt"
+      echo "ok:   savestates written behind the game: $(sed -n 's/^STATE-BEHIND: PASS //p' "$FIX/state-behind.txt") (tests/guest/state_behind.sh)"
+    else
+      echo "FAIL: savestates written behind the game (tests/guest/state_behind.sh):"; cat "$FIX/state-behind.txt"; fail=1
     fi
   fi
   # tests/guest/state_live.sh: --state-saves live (the app's load on the device, D43) leaves the

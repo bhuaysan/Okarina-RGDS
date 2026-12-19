@@ -3,6 +3,7 @@
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
 //       [--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]
+//       [--state-part-fd <n>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -538,6 +539,7 @@ int main(int argc, char** argv) {
   bool svc_trace = false;
   const char* state_load_dir = nullptr;
   bool state_saves = false;
+  bool state_part = false;
   const char* record_path = nullptr;
   const char* title_option = nullptr;
   const char* language = nullptr;
@@ -558,6 +560,12 @@ int main(int argc, char** argv) {
       state_saves = true;
       if (!state_saves_set(argv[i + 1], &why)) {
         fprintf(stderr, "guest: FAIL state-saves: %s\n", why);
+        return 2;
+      }
+    } else if (strcmp(argv[i], "--state-part-fd") == 0 && !state_part) {
+      state_part = true;
+      if (!state_part_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL state-part-fd: %s\n", why);
         return 2;
       }
     } else if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
@@ -666,6 +674,10 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
     return 2;
   }
+  if (!usage && state_part && boundary == nullptr) {
+    fprintf(stderr, "guest: FAIL state-part-fd: only with --boundary\n");
+    return 2;
+  }
   if (!usage && record) {
     if (!hid_input_record_set(record_path, &why)) {
       fprintf(stderr, "guest: FAIL record-input: %s\n", why);
@@ -683,7 +695,7 @@ int main(int argc, char** argv) {
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
                     "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy] "
-                    "[--title usa|eur|jpn] [--language <code>] [--interp-offer 1] [--boots <n>]\n");
+                    "[--state-part-fd <n>] [--title usa|eur|jpn] [--language <code>] [--interp-offer 1] [--boots <n>]\n");
     return 2;
   }
   Image image;

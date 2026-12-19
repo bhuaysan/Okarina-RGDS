@@ -78,11 +78,12 @@ here.
    the launcher, and a new start in the same process plays).
    On the Plus the same evening, from a savestate with injected touches (package `015393f712c3`):
    the slot chosen by its value's halves, a save, the slot's picture, a load, L2's choice on the
-   Controls page there and back, and the quit, after which BananaOS's menu is back; END ok. Open: a
-   save holds the game 4.4 to 7.3 s there, with the sound gone (measured from the log, four saves by
-   the chord without a picture 4.4 to 7.3 s, four from the menu with one 5.0 to 5.7 s, so the
-   picture is not the cause). ASSUMPTION: it is the sync of about 55 MB to the SD card; a save to
-   memory that takes as long would prove it wrong.
+   Controls page there and back, and the quit, after which BananaOS's menu is back; END ok.
+   A save held the game 4.3 to 7.3 s there, with the sound gone: the sync of 55 MB to the SD card.
+   Since 2026-12-20 the state is copied into memory and written while the game goes on, and the game
+   stands 0.36 to 0.42 s (`docs/architecture/09-performance.md`, "A savestate on the RG DS Plus").
+   Checked with injected keys: on the Plus; on the RG DS saves and a load, on the RG DDS saves.
+   Open: a built game, which saves into Android's shared storage, and the maintainer at the device.
 8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS
    (`docs/builder.md`). On the Plus, two replays of the Kokiri recording (2026-12-14, 20173

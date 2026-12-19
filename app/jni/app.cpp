@@ -89,6 +89,7 @@
 #include "pipeline.h"
 #include "profile.h"
 #include "replay.h"
+#include "state_part.h"
 #include "targets.h"
 #include "app_log.h"
 #include "ledger.h"
@@ -1981,6 +1982,11 @@ struct Run {
   char ask_why[300] = "";
   // The top screen as the menu's save found it, for the slot (state_picture.h); empty for a chord's.
   state_picture::Picture picture;
+  // The shared memory the renderer's part of a save goes into (state_part.h), so that the guest
+  // writes the state behind the game; -1: without it, written into the state's directory while the
+  // game waits. state_told: the player was told that the next request waits for this save.
+  int part_fd = -1;
+  bool state_told = false;
   char load_next[1300] = "";
   // The guest's "guest: title <US|EUR|JPN> language <n>" line goes to logcat once (title_step).
   bool title_logged = false;
@@ -2130,6 +2136,10 @@ void end(Run& r, const char* why) {
 }
 
 // --- savestates (ROADMAP item 131, D43; docs/savestate.md "In the app") ----------------------
+// How long a guest that ends, or is asked to, may take while a save is written behind the game.
+// On the RG DS Plus 55 MB took its SD card 4.1 to 7.2 s (2026-12-19).
+constexpr uint64_t kSaveGraceMs = 30000;
+
 // A line for the player about a state: logged ("state: ...") and kept for Main.java (g_note).
 __attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
   char line[sizeof g_note];
@@ -2250,28 +2260,44 @@ void title_step(Run& r) {
   g_menu.region = menu::region_of_title(line);  // the languages the menu offers (menu.h)
 }
 
+bool save_open(const Run& r) {
+  return r.state_req != 0 && (r.state_req & 0xFF) == boundary::kStateSave;
+}
+
+// The guest's answer to the open request, told once.
+void state_answer(Run& r, const boundary::Control& c) {
+  if (r.state_req == 0) return;
+  const uint32_t a = boundary::load(c.guest_state);
+  if ((a >> 8) != (r.state_req >> 8) || (a & 0xFF) == boundary::kStateLoading) return;
+  const bool save = save_open(r);
+  if ((a & 0xFF) == boundary::kStateSaved) {
+    note("saved: %s at frame %u", r.state_dir, r.ask_frame);
+    toast("Saved: %s", strrchr(r.state_dir, '/') + 1);
+  } else {
+    char why[300];
+    if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
+    else last_guest_line(r, "guest: STATE ", why, sizeof why);
+    note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
+    toast("%s refused. The game goes on.", save ? "Save" : "Load");
+  }
+  r.state_req = 0;
+  r.state_told = false;
+}
+
 // At each turn of the frame loop: the guest's answer to the open request, then the player's new
-// one. One request at a time (boundary.h, "Savestates"): a new one while one is open is refused
-// here. A refusal never ends the run (D43); a load the guest took ends this guest (exit 7), and
-// the frame loop's end takes it (play(), kStopped).
+// one. One request at a time (boundary.h, "Savestates"): a new one waits while a save is written
+// behind the game (seconds on the RG DS Plus's card), and is refused here while a load is open.
+// A refusal never ends the run (D43); a load the guest took ends this guest (exit 7), and the
+// frame loop's end takes it (play(), kStopped).
 void state_step(Run& r, boundary::Control& c) {
-  if (r.state_req != 0) {
-    const uint32_t a = boundary::load(c.guest_state);
-    if ((a >> 8) == (r.state_req >> 8) && (a & 0xFF) != boundary::kStateLoading) {
-      const bool save = (r.state_req & 0xFF) == boundary::kStateSave;
-      if ((a & 0xFF) == boundary::kStateSaved) {
-        note("saved: %s at frame %u", r.state_dir, r.ask_frame);
-        toast("Saved: %s", strrchr(r.state_dir, '/') + 1);
-      } else {
-        char why[300];
-        if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
-        else last_guest_line(r, "guest: STATE ", why, sizeof why);
-        note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
-        toast("%s refused. The game goes on.", save ? "Save" : "Load");
-      }
-      r.state_req = 0;
-      r.picture.clear();
+  state_answer(r, c);
+  if (save_open(r)) {
+    if (g_state_want.load() != 0 && !r.state_told) {
+      r.state_told = true;
+      LOG("state: the next request waits until %s is saved", r.state_dir);
+      toast("Saving %s first.", strrchr(r.state_dir, '/') + 1);
     }
+    return;
   }
   const uint32_t word = g_state_want.exchange(0);
   const uint32_t want = word & 0xFF, slot = word >> 8;  // slot 0: the chords' kQuickState
@@ -3183,7 +3209,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     posix_spawn_file_actions_adddup2(&actions, r.rec_file.guest_end(), 3);
     snprintf(rec_input, sizeof rec_input, "fd:3");
   }
-  char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+  r.part_fd = state_part::make();
+  if (r.part_fd >= 0) posix_spawn_file_actions_adddup2(&actions, r.part_fd, 4);
+  else LOG("state: no shared memory (%s): a save holds the game until it is on the disk", strerror(errno));
+  char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr};
@@ -3208,6 +3237,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
+  if (r.part_fd >= 0) {  // state_part.h
+    argv[argc++] = const_cast<char*>("--state-part-fd");
+    argv[argc++] = const_cast<char*>("4");
+  }
   char lever[16];
   // Bits 0, 4 to 9 and 11 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
   // the guest's, which refuses a bit no lever has (exit 2, its log says why).
@@ -3536,9 +3569,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         break;
       }
       const uint64_t quiet = now_ns() - waiting_since;
-      if (g_opt.quiet_ms > 0 && quiet >= uint64_t(g_opt.quiet_ms) * 1000000ull) {
-        LOG("FAIL the guest has published no frame for %llu ms (after frame %u; quiet %d ms): "
-            "it is ended", (unsigned long long)(quiet / 1000000ull), k, g_opt.quiet_ms);
+      // A guest that ends waits for its save first (finish(), kSaveGraceMs).
+      const uint64_t quiet_ms = uint64_t(g_opt.quiet_ms) + (save_open(r) ? kSaveGraceMs : 0);
+      if (g_opt.quiet_ms > 0 && quiet >= quiet_ms * 1000000ull) {
+        LOG("FAIL the guest has published no frame for %llu ms (after frame %u; quiet %llu ms): "
+            "it is ended", (unsigned long long)(quiet / 1000000ull), k, (unsigned long long)quiet_ms);
         end(r, "the guest went quiet");
         break;
       }
@@ -3548,8 +3583,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       // The guest asks for the renderer's part of a savestate (boundary.h, "Savestates"): it has
       // published every frame before the state's and waits; the session has replayed them all
       // (next() asks only when no frame waits), so it is exactly at the state's frame - unless a
-      // frame was lost, which the frame check refuses. renderer.bin goes into the guest's
-      // <dir>.tmp, which the guest then puts in place (replay.h, session_save).
+      // frame was lost, which the frame check refuses. The part goes into the shared memory
+      // (state_part.h) when the guest names no directory, and the game goes on; else renderer.bin
+      // into the guest's <dir>.tmp, which the guest then puts in place (replay.h, session_save).
       uint32_t frame = 0;
       char dir[boundary::kStatePathBytes], bin[boundary::kStatePathBytes + 16];
       const uint32_t count = boundary::renderer_asked(c, &frame, dir);
@@ -3560,20 +3596,34 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
       r.ask_frame = frame;
       r.ask_why[0] = '\0';
+      const bool part = dir[0] == '\0';
+      const uint64_t copy0 = now_ns();
+      const char* part_why = "";
       if (frame != k)
         snprintf(r.ask_why, sizeof r.ask_why, "the renderer is at frame %u, not the state's %u", k, frame);
-      else if (!session_save(session, bin))
+      else if (part && !state_part::write(r.part_fd, session, &part_why, [&r](FILE* f) {
+                 return r.picture.empty() || state_picture::put(f, r.picture);
+               }))
+        snprintf(r.ask_why, sizeof r.ask_why, "the renderer's part: %s", part_why);
+      else if (!part && !session_save(session, bin))
         snprintf(r.ask_why, sizeof r.ask_why, "the renderer's part: %s", session_line(session));
       // The slot's picture beside it. Without one the state is whole, so a failure is only logged.
-      if (r.ask_why[0] == '\0' && !r.picture.empty()) {
+      if (!part && r.ask_why[0] == '\0' && !r.picture.empty()) {
         snprintf(bin, sizeof bin, "%s/%s", dir, state_picture::kFile);
         const bool ok = state_picture::write(bin, r.picture);
         LOG("state: the slot's picture %dx%d %s", r.picture.w, r.picture.h, ok ? "written" : "FAIL not written");
         if (!ok) unlink(bin);
       }
-      LOG("state: the renderer's part for frame %u %s%s", frame, r.ask_why[0] ? "not written: " : "written",
-          r.ask_why);
       boundary::renderer_answer(m, count, r.ask_why[0] == '\0');
+      if (part && r.ask_why[0] == '\0') {
+        LOG("state: the renderer's part for frame %u copied in %.0f ms", frame, double(now_ns() - copy0) / 1e6);
+        if (!r.picture.empty()) LOG("state: the slot's picture %dx%d copied", r.picture.w, r.picture.h);
+        toast("Saving: %s", strrchr(r.state_dir, '/') + 1);
+      } else {
+        LOG("state: the renderer's part for frame %u %s%s", frame,
+            r.ask_why[0] ? "not written: " : "written", r.ask_why);
+      }
+      r.picture.clear();
       continue;
     }
     if (got == boundary::Next::kStopped) {
@@ -3873,9 +3923,10 @@ void finish(Run& r) {
     // Waited for without blocking, then killed: the guest is our child, so its pid stays ours
     // (a zombie) until waitpid() takes it, and the kill cannot reach another process.
     const uint64_t t0 = now_ns();
+    const uint64_t grace_ms = save_open(r) ? kSaveGraceMs : kGuestGraceMs;
     pid_t w = 0;
     while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
-           now_ns() - t0 < kGuestGraceMs * 1000000ull) {
+           now_ns() - t0 < grace_ms * 1000000ull) {
       struct timespec t = {0, 5000000};
       nanosleep(&t, nullptr);
     }
@@ -3891,7 +3942,7 @@ void finish(Run& r) {
       }
       if (w == 0) kill(r.child, SIGKILL);
       LOG("FAIL the guest did not end within %llu ms of the stop request: %s",
-          (unsigned long long)kGuestGraceMs,
+          (unsigned long long)grace_ms,
           w == 0 ? "killed after SIGTERM did not end it" : "ended by SIGTERM");
       ok = false;
       if (w == 0)
@@ -3901,6 +3952,8 @@ void finish(Run& r) {
     r.exited = true;
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
+  if (r.m.control != nullptr) state_answer(r, *r.m.control);  // a save that ended with the guest
+  if (r.part_fd >= 0) close(r.part_fd), r.part_fd = -1;
   // The guest is gone: its log and recording are whole on the disk before anything reads them there
   // (the end log, below; from here on last_guest_line reads the file).
   r.log_file.close(), r.rec_file.close();

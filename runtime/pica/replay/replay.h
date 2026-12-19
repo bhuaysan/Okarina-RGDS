@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdio.h>
 
 // The screens to write (card 067-b): at the end of frame `frame`, the top screen's image to
 // `path[0]` and the bottom's to `path[1]` (PNG), as GSP last loaded them from the framebuffer
@@ -102,6 +103,8 @@ void session_force_draw_stop(Session* session, uint32_t frame);
 // GL holds what memory does not (draws not flushed, alpha left unknown), or the file cannot be
 // written; the session goes on either way.
 bool session_save(Session* session, const char* path);
+// The same bytes into the open file `f`, from where it stands (state_part.h).
+bool session_save(Session* session, FILE* f);
 // A session from a file session_save() wrote: the next frame it takes is the one after those
 // replayed before the save, in *frame. nullptr, the reason in session_line(), when the file is
 // not one this build wrote or is malformed.

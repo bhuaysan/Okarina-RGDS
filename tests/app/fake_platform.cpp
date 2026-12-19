@@ -813,6 +813,14 @@ void session_idle(Session*, uint64_t) {}
 void session_force_draw_stop(Session* s, uint32_t frame) { s->force = frame, s->forced = false; }
 // Item 131: the renderer's part as one line "fake renderer <frame>", the frame the session takes
 // next (as session_save writes it: through <path>.tmp and a rename).
+bool session_save(Session* s, FILE* f) {
+  if (g_save_fails.load()) {
+    g_session_why = "renderer state: a buffer was drawn into since the last FLUSH (fake)";
+    return false;
+  }
+  ++g_renderer_saves;
+  return fprintf(f, "fake renderer %u\n", s->first + s->frames) > 0;
+}
 bool session_save(Session* s, const char* path) {
   if (g_save_fails.load()) {
     g_session_why = "renderer state: a buffer was drawn into since the last FLUSH (fake)";
