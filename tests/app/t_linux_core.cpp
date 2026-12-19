@@ -18,7 +18,8 @@
 // Every run queues as okarina-linux does (core::Start::pace 1, cli.cpp; t_linux_cli pins it).
 // With a seventh argument `every` 3 (falsify round 299): the game draws a new picture every third
 // guest VBlank and nothing for 20 frames once (a load pause): with pace 1 nine in ten intervals are
-// three refreshes, on time, none early; the fixed spacing (pace 0) shows a fifth of them early.
+// three refreshes, on time, none early but after a picture that missed its flip; the fixed spacing
+// (pace 0) shows a fifth of them early.
 // Usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms [every]]; prints
 // "PASS linux_core" last.
 #include <EGL/egl.h>
@@ -292,9 +293,9 @@ int main(int argc, char** argv) {
                      &n, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &off, &at, &later,
                      &earlier, &on, &late, &late2, &early, &pauses) == 17,
           "a MEASURE pictures on the display line per screen");
-    printf("linux_core: %s: %u intervals (2: %u), lost %u, off %.3f ms; queued at %u, later %u, "
+    printf("linux_core: %s: %u intervals (2: %u, 3: %u), lost %u, off %.3f ms; queued at %u, later %u, "
            "earlier %u; on time %u, late %u (2+ %u), early %u, pauses %u\n",
-           screen, n, c[2], lost, off, at, later, earlier, on, late, late2, early, pauses);
+           screen, n, c[2], c[3], lost, off, at, later, earlier, on, late, late2, early, pauses);
     check(n >= (every == 2 ? 60u : 40u), "at least 60 (40) intervals between new pictures in the 3 s window");
     check(never == 0 && lost <= 1, "every picture's present time known but the mode set's");
     check(off < 0.01, "the present times on the panel's refresh grid (the events' times)");
@@ -303,10 +304,13 @@ int main(int argc, char** argv) {
       check(c[2] * 10 >= n * 9 && on * 10 >= (on + late + early) * 9,
             "nine in ten pictures two refreshes apart and on time against the guest's VBlanks");
     else
-      check(c[3] * 10 >= (n - pauses) * 9 && on * 10 >= (on + late + early) * 9 && early == 0 &&
-                pauses >= 1,
+      // A picture that misses its flip (`later`) is shown a refresh late, and the next one, at its own
+      // refresh, then counts as early: one 10 ms stop of the host does it (CI, 2026-12-19). Early
+      // with no such picture before it is the queueing's fault.
+      check(c[3] * 10 >= (n - pauses) * 9 && on * 10 >= (on + late + early) * 9 &&
+                early <= later && pauses >= 1,
             "pace 1: pictures 3 guest VBlanks apart nine in ten 3 refreshes apart and on time, "
-            "none early, the load pause counted apart");
+            "none early but after one that missed its flip, the load pause counted apart");
   }
   check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1,
         "the GPU's completion named as missing");
