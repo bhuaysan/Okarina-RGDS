@@ -75,7 +75,14 @@ here.
    DDS. The maintainer tried it on the RG DS the same day: savestates with the picture and the
    touch are fine. "Quit game" left the Android app standing with the line of how the run ended;
    now the app closes (on both, by injected touch: what was open before it is back, on the RG DS
-   the launcher, and a new start in the same process plays). Open: all of it on the RG DS Plus.
+   the launcher, and a new start in the same process plays).
+   On the Plus the same evening, from a savestate with injected touches (package `015393f712c3`):
+   the slot chosen by its value's halves, a save, the slot's picture, a load, L2's choice on the
+   Controls page there and back, and the quit, after which BananaOS's menu is back; END ok. Open: a
+   save holds the game 4.4 to 7.3 s there, with the sound gone (measured from the log, four saves by
+   the chord without a picture 4.4 to 7.3 s, four from the menu with one 5.0 to 5.7 s, so the
+   picture is not the cause). ASSUMPTION: it is the sync of about 55 MB to the SD card; a save to
+   memory that takes as long would prove it wrong.
 8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS
    (`docs/builder.md`). On the Plus, two replays of the Kokiri recording (2026-12-14, 20173
