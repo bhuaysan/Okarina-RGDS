@@ -10,10 +10,15 @@ name: ci
 # the primary gate: run `sh tools/preflight.sh` locally (or install the hooks)
 # and CI only confirms it.
 
+# A change to Markdown files only starts no run: no gate reads them, but for docs/hle-services.md
+# (tools/hle-status.py --check). The last pattern that matches a file decides, so its order counts.
+
 on:
   push:
     branches: [main]
+    paths: ['**', '!**.md', 'docs/hle-services.md']
   pull_request:
+    paths: ['**', '!**.md', 'docs/hle-services.md']
   workflow_dispatch:
 
 jobs:
