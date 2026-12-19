@@ -80,7 +80,7 @@ The buttons, the stick and the touch screen work as on the 3DS. The port adds th
 | SELECT + L3 + R3 (hold SELECT first) | Load the state |
 | R3 | Show or hide the frame counter |
 
-L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots.
+L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. You can use the menu with the buttons or by touch.
 
 To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbernic's mark and select **Controls**. L2 and R2 can also open the Ocarina or the View. The boots on the D-pad work in the US version only, and only when Link is an adult and has the boots.
 

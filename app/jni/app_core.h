@@ -83,10 +83,6 @@ bool present_at(EGLDisplay display, EGLSurface s, int64_t t);
 // All on the render thread. A platform that has none of it returns -1 and does nothing.
 // The battery's charge in percent, or -1.
 int battery();
-// The panels' brightness in percent of their range (1..100), or -1.
-int brightness();
-// Sets both panels to `percent` (1..100).
-void set_brightness(int percent);
 // Whether the platform's start reads the menu's size of the top screen (menu.h, Settings::render).
 bool chooses_size();
 
@@ -172,6 +168,9 @@ bool menu_toggle();
 bool menu_showing();
 // A key for the open menu (menu::Key); dropped when the menu is closed.
 void menu_key(int key);
+// The finger on the bottom screen while the menu is open, at (x, y) of its surface from the top
+// left, or lifted (down false); dropped when the menu is closed.
+void menu_touch(bool down, float x, float y);
 // The newest line about a savestate once (nullptr: none since the last call, or another run).
 // The text stays valid until the next call.
 const char* note(uint64_t id);
@@ -180,6 +179,9 @@ bool running(uint64_t id);
 // How run `id` ended, a line for the player (nullptr while it goes on, or another run). The
 // text stays valid until the next call.
 const char* ended(uint64_t id);
+// Whether run `id` has ended because the player chose "Quit game" in the menu: the platform then
+// closes the game instead of showing how the run ended.
+bool player_quit(uint64_t id);
 // The screens left: the surfaces are destroyed and the windows released; the run waits.
 void pause(uint64_t id);
 // The screens are back: on the present lock, once the run is found paused, attach(ctx) gives

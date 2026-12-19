@@ -68,8 +68,14 @@ here.
    appeared.
    On the RG DS the key opens the menu since 2026-12-14. The maintainer used it there the same
    day: it works, a save and a load too; the system's focus move at the key shows but does not
-   disturb. Open: the brightness on the RG DS (an app reaches the bottom panel only), touch in
-   the menu, a picture per slot.
+   disturb.
+   Since 2026-12-19 the menu takes touches and shows each slot's picture in the middle of the top
+   screen, and its brightness entry is gone on every device (the maintainer's decision). Checked
+   that day with injected touches and the developer app: a save and a load on the RG DS and the RG
+   DDS. The maintainer tried it on the RG DS the same day: savestates with the picture and the
+   touch are fine. "Quit game" left the Android app standing with the line of how the run ended;
+   now the app closes (on both, by injected touch: what was open before it is back, on the RG DS
+   the launcher, and a new start in the same process plays). Open: all of it on the RG DS Plus.
 8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS
    (`docs/builder.md`). On the Plus, two replays of the Kokiri recording (2026-12-14, 20173

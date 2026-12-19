@@ -410,8 +410,8 @@ is another device (`adc-keys-back`, 309), so the two cannot be confused.
 While the menu is open the game stands still. The render thread reads no frame, so the guest
 process waits on the full frame queue, as it does while the app is away, and the sound is
 paused. The top screen keeps its last picture, dimmed, under a line with the time and the
-battery. The bottom screen shows the list. The d-pad, A and B go to the menu and the game gets
-no input. A button still held when the menu closes stays up for the game until it is released,
+battery. The bottom screen shows the list. The d-pad, A, B and the finger go to the menu and the
+game gets no input. A button still held when the menu closes stays up for the game until it is released,
 so the A that chose "Resume" does not also act in the game.
 
 | Entry | What it does |
@@ -421,19 +421,31 @@ so the A that chose "Resume" does not also act in the game.
 | Pictures a second | 30 or 60, at once while the game runs: 60 draws a picture between two steps of the game's logic ([Native execution](04-native-execution.md#picture-in-between-lever)). The default is 60 on the RG DDS and 30 on the RG DS and the RG DS Plus (the maintainer, 2026-12-17); a choice is kept as `fps=30` or `fps=60`. A version without the hooks (EUR, JPN) shows 30 only |
 | Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
 | Frame counter | R3's counter, at once |
-| Brightness | both panels, in steps of 5 % |
 | Controls | its own page: L2 and R2 (off, item slot I or II, Ocarina, View), the d-pad's left and right (off, Iron Boots, Hover Boots), the stick's dead zone (0 to 30 % of its range). Each applies at once |
 | Game language | Auto or one of the languages the version has (USA English, French, Spanish; Europe English, French, German, Italian, Spanish; Japan only Japanese); takes effect at the next start |
 | Screenshot | both screens without the menu, top above bottom, as a PNG in `screenshots/` |
 | Info | the build, the sizes the screens are rendered at, the run's folder |
-| Quit game | asks once, then ends the run as the held home key does |
+| Quit game | asks once, then ends the run as the held home key does. On Android the app closes and its task leaves the recents list, so the launcher is back; until 2026-12-19 it stayed, with the line of how the run ended over the frozen screens. That line is now only for a run that ended by itself |
+
+The finger chooses the row under it while it is down, so one that landed beside its row can slide
+onto it; lifting it does what the row does. On a value `< ... >` the left half steps back and the
+right half steps on, anywhere else on the row the finger is A. A save and a load cannot be taken
+back: there the first tap only chooses the row, and a tap on the chosen row saves or loads. A finger
+that was on the screen when the menu opened or closed counts for nobody until it is lifted.
+
+While "Save state" or "Load state" is chosen, the top screen shows the slot in its middle, two
+fifths of the screen wide: the top screen's picture as it stood at the save, the slot and the time.
+The menu's save keeps that picture, at most 480 pixels wide, as `picture.ppm` in the slot's
+directory ([Savestates](../savestate.md)). An empty slot says "Empty", a slot saved before
+2026-12-19 "No picture".
 
 A save or a load closes the menu first: the guest process must run to answer it. A load starts
 a new guest process from the slot, which takes some seconds. The chords of the stick clicks
 keep their own state, `states/quick`.
 
 The menu's picture is drawn on the CPU with the port's own 5x7 font into a canvas of half the
-panel's size, uploaded as a texture and blended over the screen. We did not render text with
+panel's size (the top's has the whole panel's, for the slot's picture), uploaded as a texture and
+blended over the screen. We did not render text with
 GL draws per glyph: the menu changes only at a key press, so one upload per change is cheaper
 and the same code paints the picture in the host test. The screenshot's PNG stores its pixels
 uncompressed (4.7 MB for both panels), because the port has no compressor and a stored PNG
@@ -441,8 +453,7 @@ opens in any viewer.
 
 The settings live in `settings.txt` in the run's folder. Without an `fps` line the device's default
 holds, so a choice made on one device is not carried as a default to another. `okarina-linux` reads it at the
-start; an explicit `--native` or `--render` wins over the file's size. Brightness is not kept:
-it is the system's value, and the menu only changes it.
+start; an explicit `--native` or `--render` wins over the file's size.
 
 The game asks cfg:u for its language once, at its start, so the menu's choice waits for the
 next start. The menu learns the version from the guest's `guest: title <US|EUR|JPN>` line and
@@ -459,15 +470,17 @@ focus move harmless: the window on the second display takes the focus too and ha
 and joystick events to the activity. Before, that window refused the focus and the buttons
 were dead after every second press of the key.
 
-Known limits. On the RG DS two entries say "not available". The top screen's size is the
-APK's setting there ("Settings" below). The brightness cannot be set for both panels from an
-app: a window's brightness moved the bottom panel alone (backlight 255 to 179 at 70 %, the top
-panel's stayed 255, read on 2026-12-14), and the backlights' files belong to the system.
+Known limits. On Android "Top screen size" says "not available": the size is the APK's setting
+there ("Settings" below).
+The menu had a "Brightness" entry on the Plus until 2026-12-19. The maintainer had it taken out on
+every device that day. An app could not have offered it for both panels everywhere: on the RG DS
+no window and no setting an app may write moves the top panel's backlight (a test app, 2026-12-19:
+0.7 on the bottom's window took its backlight from 24 to 179 of 255, the top's stayed 36 with every
+way tried); on the RG DDS each window moves its own panel.
 The menu had a "Smoothing" entry until 2026-12-14 (the smoothed upscale of
 `docs/architecture/06-graphics.md`). It is gone: the filter cost GPU time that the fight against
 Ganondorf does not have (`docs/architecture/07-audio.md`). A `smooth=` line in an older
-`settings.txt` is ignored. The menu does not take
-touches. The slots show the time of their save, not a picture. A slot takes about 45 MB
+`settings.txt` is ignored. A slot takes about 45 MB
 (measured on the Plus on 2026-12-14, one save in the Kokiri replay).
 
 ### HOME and SLEEP

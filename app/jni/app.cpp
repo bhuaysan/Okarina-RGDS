@@ -220,8 +220,13 @@ uint32_t g_note_seq = 0, g_note_shown = 0;  // g_note_shown: the UI thread's
 std::atomic<bool> g_menu_open{false}, g_menu_ready{false};
 std::mutex g_menu_mu;
 std::condition_variable g_menu_cv;
-int g_menu_keys[16];
+struct MenuInput {
+  int key;   // menu::Key, or menu::Finger at (x, y) of the bottom surface, from its top left
+  int x, y;
+};
+MenuInput g_menu_keys[16];
 int g_menu_nkeys = 0;  // under g_menu_mu
+bool g_menu_finger = false;  // under g_menu_mu: a finger went down in the menu and is still there
 menu::State g_menu;
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
 int g_menu_language_now = 0;  // menu::Settings::language as this run started with it
@@ -1275,7 +1280,8 @@ void write_shot(int index, int width, int height) {
 
 // The in-game menu's picture over a screen (menu.h), and a toast's over the top one: a canvas of
 // half the surface's size per screen, painted on the CPU, uploaded as an RGBA texture and drawn
-// over the screen's image with its alpha, each canvas pixel on 2x2 surface pixels (nearest). All
+// over the screen's image with its alpha, each canvas pixel on 2x2 surface pixels (nearest). The
+// menu's top canvas has the surface's own size, for the slot's picture. All
 // on the render thread; the GL objects belong to the context they were made in (a savestate's
 // load starts a run with a new one).
 struct Overlay {
@@ -1296,10 +1302,11 @@ constexpr const char* kOverlayFragment =
     "out vec4 colour;\n"
     "void main() { colour = texture(image, uv); }\n";
 
-// Screen `index`'s canvas for a surface of w x h, cleared of nothing: the painter fills it.
-menu::Canvas overlay_canvas(int index, int w, int h) {
+// Screen `index`'s canvas for a surface of w x h, each canvas pixel `per` x `per` of the surface's,
+// cleared of nothing: the painter fills it.
+menu::Canvas overlay_canvas(int index, int w, int h, int per = 2) {
   Overlay& o = g_overlay;
-  const int cw = w / 2 > 0 ? w / 2 : 1, ch = h / 2 > 0 ? h / 2 : 1;
+  const int cw = w / per > 0 ? w / per : 1, ch = h / per > 0 ? h / per : 1;
   if (o.px[index] == nullptr || o.w[index] != cw || o.h[index] != ch) {
     free(o.px[index]);
     o.px[index] = static_cast<uint32_t*>(calloc(size_t(cw) * size_t(ch), 4));
@@ -1972,6 +1979,8 @@ struct Run {
   char state_dir[1300] = "";
   uint32_t ask_frame = 0;
   char ask_why[300] = "";
+  // The top screen as the menu's save found it, for the slot (state_picture.h); empty for a chord's.
+  state_picture::Picture picture;
   char load_next[1300] = "";
   // The guest's "guest: title <US|EUR|JPN> language <n>" line goes to logcat once (title_step).
   bool title_logged = false;
@@ -2261,10 +2270,12 @@ void state_step(Run& r, boundary::Control& c) {
         toast("%s refused. The game goes on.", save ? "Save" : "Load");
       }
       r.state_req = 0;
+      r.picture.clear();
     }
   }
   const uint32_t word = g_state_want.exchange(0);
   const uint32_t want = word & 0xFF, slot = word >> 8;  // slot 0: the chords' kQuickState
+  if (word != 0 && (want != boundary::kStateSave || slot == 0)) r.picture.clear();
   // Only a save or a load is ever written: a kind-0 request would be taken and never answered.
   if (want != boundary::kStateSave && want != boundary::kStateLoad) return;
   const char* what = want == boundary::kStateSave ? "save" : "load";
@@ -2470,7 +2481,7 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
 }
 
 // --- The in-game menu (menu.h) ---------------------------------------------------------------
-bool menu_pop(int* key) {
+bool menu_pop(MenuInput* key) {
   std::lock_guard<std::mutex> l(g_menu_mu);
   if (g_menu_nkeys == 0) return false;
   *key = g_menu_keys[0];
@@ -2483,13 +2494,12 @@ void menu_settings_path(char* path, size_t size) { snprintf(path, size, "%s/sett
 
 // The menu's settings as they now are, into the run. The top screen's size is only kept: the
 // render targets are made at a run's start.
-void menu_apply(const menu::State& s, int brightness_before) {
+void menu_apply(const menu::State& s) {
   g_counter.store(s.set.counter != 0);
   g_interp_on.store(menu::fps60_on(s));
   input_dead_zone(s.set.dead_zone);
   input_triggers(s.set.trigger[0], s.set.trigger[1]);
   g_boots_want.store(boundary::boots_word(uint32_t(s.set.boots[0]), uint32_t(s.set.boots[1])));
-  if (s.brightness >= 0 && s.brightness != brightness_before) platform::set_brightness(s.brightness);
 }
 
 // What the menu shows of the run: the clock, the battery, the slots and the info page.
@@ -2585,7 +2595,7 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   const menu::Settings before = s.set;
   s.open = true, s.page = 0, s.sel = menu::kResume, s.confirm = false, s.message[0] = '\0';
   s.set.counter = g_counter.load() ? 1 : 0;  // R3 may have changed it
-  s.brightness = platform::brightness();
+  s.finger = false;
   s.sizes = platform::chooses_size();
   const uint64_t t0 = now_ns();
   const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
@@ -2606,21 +2616,26 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
     }
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
   };
-  bool dirty = true, shot = false;
+  bool dirty = true, shot = false, saving = false;
   char clock_shown[sizeof(menu::View::clock)] = "";
+  menu::View v;
+  menu_view(r, screen, &v);
+  state_picture::Picture picture;  // slot picture_slot's, read when the menu first shows it
+  int picture_slot = 0;
   while (!g_quit && s.open) {
-    int k;
-    while (s.open && menu_pop(&k)) {
-      if (k < 0 || k >= menu::kKeys) continue;
-      const int brightness = s.brightness;
-      dirty = true;
-      switch (menu::key(s, menu::Key(k))) {
+    MenuInput k;
+    while (s.open && !saving && menu_pop(&k)) {
+      if (k.key < 0 || k.key > menu::kFingerUp) continue;
+      const menu::Canvas bottom{nullptr, screen[1].width / 2, screen[1].height / 2};
+      const menu::Action did = k.key < menu::kKeys ? menu::key(s, menu::Key(k.key))
+                                                   : menu::touch(s, v, menu::Finger(k.key), k.x / 2, k.y / 2, bottom);
+      if (did != menu::kNone) dirty = true;
+      switch (did) {
         case menu::kClose:
           s.open = false;
           break;
         case menu::kSave:
-          *state = boundary::kStateSave | uint32_t(s.slot) << 8;
-          s.open = false;
+          saving = true;  // below, once the top screen's picture is kept for the slot
           break;
         case menu::kLoad: {
           char dir[1300];
@@ -2646,15 +2661,22 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
           s.open = false;
           break;
         case menu::kSetting:
-          menu_apply(s, brightness);
+          menu_apply(s);
           break;
         default:
           break;
       }
     }
     if (!s.open) break;
-    menu::View v;
     menu_view(r, screen, &v);
+    if ((s.sel == menu::kSaveState || s.sel == menu::kLoadState) && picture_slot != s.slot) {
+      char path[1300];
+      snprintf(path, sizeof path, "%s/slot%d/%s", r.states, s.slot, state_picture::kFile);
+      picture.clear();
+      if (r.states[0] != '\0') state_picture::read(path, &picture);
+      picture_slot = s.slot;
+    }
+    v.picture = picture.empty() ? nullptr : &picture;
     if (strcmp(v.clock, clock_shown) != 0) dirty = true;
     {
       std::unique_lock<std::mutex> l(g_present_mu);
@@ -2662,6 +2684,18 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
         g_resume_cv.wait(l, [] { return !g_paused || g_quit.load(); });
         dirty = true;
         continue;
+      }
+      if (saving) {
+        g_overlay.menu = false;
+        g_grab[0].due = true;
+        show();
+        Grab& g = g_grab[0];
+        state_picture::make(g.px, g.w, screen[0].x, screen[0].y, screen[0].w, screen[0].h, &r.picture);
+        free(g.px);
+        g.px = nullptr;
+        *state = boundary::kStateSave | uint32_t(s.slot) << 8;
+        s.open = false;
+        break;
       }
       if (shot) {
         shot = false;
@@ -2677,7 +2711,7 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
         dirty = true;
       }
       if (dirty) {
-        const menu::Canvas top = overlay_canvas(0, screen[0].width, screen[0].height);
+        const menu::Canvas top = overlay_canvas(0, screen[0].width, screen[0].height, 1);
         const menu::Canvas bottom = overlay_canvas(1, screen[1].width, screen[1].height);
         if (top.w != 0 && bottom.w != 0) {
           menu::paint_top(s, v, top);
@@ -3530,6 +3564,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         snprintf(r.ask_why, sizeof r.ask_why, "the renderer is at frame %u, not the state's %u", k, frame);
       else if (!session_save(session, bin))
         snprintf(r.ask_why, sizeof r.ask_why, "the renderer's part: %s", session_line(session));
+      // The slot's picture beside it. Without one the state is whole, so a failure is only logged.
+      if (r.ask_why[0] == '\0' && !r.picture.empty()) {
+        snprintf(bin, sizeof bin, "%s/%s", dir, state_picture::kFile);
+        const bool ok = state_picture::write(bin, r.picture);
+        LOG("state: the slot's picture %dx%d %s", r.picture.w, r.picture.h, ok ? "written" : "FAIL not written");
+        if (!ok) unlink(bin);
+      }
       LOG("state: the renderer's part for frame %u %s%s", frame, r.ask_why[0] ? "not written: " : "written",
           r.ask_why);
       boundary::renderer_answer(m, count, r.ask_why[0] == '\0');
@@ -4395,11 +4436,19 @@ uint64_t start(const Start& a) {
   return g_run_id;
 }
 
+// Under g_menu_mu: one input more for the menu; a finger's move replaces one not taken yet.
+static void menu_push(const MenuInput& in) {
+  if (g_menu_nkeys != 0 && in.key == menu::kFingerMove && g_menu_keys[g_menu_nkeys - 1].key == in.key)
+    g_menu_keys[g_menu_nkeys - 1] = in;
+  else if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0]))
+    g_menu_keys[g_menu_nkeys++] = in;
+  g_menu_cv.notify_all();
+}
+
 bool menu_toggle() {
   std::lock_guard<std::mutex> l(g_menu_mu);
   if (g_menu_open.load()) {
-    if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0])) g_menu_keys[g_menu_nkeys++] = menu::kKeyToggle;
-    g_menu_cv.notify_all();
+    menu_push({menu::kKeyToggle, 0, 0});
     return false;
   }
   if (!g_menu_ready.load() || !g_running.load() || g_ended.load() || g_quit.load()) {
@@ -4407,6 +4456,7 @@ bool menu_toggle() {
     return false;
   }
   g_menu_nkeys = 0;
+  g_menu_finger = false;
   g_menu_open.store(true);
   return true;
 }
@@ -4416,8 +4466,17 @@ bool menu_showing() { return g_menu_open.load(); }
 void menu_key(int key) {
   std::lock_guard<std::mutex> l(g_menu_mu);
   if (!g_menu_open.load()) return;
-  if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0])) g_menu_keys[g_menu_nkeys++] = key;
-  g_menu_cv.notify_all();
+  menu_push({key, 0, 0});
+}
+
+void menu_touch(bool down, float x, float y) {
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  if (!g_menu_open.load() || (!down && !g_menu_finger)) return;
+  const int what = !down ? menu::kFingerUp : g_menu_finger ? menu::kFingerMove : menu::kFingerDown;
+  g_menu_finger = down;
+  // A point off any surface (or not a number) is the one beside it.
+  auto whole = [](float v) { return v >= 0 && v < 100000 ? int(v) : -1000; };
+  menu_push({what, whole(x), whole(y)});
 }
 
 void counter() {
@@ -4444,6 +4503,10 @@ const char* note(uint64_t id) {
 }
 
 bool running(uint64_t id) { return id == g_run_id && g_running.load() && !g_ended.load(); }
+
+bool player_quit(uint64_t id) {
+  return id == g_run_id && !g_running.load() && strcmp(g_quit_why.load(), kMenuQuit) == 0;
+}
 
 const char* ended(uint64_t id) {
   if (id != g_run_id) return nullptr;

@@ -129,8 +129,9 @@ void stick(float x, float y);
 void lost(const char* why);
 // The menu key pressed or released (okarina-linux: the joypad's BTN_MODE). A press opens the
 // in-game menu or closes it (core::menu_toggle). While the menu is open the game gets no button,
-// stick or touch: the d-pad, A and B go to the menu as keys (menu.h), and a button still held
-// when the menu closes stays up for the game until it is released.
+// stick or touch: the d-pad, A and B go to the menu as keys (menu.h) and the finger on the bottom
+// screen as its touch; a button or a finger still held when the menu closes stays up for the game
+// until it is released, and a finger already down when it opens is not the menu's.
 void menu_button(bool down);
 // One mark more for the guest (L3; boundary.h "Marks").
 void mark();

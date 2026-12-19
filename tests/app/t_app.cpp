@@ -246,6 +246,9 @@
 //   end-log-text  item 126: the end log in the player's line, whole or by its name, never cut
 //   stop-frame    item 126: --ei stop_frame 7 is the guest's --stop-at-frame 7; 0 and -1 nothing
 //   language      item 145: --es language de is the guest's --language de; empty, DE, 9 letters not
+//   menu-quit     the in-game menu's "Quit game" by the finger: one tap only asks, the second ends the
+//                 run ok and playerQuit() is true from then on (Main.java closes the app); false
+//                 while the run goes on, for another run's number, and after a run that ended by itself
 //   left-out, pica-stop-frame  item 158: draws that stop (fake::draw_stop_at; --ei
 //                 pica_stop_frame 4): in build/app/t_app_player (OOT3D_PLAYER_MODE) left out,
 //                 told once per kind (logcat, a log, a note), END ok; in t_app the run's end
@@ -284,6 +287,7 @@
 
 #include "blit.h"
 #include "fake.h"
+#include "menu.h"
 #include "ontime.h"  // ROADMAP item 147: the LATE lines' causes
 #include "queue_phase.h"  // ROADMAP item 111 (a)
 #include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
@@ -307,6 +311,7 @@ extern "C" void Java_dev_okarina_app_Input_pad(JNIEnv*, jclass, jint);
 extern "C" void Java_dev_okarina_app_Input_stick(JNIEnv*, jclass, jfloat, jfloat);  // falsify round 186
 extern "C" jstring Java_dev_okarina_app_Main_note(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_okarina_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
+extern "C" void Java_dev_okarina_app_Input_menu(JNIEnv*, jclass, jboolean);
 extern "C" void Java_dev_okarina_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Input_counter(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Input_lost(JNIEnv*, jclass);  // item 146
@@ -337,6 +342,7 @@ bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer
 void append_log_path(char* text, size_t size, const char* path);  // app.cpp, item 126
 extern "C" jboolean Java_dev_okarina_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_okarina_app_Main_ended(JNIEnv*, jclass, jlong);
+extern "C" jboolean Java_dev_okarina_app_Main_playerQuit(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_okarina_app_Main_pause(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_okarina_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
 
@@ -441,6 +447,9 @@ const char* ended(jlong id = g_run) {
 }
 bool running(jlong id = g_run) {
   return Java_dev_okarina_app_Main_running(nullptr, nullptr, id) != 0;
+}
+bool player_quit(jlong id = g_run) {
+  return Java_dev_okarina_app_Main_playerQuit(nullptr, nullptr, id) != 0;
 }
 void pause_run(jlong id = g_run) { Java_dev_okarina_app_Main_pause(nullptr, nullptr, id); }
 void resume(jlong id = g_run) {
@@ -4542,6 +4551,88 @@ int main(int argc, char** argv) {
     check(fake::log_lines("input: mark") == 0 && fake::log_lines("counter:") == 0,
           "a chord's clicks marked or toggled the counter");
     check(fake::log_lines("guest started:") == 1, "a save started another guest");
+  } else if (strcmp(g_case, "menu-save") == 0) {
+    // The in-game menu's save: A on "Save state" closes the menu, the slot's directory gets the top
+    // screen's picture beside the renderer's part, and a second save, made with the finger, replaces
+    // both. A chord's state has no picture.
+    Args a;
+    a.image = "states";
+    a.frames = 120;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(100000);
+    auto menu = [] {
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+    };
+    int from = fake::log_count();
+    menu();
+    check(fake::log_wait("MENU opened", 2000, from) != nullptr, "the menu did not open");
+    pad(0x80);  // down, to "Save state"
+    pad(0);
+    pad(1);  // A
+    pad(0);
+    char want[1400], f[1400];
+    snprintf(want, sizeof want, "state: saved: %s/states/slot1 at frame ", g_files);
+    const char* saved = fake::log_wait("state: saved: ", 5000, from);
+    check(saved != nullptr && strncmp(saved, want, strlen(want)) == 0, "the menu's save is not slot1");
+    check(fake::log_wait("state: the slot's picture 480x288 written", 0, from) != nullptr, "no line for the picture");
+    snprintf(f, sizeof f, "%s/states/slot1/picture.ppm", g_files);
+    state_picture::Picture p;
+    check(state_picture::read(f, &p) && p.w == 480 && p.h == 288 && p.rgb[0] == 40 && p.rgb[1] == 80 &&
+              p.rgb[2] == 120, "the slot has no picture of the top screen");
+    // The finger: on the row (the canvas is half the 640x480 panel), then again on the chosen one.
+    from = fake::log_count();
+    menu();
+    check(fake::log_wait("MENU opened", 2000, from) != nullptr, "the menu did not open again");
+    const menu::Canvas c{nullptr, 320, 240};
+    const float y = float(2 * (menu::kSaveState * menu::list_row(menu::State(), c) + 5));
+    for (int i = 0; i < 2; ++i) {
+      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(1), 40.0f, y);
+      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+      if (i == 0) {
+        usleep(100000);
+        check(fake::log_wait("MENU closed", 0, from) == nullptr, "one tap saved");
+      }
+    }
+    check(fake::log_wait("state: saved: ", 5000, from) != nullptr, "the second tap did not save");
+    check(state_picture::read(f, &p), "the replaced slot has no picture");
+    chord();
+    snprintf(want, sizeof want, "state: saved: %s/states/quick at frame ", g_files);
+    check(fake::log_wait(want, 5000, from) != nullptr, "the chord did not save");
+    snprintf(f, sizeof f, "%s/states/quick/picture.ppm", g_files);
+    check(access(f, F_OK) != 0, "a chord's state got a picture");
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "menu-quit") == 0) {
+    Args a;
+    a.image = "states";
+    a.frames = 5;
+    start(a);
+    check(fake::log_wait("END ok:", 5000) != nullptr, "the first run did not end ok");
+    usleep(100000);
+    check(!running() && !player_quit(), "a run that reached its frames reads as the player's quit");
+    stop();
+    int from = fake::log_count();
+    a.frames = 100000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
+    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+    check(fake::log_wait("MENU opened", 2000, from) != nullptr, "the menu did not open");
+    const menu::Canvas c{nullptr, 320, 240};
+    const float y = float(2 * (menu::kQuitGame * menu::list_row(menu::State(), c) + 5));
+    for (int i = 0; i < 2; ++i) {
+      check(running() && !player_quit(), "the run reads as quit before the second tap");
+      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(1), 40.0f, y);
+      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+      if (i == 0) usleep(100000);
+    }
+    const char* end = fake::log_wait("END ", 5000, from);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+    check(player_quit() && ended() != nullptr, "the menu's end does not read as the player's quit");
+    check(!player_quit(g_run + 1), "another run's number reads as quit");
   } else if (strcmp(g_case, "state-load") == 0) {
     // Item 131: SELECT+L3+R3 loads the last state: this guest ends (exit 7), and a new guest
     // (--state-load, --state-saves live, the same --save-dir: the player's saves stay), boundary

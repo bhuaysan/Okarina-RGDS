@@ -4,7 +4,7 @@
 // guest waits on the full frame queue as in a pause); the top screen keeps its last picture,
 // dimmed, under a status line, and the bottom screen shows the list.
 //
-// This file is the menu without the run: its state, what a key does to it, its settings and
+// This file is the menu without the run: its state, what a key or a finger does to it, its settings and
 // their file, and its picture as pixels. Pure and single-threaded (the render thread's), so the
 // host test goes through it key by key (tests/app/t_menu.cpp). What an entry does to the run -
 // a savestate, a screenshot, the end - is app.cpp's, told by the Action a key returns.
@@ -19,16 +19,19 @@
 #include "../../runtime/shared/boundary.h"
 #include "../linux/text.h"
 #include "input.h"
+#include "state_picture.h"
 
 namespace menu {
 
 enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kKeyToggle, kKeys };
+// What the finger on the bottom screen did (touch()), numbered after the keys: one queue has both.
+enum Finger : int { kFingerDown = kKeys, kFingerMove, kFingerUp };
 // What the run does after a key: nothing, draw the menu again, close it, save or load the
 // state of State::slot (the menu closes: the guest must run to answer), write a screenshot,
-// end the run, or take State::set and State::brightness as they now are.
+// end the run, or take State::set as it now is.
 enum Action : int { kNone, kRedraw, kClose, kSave, kLoad, kShot, kQuit, kSetting };
 enum Item : int {
-  kResume, kSaveState, kLoadState, kFps60, kRender, kCounter, kBrightness, kControls, kLanguage,
+  kResume, kSaveState, kLoadState, kFps60, kRender, kCounter, kControls, kLanguage,
   kScreenshot, kInfo, kQuitGame, kItems
 };
 
@@ -110,7 +113,6 @@ struct Settings {
 };
 constexpr int kDeadZoneMax = 30, kDeadZoneStep = 5;
 constexpr int kBootsChoices = 3;  // none, iron, hover
-constexpr int kBrightnessMin = 5, kBrightnessStep = 5;
 
 // "name=value" lines; an unknown name or a value out of range leaves the default. A file of
 // before 2026-12-14 may hold "smooth=": the menu's smoothing, taken out that day (the smoothed
@@ -174,12 +176,15 @@ struct State {
   int control = kL2;  // the controls' page's choice
   int slot = 1;  // 1..kSlots
   Settings set;
-  int brightness = -1;   // the panels' brightness in percent; -1: the platform has none
   bool sizes = true;     // the platform takes Settings::render at its start (Android: the APK's own)
   bool confirm = false;  // "Quit game" was chosen once: the next A ends the run
   int region = -1;       // the game's cfg region (languages()); -1 until the guest's title line
   int fps60_default = 0; // Settings::fps60's meaning at -1: the device's (app.cpp interp_default)
   char message[64] = ""; // one line for the player on the top screen ("" none)
+  // The finger (touch()): whether one that went down in the menu is still there, where it was last,
+  // and the row that was the chosen one before it came and has been since (-1: none).
+  bool finger = false;
+  int finger_x = 0, finger_y = 0, finger_row = -1;
 };
 
 inline void say(State& s, const char* text) { snprintf(s.message, sizeof s.message, "%s", text); }
@@ -291,10 +296,6 @@ inline Action key(State& s, Key k) {
         case kFps60:
           s.set.fps60 = fps60_on(s) ? 0 : 1;
           return kSetting;
-        case kBrightness:
-          if (s.brightness < 0) return kNone;
-          s.brightness = step(s.brightness, d * kBrightnessStep, kBrightnessMin, 100);
-          return kSetting;
         case kLanguage:
           return step_language(s, d) ? kSetting : kNone;
         default:
@@ -323,7 +324,7 @@ inline Action key(State& s, Key k) {
         case kQuitGame:
           if (was_confirm) return kQuit;
           s.confirm = true;
-          say(s, "Press A again to quit. Save first.");
+          say(s, "A or a tap again quits. Save first.");
           return kRedraw;
         default: return kNone;
       }
@@ -345,6 +346,7 @@ struct View {
                                  // guest_interp): 0 not told yet, 1 available, 2 not available
   int boots = 0;                 // the guest's word on the d-pad's boots (boundary.h guest_boots)
   char info[kInfoLines][kInfoCols] = {};
+  const state_picture::Picture* picture = nullptr;  // the chosen slot's; nullptr: it has none
 };
 
 // --- The picture: RGBA8 pixels, row 0 the top, each pixel R, G, B, A in memory order. --------
@@ -378,14 +380,25 @@ inline void print(const Canvas& c, int x, int y, int scale, const char* s, uint3
 inline int width(const char* s, int scale) { return int(strlen(s)) * text::kCellW * scale; }
 
 // The glyph scale and the row height of a canvas: 2 and 28 pixels on the RG DS Plus's 512x384
-// (half a 1024x768 panel: 40 characters a line between the margins, 13 rows), 1 and 14 on a 320x240 canvas.
-inline int scale_of(const Canvas& c) { return c.h >= 384 ? 2 : 1; }
+// (half a 1024x768 panel: 40 characters a line between the margins), 1 and 14 on a 320x240 canvas.
+// The top screen's canvas under the menu is the whole panel (app.cpp), for the slot's picture: there
+// the scale is twice that of the half one, so the text has the same size on the panel.
+inline int scale_of(const Canvas& c) { return c.h >= 768 ? 4 : c.h >= 384 ? 2 : 1; }
 inline int row_of(const Canvas& c) { return 14 * scale_of(c); }
+
+// The rows of the list (page 0) or the controls (page 2) on the bottom canvas: they share the
+// height above the hint's line, so that a finger finds them, each at most an eighth of the canvas.
+// The list's 11 rows are 32 pixels of 384 on the RG DS Plus (64 of the panel's 768), 20 of 240 on
+// the RG DS and 31 of 360 on the RG DDS.
+inline int rows(const State& s) { return s.page == 2 ? int(kControlItems) : int(kItems); }
+inline int list_row(const State& s, const Canvas& c) {
+  const int h = (c.h - row_of(c)) / rows(s);
+  return h < c.h / 8 ? h : c.h / 8;
+}
 
 inline const char* label(int item) {
   static const char* const names[kItems] = {
       "Resume", "Save state", "Load state", "Pictures a second", "Top screen size", "Frame counter",
-      "Brightness",
       "Controls", "Game language", "Screenshot", "Info", "Quit game"};
   return item >= 0 && item < kItems ? names[item] : "";
 }
@@ -406,10 +419,6 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
     case kFps60:
       if (v.fps60 == 2) snprintf(out, size, "30");
       else snprintf(out, size, "< %s >", fps60_on(s) ? "60" : "30");
-      break;
-    case kBrightness:
-      if (s.brightness < 0) snprintf(out, size, "not available");
-      else snprintf(out, size, "< %d %% >", s.brightness);
       break;
     case kControls: snprintf(out, size, "..."); break;
     case kLanguage: {
@@ -452,8 +461,8 @@ inline const char* hint(const State& s, const View& v) {
                                                        : "Press: on. Press again: off.";
   }
   switch (s.sel) {
-    case kLoadState: return "A: load. The game restarts from it.";
-    case kSaveState: return "A: save   Left/Right: slot";
+    case kLoadState: return "A or a second tap: load this slot";
+    case kSaveState: return "A or a second tap: save in this slot";
     case kRender:
       if (!s.sizes) return "Set in this build's own settings.";
       if (s.set.render != v.render_now)
@@ -461,9 +470,6 @@ inline const char* hint(const State& s, const View& v) {
                                                : "Applies at the next start.";
       return kRenderList[s.set.render].costs ? "This size can cost speed."
                                              : "Larger sizes can cost speed.";
-    case kBrightness:
-      return s.brightness < 0 ? "Set it in the system's quick settings."
-                              : "D-pad: choose   A: select   B: back";
     case kLanguage: {
       const int* list;
       if (s.region < 0) return "Known once the game has started.";
@@ -477,6 +483,35 @@ inline const char* hint(const State& s, const View& v) {
     case kScreenshot: return "A: both screens into one picture";
     default: return "D-pad: choose   A: select   B: back";
   }
+}
+
+// The chosen slot on the top screen: its picture (state_picture.h) in the middle, 2/5 of the screen
+// wide, and under it which slot it is and when it was saved. A slot without one - empty, or saved
+// before 2026-12-19 - says so in the picture's place.
+inline void paint_slot(const State& s, const View& v, const Canvas& c) {
+  const int k = scale_of(c), row = row_of(c), up = (row - text::kGlyphH * k) / 2 + k;
+  const state_picture::Picture* p = v.picture;
+  const bool has = p != nullptr && !p->empty();
+  int w = c.w * 2 / 5, h = has ? int(long(w) * p->h / p->w) : w * 3 / 5;
+  if (h > c.h / 2) w = int(long(w) * (c.h / 2) / h), h = c.h / 2;
+  const int x = (c.w - w) / 2, y = (c.h - h) / 2;
+  fill(c, x - k, y - k, w + 2 * k, h + 2 * k, kValue);
+  const char* at = v.slot[s.slot - 1];
+  if (has) {
+    state_picture::scale(
+        p->w, p->h, w, h,
+        [p](int i, int j) { return &p->rgb[(size_t(j) * size_t(p->w) + size_t(i)) * 3]; },
+        [&](int i, int j, uint8_t r, uint8_t g, uint8_t b) { c.px[(y + j) * c.w + x + i] = rgba(r, g, b); });
+  } else {
+    const char* none = at[0] != '\0' ? "No picture" : "Empty";
+    fill(c, x, y, w, h, kPanel);
+    print(c, x + (w - width(none, k)) / 2, y + (h - text::kGlyphH * k) / 2, k, none, kHint);
+  }
+  char line[40];
+  snprintf(line, sizeof line, at[0] != '\0' ? "Slot %d: %s" : "Slot %d", s.slot, at);
+  const int lw = width(line, k), bar = lw + 8 * k > w + 2 * k ? lw + 8 * k : w + 2 * k;
+  fill(c, (c.w - bar) / 2, y + h + k, bar, row, kBar);
+  print(c, (c.w - lw) / 2, y + h + k + up, k, line, kText);
 }
 
 // The top screen's overlay: the picture under it dimmed, the status line, the message.
@@ -494,6 +529,7 @@ inline void paint_top(const State& s, const View& v, const Canvas& c) {
     fill(c, 0, c.h - row, c.w, row, kBar);
     print(c, pad, c.h - row + (row - text::kGlyphH * k) / 2 + k, k, s.message, kText);
   }
+  if (s.page == 0 && (s.sel == kSaveState || s.sel == kLoadState)) paint_slot(s, v, c);
 }
 // The bottom screen: the list, the controls or the info page.
 inline void paint_bottom(const State& s, const View& v, const Canvas& c) {
@@ -503,22 +539,58 @@ inline void paint_bottom(const State& s, const View& v, const Canvas& c) {
     for (int i = 0; i < kInfoLines; ++i) print(c, pad, 2 * k + i * row + up, k, v.info[i], kText);
   } else {
     const bool controls = s.page == 2;
-    const int items = controls ? int(kControlItems) : int(kItems), sel = controls ? s.control : s.sel;
-    for (int i = 0; i < items; ++i) {
-      const int y = 2 * k + i * row;
-      if (i == sel) fill(c, 0, y, c.w, row, kChosen);
+    const int sel = controls ? s.control : s.sel, high = list_row(s, c);
+    const int mid = (high - text::kGlyphH * k) / 2 + k;
+    for (int i = 0; i < rows(s); ++i) {
+      const int y = i * high;
+      if (i == sel) fill(c, 0, y, c.w, high, kChosen);
       else if (i > 0) fill(c, pad, y, c.w - 2 * pad, 1, kLine);
-      print(c, pad, y + up, k, controls ? control_label(i) : label(i),
+      print(c, pad, y + mid, k, controls ? control_label(i) : label(i),
             !controls && i == kQuitGame && i != sel ? kDanger : kText);
       char val[48];
       if (controls) control_value(s, v, i, val, sizeof val);
       else value(s, v, i, val, sizeof val);
-      print(c, c.w - pad - width(val, k), y + up, k, val, i == sel ? kText : kValue);
+      print(c, c.w - pad - width(val, k), y + mid, k, val, i == sel ? kText : kValue);
     }
   }
   fill(c, 0, c.h - row, c.w, 1, kLine);
   print(c, pad, c.h - row + up, k, hint(s, v), kHint);
 }
+// The finger on the bottom screen, in the pixels of its canvas `c` (only the size is read). The row
+// under it becomes the chosen one while it is down, so a finger that landed beside its row can slide
+// onto it; lifting it does what the row does: on a value "< ... >" its left half is the left key and
+// its right half the right one, anywhere else on the row A. Saving and loading cannot be taken
+// back, so there the first tap only chooses the row and shows the slot's picture; a tap on the row
+// that is the chosen one already is A. The info page goes back at a tap. A finger whose going down the menu did
+// not see does nothing.
+inline Action touch(State& s, const View& v, Finger what, int x, int y, const Canvas& c) {
+  if (what == kFingerDown) s.finger = true;
+  if (!s.finger) return kNone;
+  if (what == kFingerUp) s.finger = false;  // it was lifted where it was last
+  else s.finger_x = x, s.finger_y = y;
+  if (s.page == 1) return what == kFingerUp ? key(s, kKeyAccept) : kNone;
+  const bool controls = s.page == 2;
+  const int row = s.finger_y < 0 ? -1 : s.finger_y / list_row(s, c);
+  const int item = row < rows(s) ? row : -1;
+  int& chosen = controls ? s.control : s.sel;
+  if (what != kFingerUp) {
+    if (what == kFingerDown) s.finger_row = chosen;
+    if (item < 0 || item == chosen) return kNone;
+    chosen = item, s.finger_row = -1;
+    if (!controls) s.confirm = false, s.message[0] = '\0';
+    return kRedraw;
+  }
+  if (item < 0) return kNone;
+  char val[48];
+  if (controls) control_value(s, v, item, val, sizeof val);
+  else value(s, v, item, val, sizeof val);
+  const int k = scale_of(c), w = width(val, k), left = c.w - 6 * k - w;
+  if (val[0] == '<' && s.finger_x >= left - 2 * text::kCellW * k)
+    return key(s, s.finger_x < left + w / 2 ? kKeyLeft : kKeyRight);
+  if (!controls && (item == kSaveState || item == kLoadState) && s.finger_row != item) return kNone;
+  return key(s, kKeyAccept);
+}
+
 // A line for the player over the running game (a savestate's answer): a bar at the top screen's
 // lower edge, the rest of the canvas clear.
 inline void paint_toast(const char* line, const Canvas& c) {
