@@ -845,7 +845,10 @@ bool put_pages(FILE* f, uint32_t type, const uint8_t* mem, uint32_t size) {
 
 }  // namespace
 
-bool session_save(Session* session, const char* path) {
+namespace {
+
+// Whether the session can be stored now; what GL holds of memory is then written back there.
+bool save_ready(Session* session) {
   if (session->over) return bad("renderer state: the replay has ended");
   State& s = session->s;
   if (s.gpu.status().stop != pica::Stop::kNone) return bad("renderer state: the processor stopped");
@@ -861,10 +864,12 @@ bool session_save(Session* session, const char* path) {
     return bad("renderer state: GL: %s",
                session->targets.gl_failure() != nullptr ? session->targets.gl_failure() : "?");
   }
-  char tmp[4200];
-  if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= int(sizeof tmp)) return bad("renderer state: the path is too long");
-  FILE* f = fopen(tmp, "wb");
-  if (f == nullptr) return bad("renderer state: cannot create %s", tmp);
+  return true;
+}
+
+// renderer.bin's bytes (docs/savestate.md, "The renderer's part").
+bool put_session(Session* session, FILE* f) {
+  State& s = session->s;
   const uint32_t gpu_bytes = uint32_t(pica::Gpu::state_bytes());
   uint8_t* gpu = static_cast<uint8_t*>(calloc(gpu_bytes, 1));
   bool ok = gpu != nullptr;
@@ -880,7 +885,23 @@ bool session_save(Session* session, const char* path) {
        put_pages(f, kStateVram, s.vram, kVramSize) && put_pages(f, kStateLinear, s.linear, kLinearSize) &&
        fwrite(end, 4, 2, f) == 2;
   free(gpu);
-  ok = fflush(f) == 0 && fsync(fileno(f)) == 0 && ok;
+  return fflush(f) == 0 && ok;
+}
+
+}  // namespace
+
+bool session_save(Session* session, FILE* f) {
+  return save_ready(session) && (put_session(session, f) || bad("renderer state: cannot write it"));
+}
+
+bool session_save(Session* session, const char* path) {
+  if (!save_ready(session)) return false;
+  char tmp[4200];
+  if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= int(sizeof tmp)) return bad("renderer state: the path is too long");
+  FILE* f = fopen(tmp, "wb");
+  if (f == nullptr) return bad("renderer state: cannot create %s", tmp);
+  bool ok = put_session(session, f);
+  ok = fsync(fileno(f)) == 0 && ok;
   ok = fclose(f) == 0 && ok;
   if (!ok || rename(tmp, path) != 0) {
     remove(tmp);

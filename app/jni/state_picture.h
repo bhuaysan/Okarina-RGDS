@@ -1,8 +1,9 @@
 // The picture a savestate's slot shows in the in-game menu (menu.h paint_top): the top screen as it
 // stood when the menu saved, made smaller and kept in the slot's directory as picture.ppm (the
 // portable pixmap, "P6": a text header, then R, G, B bytes, the top row first, which any viewer
-// opens). It is written into the state's <dir>.tmp beside renderer.bin (docs/savestate.md), so the
-// slot and its picture are replaced by one rename. Pure but for the file; tests/app/t_menu.cpp.
+// opens). It is written into the state's <dir>.tmp beside renderer.bin (docs/savestate.md; by the
+// guest, from the shared memory, or by the app), so the slot and its picture are replaced by one
+// rename. Pure but for the file; tests/app/t_menu.cpp.
 #ifndef APP_JNI_STATE_PICTURE_H
 #define APP_JNI_STATE_PICTURE_H
 
@@ -71,13 +72,17 @@ inline void make(const uint8_t* rgba, int stride, int x, int y, int w, int h, Pi
         [&](int, int, uint8_t r, uint8_t g, uint8_t b) { *to++ = r, *to++ = g, *to++ = b; });
 }
 
+inline bool put(FILE* f, const Picture& p) {
+  return !p.empty() && fprintf(f, "P6\n%d %d\n255\n", p.w, p.h) > 0 &&
+         fwrite(p.rgb.data(), 1, p.rgb.size(), f) == p.rgb.size();
+}
+
 // On the disk when it returns true: the state's rename follows.
 inline bool write(const char* path, const Picture& p) {
   if (p.empty()) return false;
   FILE* f = fopen(path, "wb");
   if (f == nullptr) return false;
-  bool ok = fprintf(f, "P6\n%d %d\n255\n", p.w, p.h) > 0 &&
-            fwrite(p.rgb.data(), 1, p.rgb.size(), f) == p.rgb.size();
+  bool ok = put(f, p);
   ok = fflush(f) == 0 && fsync(fileno(f)) == 0 && ok;
   return (fclose(f) == 0) && ok;
 }

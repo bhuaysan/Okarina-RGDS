@@ -126,6 +126,10 @@ bool fs_save_recover(const char** why);
 void fs_save_check();
 void fs_save_drain();
 void fs_save_end();
+// state.cpp: waits until a savestate that is being written behind the game is on the disk and
+// answered; at once when there is none. Before the process ends: END, ExitProcess, hle_stop, the
+// boundary's end, atexit.
+void state_save_end();
 // The guest's --input-script argument: a text file of lines "<frame> <buttons>" (the owner's
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.

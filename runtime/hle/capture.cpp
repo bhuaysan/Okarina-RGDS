@@ -332,6 +332,7 @@ void fbinfo() {
 // ended: the frame being recorded was ended before (a publish); an end at an audio frame comes
 // in the middle of one, which at_exit ends as at any other exit.
 void boundary_end(int code, const char* line, bool ended = true) {
+  state_save_end();   // a save behind the game ends and is answered while the boundary is there
   if (!g_exiting) interp_report();   // a replay the app stops ends here, not at --frames
   fprintf(stderr, "%s\n", line);
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
@@ -719,10 +720,14 @@ void capture_boundary_state_answer(uint32_t result) {
   if (g_boundary.control != nullptr) boundary::answer_state(g_boundary, g_state_word, result);
 }
 
-bool capture_boundary_ask_renderer(uint32_t frame, const char* dir) {
+bool capture_boundary_ask_begin(uint32_t frame, const char* dir) {
+  return g_boundary.control != nullptr && boundary::ask_begin(g_boundary, frame, dir);
+}
+
+bool capture_boundary_ask_wait() {
   if (g_boundary.control == nullptr) return false;
   char line[160];
-  switch (boundary::ask_renderer(g_boundary, frame, dir)) {
+  switch (boundary::ask_wait(g_boundary)) {
     case boundary::Ask::kWritten:
       return true;
     case boundary::Ask::kNotWritten:

@@ -264,6 +264,7 @@ void end_if_done() {
     hle_stop("forced at frame %u (test)", unsigned(g_frames));
   fs_save_check();   // a commit the save's helper thread could not make durable stops here
   if (g_frames_max != 0 && g_frames == g_frames_max) {
+    state_save_end();
     fs_save_drain();
     fs_save_end();
     hid_input_report_unseen();   // an anchor that never came (round 117)
