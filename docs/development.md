@@ -51,6 +51,7 @@ for the RG DS Plus needs `podman`.
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
+OKARINA_JOBS=4 sh tools/preflight.sh   # fewer compilers at once; default: half the threads (tools/jobs.sh)
 sh tools/preflight.sh              # the full gate: build, every test area, guard, the APK, the ROM stage
 sh tools/install-hooks.sh          # optional: the fast stage on commit, the full stage on push
 
