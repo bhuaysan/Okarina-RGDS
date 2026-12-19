@@ -371,6 +371,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: several held draws with separable programs too, as on the RG DS (`runtime/pica/replay/pipeline.h`, `kLeverSingle`) | replay of the fight against Ganondorf: GL draw calls a run 1.17 M → 0.71 M; the render thread in the eight heaviest seconds busy 845-856 → 728-742 ms a second ("The lightning on the RG DS Plus") | 2026-12-18 |
 | the command lists' long runs taken whole, and a write to memory compared only with the textures of its pages (`runtime/pica/pica.cpp` `Gpu::block`, `runtime/pica/replay/textures.h`) | replay of the fight against Ganondorf on the RG DS Plus: the render thread in the eight heaviest seconds busy 726-739 → 600-603 ms a second ("The command lists in blocks") | 2026-12-18 |
 | the first picture after a load pause goes on in the cadence instead of at the first refresh it can reach (`app/jni/app.cpp` `pause_refresh`) | replay of the fight against Ganondorf on the RG DS Plus: top pictures late 8, 7, 7 → 2, 3, 2, and 5 in a later run ("The cadence over a load pause") | 2026-12-19 |
+| a TextureCopy of a whole held colour buffer done in GL, and a reader writes back only the buffer it reads (`runtime/pica/replay/targets.h`) | the game's ending on the RG DS Plus: read-back 645 → 0 ms a second, 68 % of real time → locked at 30 pictures, 55 % → locked at 60 ([The ending in sepia](#the-ending-in-sepia)) | 2026-12-19 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -595,6 +596,47 @@ sequence for 100 s under the same load, with nothing of it in memory: 1080 files
 
 Not removed: a place whose game files are not in memory yet is read from the card, and the game waits
 for that read. The loaded run with nothing in memory read 48 MB and was locked.
+
+### The ending in sepia
+
+The game's last picture, the castle courtyard with Zelda at the window, turns sepia and fades. On the
+RG DS Plus the game ran at about half speed there, for some 30 s. The maintainer's recording
+`20261219-154903-card-played` has it at guest frames 90766 to 91690.
+
+At each of its 463 steps the game draws the scene, copies the top screen's colour buffer into a
+texture (GX TextureCopy, 480x400 RGBA8 at physical `0x182447C0`, to a 512x512 texture at
+`0x183AB300`) and draws that texture over the same buffer. The copy ran on the CPU. So the render
+thread waited for the GPU, read the colour buffer back, read the depth buffer back too, which nothing
+there reads (about 12 ms of the step), and decoded the texture.
+
+The copy now stays in GL ([Graphics](06-graphics.md), "Transfers"). The replay of the whole recording
+on the Plus, 26 minutes, before (`v0.0.2-31-g1e294fd-dirty`) and after, both measured on 2026-12-19:
+
+| Seconds of the stretch | Pictures a second | Guest VBlanks a second | Read-back, at most | On time, worse panel | Silence |
+| --- | --- | --- | --- | --- | --- |
+| before | 30 | 41 | 652 ms a second | 10 % | 7.8 s |
+| after | 30 | 60 | 0 | 99.6 % | 0.25 s, from the capture itself |
+| before | 60 | 33 | 638 ms a second | 8 % | 13.8 s |
+| after | 60 | 60 | 0 | 99.8 % | 0 (a second run with a capture: 0.3 s, around it) |
+
+Both runs at 30 took a panel capture at frame 91000, which stops the render thread for about 350 ms.
+All of the silence after the change is in that second. So 30 pictures were slow there too, only less.
+
+The picture: the recorded command stream of frames 90703 to 91800, drawn on the Plus's own GPU by the
+renderer before and after, gives the same digests for all 1098 frames, with pictures in between and
+without, and so it does on the host. In the app the panel captures at frame 91000 are equal at 30 and
+at 60 after the change. Against the capture before it, 1.1 % of the colour values differ, nearly all by
+1 of 255 and at most by 8, all on one patch of floor. Since the renderers agree on the same commands,
+ASSUMPTION: the difference comes from what the game sent in a run at 41 VBlanks a second. A digest that
+differs between the two renderers would prove it wrong.
+
+`kokiri`, `hyrule` and `boss` ran once each with the change, at 30 pictures, counted as P1 counts them:
+99.99, 100 and 99.90 % on time on the worse panel, no silence. The four P1 runs of the same day had
+99.94 to 100, 99.95 to 100 and 99.92 %. In `boss` that is 5 late pictures of 4908 where the others had
+at most 4, which one run cannot tell from chance.
+
+ASSUMPTION: the RG DS and the RG DDS gain as well, since the code is shared. Neither has drawn the
+ending with it. A wrong picture or a slow second there would prove it wrong.
 
 ### The program cache
 

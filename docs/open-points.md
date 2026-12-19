@@ -307,18 +307,18 @@ here.
     - The RG DS Plus has not run it.
     - The d-pad's up and down are free.
     - EUR and JPN have no address for the boots' hook; L2 and R2 work there.
-22. A slow stretch in the maintainer's played run on the Plus (2026-12-19, recording
-    `20261219-154903-card-played`, 60 pictures): for about 30 s around guest frames 90721 to 91700 the
-    game ran at 54 % of real time at the lowest, with 12.9 s of silence. The replay with `--lever 1080
-    --profile 1` shows it at the same place (52 %, 14.3 s). Cause: at every step the game draws with a
-    texture whose memory it has just rendered into. The renderer then reads that target back to the
-    CPU and decodes it as a texture (`runtime/pica/replay/targets.cpp`, `write_back`): about 620 ms a
-    second in the read-back and 130 ms in 18 to 20 textures, 38 ms a step. It reads the depth buffer
-    back too, about 12 ms of it. The card has no part in it. No other kept replay has such a second.
+22. Fixed on 2026-12-19, not yet played: the game's ending ran at about half speed on the Plus for some
+    30 s, with 12.9 s of silence in the maintainer's played run (recording
+    `20261219-154903-card-played`, guest frames 90766 to 91690, 60 pictures). It is the last picture,
+    the castle courtyard that turns sepia. At every step the game copies the top screen's colour buffer
+    into a texture and draws with that copy. The copy ran on the CPU and read the depth buffer back
+    too, which nothing there needs. 30 pictures were slow as well (68 % of real time). The copy now
+    stays in GL, and the same replay keeps real time there at 30 and at 60 without silence
+    (`docs/architecture/09-performance.md`, "The ending in sepia").
     Open:
-    - Which scene it is, and whether the depth is needed there at all.
-    - ASSUMPTION: 30 pictures are slow there too, since 38 ms a step are more than the 33 ms it has.
-      A replay of the stretch with `--lever 56` that keeps time would prove it wrong.
-    - A fix: sample the target on the GPU, or read back only what the game uses.
-    The same replay throttled the CPU for nearly all of its 26 minutes (1104 to 1800 MHz, 68 to
-    71 °C), at 60, on the charger and at full brightness. The replays of P2 at 30 never did.
+    - The RG DS and the RG DDS have not drawn the ending with it.
+    - The replay at 60 still has four short places with silence elsewhere, as before the change: seconds
+      143 to 146, 168 to 170, 208 to 211 and 230 to 232, 0.35 s together (0.5 s before). At 30 there
+      is none. Their cause is not known.
+    - The replay at 60 before the change throttled the CPU for nearly all of its 26 minutes (1104 to
+      1800 MHz, 68 to 71 °C), on the charger and at full brightness. The replays of P2 at 30 never did.
