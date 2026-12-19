@@ -73,10 +73,11 @@ here.
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS
    (`docs/builder.md`). On the Plus, two replays of the Kokiri recording (2026-12-14, 20173
    frames each, both END ok): without `settings.txt` the guest says `title US language 1`, with
-   `language=2` `title US language 2` ("language fr, the menu's choice"). Open: the menu entry
-   used at the device, the text on the panels seen in French, and the RG DS (builder's `lang`,
-   device language). The Plus's dump is the USA version (English, French, Spanish), so a German
-   game needs a European dump.
+   `language=2` `title US language 2` ("language fr, the menu's choice"). The maintainer reports
+   on 2026-12-19 that the menu entry works at the device and that the panels show the French text.
+   Open: the RG DS (the menu entry there, builder's `lang`, device language). The
+   Plus's dump is the USA version (English, French, Spanish), so a German game needs a European
+   dump.
 9. The Plus's sound lags the picture by up to about 120 ms since 2026-12-14 (16 ring entries and
    a 40 ms ALSA buffer, `docs/architecture/07-audio.md`); it was about 200 ms. Replays of the
    boss fight, Hyrule Field and the village stayed under 0.1 % silence. The maintainer played
@@ -234,8 +235,9 @@ here.
     RG DDS"). The settings screen offers 3x and 3DS there and no 4:3, and the builder's window names
     both devices. The device's facts are in `docs/architecture/03-rg-ds.md`, "The RG DDS".
     The keys of that check came over adb; the maintainer played the developer app there the same day
-    and found nothing wrong. Not checked: the words of the builder APK on the device (it shares the
-    settings screen), and a state from an RG DS on the device.
+    and found nothing wrong. The maintainer also checked the words of the builder APK on the
+    device and reports on 2026-12-19 that they are in order. Not checked: a state from an RG DS on
+    the device.
 18. Closed on 2026-12-17: the first page flip after a panel's mode set can be refused on the Plus,
     "Device or resource busy" on DSI-1. It ended the uncounted `kokiri` of 2026-12-16 22:04 with
     `END FAIL`, the only one of 268 kept runs. Such a flip is now tried again every 2 ms for up to
