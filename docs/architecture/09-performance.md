@@ -635,8 +635,13 @@ differs between the two renderers would prove it wrong.
 99.94 to 100, 99.95 to 100 and 99.92 %. In `boss` that is 5 late pictures of 4908 where the others had
 at most 4, which one run cannot tell from chance.
 
-ASSUMPTION: the RG DS and the RG DDS gain as well, since the code is shared. Neither has drawn the
-ending with it. A wrong picture or a slow second there would prove it wrong.
+The RG DDS drew the ending with the change on 2026-12-19, at 60 pictures, from a savestate at frame
+89703 with the recording's inputs: the sepia picture is right, no silence in the stretch, no STOP. The
+maintainer watched it and found nothing wrong. How many pictures were on time was not measured, and
+neither was the ending there before the change.
+
+ASSUMPTION: the RG DS gains as well, since the code is shared. It has not drawn the ending with it. A
+wrong picture or a slow second there would prove it wrong.
 
 ### The program cache
 

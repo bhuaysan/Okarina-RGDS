@@ -320,8 +320,8 @@ here.
     - The RG DS Plus has not run it.
     - The d-pad's up and down are free.
     - EUR and JPN have no address for the boots' hook; L2 and R2 work there.
-22. Fixed on 2026-12-19, not yet played: the game's ending ran at about half speed on the Plus for some
-    30 s, with 12.9 s of silence in the maintainer's played run (recording
+22. Fixed on 2026-12-19, not yet played on the Plus: the game's ending ran at about half speed there
+    for some 30 s, with 12.9 s of silence in the maintainer's played run (recording
     `20261219-154903-card-played`, guest frames 90766 to 91690, 60 pictures). It is the last picture,
     the castle courtyard that turns sepia. At every step the game copies the top screen's colour buffer
     into a texture and draws with that copy. The copy ran on the CPU and read the depth buffer back
@@ -329,7 +329,8 @@ here.
     stays in GL, and the same replay keeps real time there at 30 and at 60 without silence
     (`docs/architecture/09-performance.md`, "The ending in sepia").
     Open:
-    - The RG DS and the RG DDS have not drawn the ending with it.
+    - The RG DS has not drawn the ending with it. The RG DDS has (2026-12-19): the maintainer watched it
+      and found nothing wrong.
     - The replay at 60 still has four short places with silence elsewhere, as before the change: seconds
       143 to 146, 168 to 170, 208 to 211 and 230 to 232, 0.35 s together (0.5 s before). At 30 there
       is none. Their cause is not known.
