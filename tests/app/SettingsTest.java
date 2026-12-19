@@ -175,15 +175,23 @@ public final class SettingsTest {
         check(Settings.step(2, 3, 1, true) == 0 && Settings.step(3, 4, 1, true) == 0
                   && Settings.step(0, 4, 1, true) == 1 && Settings.step(0, 2, -1, true) == 1,
               "A moves one place right and wraps");
-        check(Settings.RESOLUTIONS[Settings.resolutionIndex(2)] == 2
-                  && Settings.RESOLUTIONS[Settings.resolutionIndex(1)] == 1
-                  && Settings.RESOLUTIONS[Settings.resolutionIndex(0)] == 0
-                  && Settings.resolutionIndex(2) == 0 && Settings.resolutionIndex(0) == 2,
+        check(Settings.resolutions(false)[Settings.resolutionIndex(2, false)] == 2
+                  && Settings.resolutions(false)[Settings.resolutionIndex(1, false)] == 1
+                  && Settings.resolutions(false)[Settings.resolutionIndex(0, false)] == 0
+                  && Settings.resolutionIndex(2, false) == 0 && Settings.resolutionIndex(0, false) == 2,
               "the resolution's segments are 2x, Panel, 3DS left to right");
-        check(Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(2), 3, 1, true)] == 1
-                  && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(1), 3, 1, true)] == 0
-                  && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(0), 3, 1, true)] == 2,
+        check(Settings.resolutions(false)[Settings.step(Settings.resolutionIndex(2, false), 3, 1, true)] == 1
+                  && Settings.resolutions(false)[Settings.step(Settings.resolutionIndex(1, false), 3, 1, true)] == 0
+                  && Settings.resolutions(false)[Settings.step(Settings.resolutionIndex(0, false), 3, 1, true)] == 2,
               "A steps the resolution 2x, Panel, 3DS, 2x as the old button did");
+        check(java.util.Arrays.equals(Settings.resolutions(true), new int[] {2, 0})
+                  && Settings.resolutionIndex(2, true) == 0 && Settings.resolutionIndex(1, true) == 0
+                  && Settings.resolutionIndex(0, true) == 1,
+              "the RG DDS's segments are 3x, 3DS; a file's Panel is 3x there");
+        check(Settings.rgDds(new int[][] {{720, 1200}, {720, 960}}) && Settings.rgDds(new int[][] {{960, 720}, {1200, 720}})
+                  && !Settings.rgDds(new int[][] {{640, 480}, {640, 480}}) && !Settings.rgDds(new int[][] {{1200, 720}})
+                  && !Settings.rgDds(new int[][] {}),
+              "the RG DDS is told by its 1200x720 and 960x720 panels, the RG DS is not it");
         check(Settings.sensStep(100, 1) == 105 && Settings.sensStep(100, -1) == 95
                   && Settings.sensStep(Settings.SENS_MAX, 1) == Settings.SENS_MAX
                   && Settings.sensStep(Settings.SENS_MIN, -1) == Settings.SENS_MIN,

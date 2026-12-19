@@ -12,7 +12,8 @@ public final class SettingsTextTest {
             return;
         }
         int failures = 0;
-        final String[] own = {"title", "on", "off", "done", "next_start", "next_build", "builder_defaults", "not_saved"};
+        final String[] own = {"title", "on", "off", "done", "next_start", "next_build", "builder_defaults", "not_saved",
+                              "resolution_help", "resolution_help_dds", "aspect_help"};
         for (String[] keys : new String[][] {SettingsText.FROM_GUI, own})
             for (String k : keys) {
                 final String en = SettingsText.get(k, false), de = SettingsText.get(k, true);
@@ -30,9 +31,10 @@ public final class SettingsTextTest {
                 ++failures;
             }
         }
-        if (!SettingsText.resolutionLabel(2).equals("2x") || !SettingsText.resolutionLabel(1).equals("Panel")
-                || !SettingsText.resolutionLabel(0).equals("3DS")) {
-            System.out.println("FAIL resolution labels are not the window's 2x, Panel, 3DS");
+        if (!SettingsText.resolutionLabel(2, false).equals("2x") || !SettingsText.resolutionLabel(1, false).equals("Panel")
+                || !SettingsText.resolutionLabel(0, false).equals("3DS")
+                || !SettingsText.resolutionLabel(2, true).equals("3x") || !SettingsText.resolutionLabel(0, true).equals("3DS")) {
+            System.out.println("FAIL resolution labels are not 2x, Panel, 3DS, and 3x, 3DS on the RG DDS");
             ++failures;
         }
         if (!SettingsText.invertLabel(1, false).equals("Left / right")

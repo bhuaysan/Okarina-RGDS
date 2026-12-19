@@ -10,9 +10,10 @@ final class SettingsText {
     }
 
     // The keys whose words are gui.py's (T[lang][key]); tests/app/check-settings-words.py
-    // compares them.
-    static final String[] FROM_GUI = {"resolution", "resolution_help", "aspect", "aspect_help",
-            "gyro", "gyro_help", "sens", "invert", "inv_none", "inv_yaw", "inv_pitch", "inv_both",
+    // compares them. The help lines of the resolution and of 4:3 are the screen's own: it knows
+    // which device it runs on, the window has to name both.
+    static final String[] FROM_GUI = {"resolution", "aspect", "gyro",
+             "gyro_help", "sens", "invert", "inv_none", "inv_yaw", "inv_pitch", "inv_both",
             "counter", "counter_help", "language", "language_help", "lang_device", "lang_en", "lang_fr",
             "lang_de", "lang_it", "lang_es"};
 
@@ -22,6 +23,10 @@ final class SettingsText {
             case "resolution_help":
                 return de ? "2x am schärfsten, Panel passend zum Bildschirm, 3DS am schnellsten."
                           : "2x is the sharpest, Panel fits the screens, 3DS is the fastest.";
+            // The RG DDS: 3x is its panels' own size and fills both, the top one in 5:3.
+            case "resolution_help_dds":
+                return de ? "3x füllt beide Bildschirme genau, den oberen in 5:3. 3DS ist am schnellsten."
+                          : "3x fills both screens exactly, the top one in 5:3. 3DS is the fastest.";
             case "aspect": return de ? "Seitenverhältnis 4:3" : "4:3 aspect ratio";
             case "aspect_help":
                 return de ? "Füllt den oberen Bildschirm, ohne schwarze Balken."
@@ -73,9 +78,9 @@ final class SettingsText {
     }
 
     // The resolution's three choices by app value (native 2, 1, 0): the window's labels, which
-    // are the same in both languages.
-    static String resolutionLabel(int resolution) {
-        return resolution == 2 ? "2x" : resolution == 1 ? "Panel" : "3DS";
+    // are the same in both languages. On the RG DDS native 2 is 3x (Settings.resolutions).
+    static String resolutionLabel(int resolution, boolean dds) {
+        return resolution == 2 ? (dds ? "3x" : "2x") : resolution == 1 ? "Panel" : "3DS";
     }
 
     // gyroinvert 0-3: none, left/right (bit 0, yaw), up/down (bit 1, pitch), both.

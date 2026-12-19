@@ -45,8 +45,9 @@ T = {
         "change": "Change", "checking_rom": "Checking…",
         "rom_ok": "Rev 1 · decrypted", "rom_refused": "Refused",
         "resolution": "Resolution",
-        "resolution_help": "2x is the sharpest, Panel fits the screens, 3DS is the fastest.",
-        "aspect": "4:3 aspect ratio", "aspect_help": "Fills the top screen, no black bars.",
+        "resolution_help": "RG DS 2x, RG DDS 3x. 3DS is the fastest.",
+        "aspect": "4:3 aspect ratio", 
+        "aspect_help": "RG DS only: fills the top screen. The RG DDS's is 5:3 and always full.",
         "gyro": "Aim by motion", "gyro_help": "Tilt the device to aim.",
         "sens": "Sensitivity", "invert": "Invert",
         "inv_none": "None", "inv_yaw": "Left / right", "inv_pitch": "Up / down", "inv_both": "Both",
@@ -76,10 +77,10 @@ T = {
         "key_title": "Your signing key",
         "key_body": "A new build signed with this key installs as an update. Without it, uninstall "
                     "the old app first. Your saves are not lost either way: they stay in the "
-                    "folder Okarina-RGDS/saves on the RG DS.",
+                    "folder Okarina-RGDS/saves on the device.",
         "export_key": "Export key…", "backed_up": "I’ve backed it up",
         "key_saved": "Key saved to {path}.",
-        "steps": ["Copy the APK to the RG DS", "Open it in the file manager",
+        "steps": ["Copy the APK to the device", "Open it in the file manager",
                   "If asked, allow installing from unknown sources", "Install and play"],
         "update_note": "A new build installs over the old one. On first start the game asks for "
                        "\u201cAll files access\u201d: your saves go to Okarina-RGDS/saves.",
@@ -88,15 +89,15 @@ T = {
         "build": "Build APK", "cancel": "Cancel", "try_again": "Try again",
         "build_again": "Build again", "show_folder": "Show in folder",
         "install_usb": "Install over USB",
-        "usb_looking": "Looking for the RG DS over USB…",
-        "usb_none": "No RG DS found over USB. On the RG DS turn on USB debugging (Settings → "
+        "usb_looking": "Looking for the device over USB…",
+        "usb_none": "No RG DS or RG DDS found over USB. On it turn on USB debugging (Settings → "
                     "Developer options), connect it by cable, then press Install over USB again.",
-        "usb_unauthorized": "The RG DS did not allow this computer yet: unlock it, allow USB "
+        "usb_unauthorized": "The device did not allow this computer yet: unlock it, allow USB "
                             "debugging in the dialog, then press Install over USB again.",
-        "usb_several": "More than one Android device is connected: leave only the RG DS "
+        "usb_several": "More than one Android device is connected: leave only the handheld "
                        "connected, then press Install over USB again.",
-        "usb_installing": "Installing on the RG DS…",
-        "usb_done": "Installed on the RG DS. Start Okarina RGDS from its app list.",
+        "usb_installing": "Installing on the device…",
+        "usb_done": "Installed on the device. Start Okarina RGDS from its app list.",
         "usb_failed": "The install failed: see the console.",
         "pick_rom": "Choose your ROM", "pick_out": "Save the APK as",
         "pick_key": "Save a copy of your signing key",
@@ -136,9 +137,9 @@ T = {
         "change": "Ändern", "checking_rom": "Wird geprüft…",
         "rom_ok": "Rev 1 · entschlüsselt", "rom_refused": "Abgelehnt",
         "resolution": "Auflösung",
-        "resolution_help": "2x am schärfsten, Panel passend zum Bildschirm, 3DS am schnellsten.",
+        "resolution_help": "RG DS 2x, RG DDS 3x. 3DS am schnellsten.",
         "aspect": "Seitenverhältnis 4:3",
-        "aspect_help": "Füllt den oberen Bildschirm, ohne schwarze Balken.",
+        "aspect_help": "Nur RG DS: füllt den oberen Bildschirm. Der des RG DDS ist 5:3 und immer voll.",
         "gyro": "Zielen per Bewegung", "gyro_help": "Zum Zielen das Gerät neigen.",
         "sens": "Empfindlichkeit", "invert": "Umkehren",
         "inv_none": "Nein", "inv_yaw": "Links / rechts", "inv_pitch": "Oben / unten",
@@ -170,10 +171,10 @@ T = {
         "key_title": "Dein Signaturschlüssel",
         "key_body": "Ein neuer Build mit diesem Schlüssel installiert sich als Update. Ohne ihn "
                     "deinstalliere zuerst die alte App. Deine Spielstände gehen so oder so nicht "
-                    "verloren: Sie bleiben im Ordner Okarina-RGDS/saves auf dem RG DS.",
+                    "verloren: Sie bleiben im Ordner Okarina-RGDS/saves auf dem Gerät.",
         "export_key": "Schlüssel exportieren…", "backed_up": "Ich habe ihn gesichert",
         "key_saved": "Schlüssel gespeichert unter {path}.",
-        "steps": ["Kopiere die APK auf das RG DS", "Öffne sie im Dateimanager",
+        "steps": ["Kopiere die APK auf das Gerät", "Öffne sie im Dateimanager",
                   "Erlaube, falls gefragt, Installationen aus unbekannten Quellen",
                   "Installieren und spielen"],
         "update_note": "Ein neuer Build installiert sich über den alten. Beim ersten Start fragt "
@@ -184,17 +185,17 @@ T = {
         "build": "APK bauen", "cancel": "Abbrechen", "try_again": "Nochmal versuchen",
         "build_again": "Neu bauen", "show_folder": "Im Ordner zeigen",
         "install_usb": "Über USB installieren",
-        "usb_looking": "Suche das RG DS über USB…",
-        "usb_none": "Kein RG DS über USB gefunden. Schalte auf dem RG DS USB-Debugging ein "
+        "usb_looking": "Suche das Gerät über USB…",
+        "usb_none": "Kein RG DS oder RG DDS über USB gefunden. Schalte darauf USB-Debugging ein "
                     "(Einstellungen → Entwickleroptionen), verbinde es per Kabel und drücke "
                     "erneut „Über USB installieren“.",
-        "usb_unauthorized": "Das RG DS hat diesen Computer noch nicht erlaubt: entsperre es, "
+        "usb_unauthorized": "Das Gerät hat diesen Computer noch nicht erlaubt: entsperre es, "
                             "erlaube USB-Debugging im Dialog und drücke erneut „Über USB "
                             "installieren“.",
-        "usb_several": "Mehr als ein Android-Gerät ist verbunden: lass nur das RG DS verbunden "
+        "usb_several": "Mehr als ein Android-Gerät ist verbunden: lass nur den Handheld verbunden "
                        "und drücke erneut „Über USB installieren“.",
-        "usb_installing": "Wird auf dem RG DS installiert…",
-        "usb_done": "Auf dem RG DS installiert. Starte Okarina RGDS aus der App-Liste.",
+        "usb_installing": "Wird auf dem Gerät installiert…",
+        "usb_done": "Auf dem Gerät installiert. Starte Okarina RGDS aus der App-Liste.",
         "usb_failed": "Die Installation ist fehlgeschlagen: siehe Konsole.",
         "pick_rom": "Wähle dein ROM", "pick_out": "APK speichern als",
         "pick_key": "Kopie deines Signaturschlüssels speichern",
@@ -500,7 +501,7 @@ class Window(QWidget):
         sh.setSpacing(2)
         self.res_group = QButtonGroup(self)
         self.res_buttons: dict[str, QPushButton] = {}
-        for key, label in (("2x", "2x"), ("native", "Panel"), ("1x", "3DS")):
+        for key, label in (("2x", "2x/3x"), ("native", "Panel"), ("1x", "3DS")):
             b = QPushButton(label)
             b.setObjectName("seg")
             b.setCheckable(True)

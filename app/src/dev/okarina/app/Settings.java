@@ -260,8 +260,25 @@ final class Settings {
         return Math.round(v / (float) SENS_STEP) * SENS_STEP;
     }
 
+    // The RG DDS, told by its panels as app.cpp's rg_dds does: one 1200x720 and one 960x720, each
+    // {width, height} either way round (they are upright by nature). Three times the 3DS's screens.
+    static boolean rgDds(int[][] panels) {
+        boolean top = false, bottom = false;
+        for (int[] p : panels) {
+            final int l = Math.max(p[0], p[1]), s = Math.min(p[0], p[1]);
+            top |= l == 1200 && s == 720;
+            bottom |= l == 960 && s == 720;
+        }
+        return top && bottom;
+    }
+
     // The screen's choices left to right: the resolution's segments 2x, Panel, 3DS (native 2, 1, 0).
-    static final int[] RESOLUTIONS = {2, 1, 0};
+    // On the RG DDS native 2 is the device's default (forStart), 3x, which is Panel too: 3x, 3DS.
+    private static final int[] RESOLUTIONS = {2, 1, 0}, RESOLUTIONS_DDS = {2, 0};
+
+    static int[] resolutions(boolean dds) {
+        return dds ? RESOLUTIONS_DDS : RESOLUTIONS;
+    }
 
     // The gamepad on a setting's row (docs/builder.md "The look on the device"): left/right move a
     // choice one place (dir -1, +1) and stop at its ends; A moves it one place right and wraps.
@@ -271,11 +288,12 @@ final class Settings {
         return Math.max(0, Math.min(count - 1, i));
     }
 
-    static int resolutionIndex(int resolution) {
-        for (int i = 0; i < RESOLUTIONS.length; ++i) {
-            if (RESOLUTIONS[i] == resolution) return i;
+    static int resolutionIndex(int resolution, boolean dds) {
+        final int[] r = resolutions(dds);
+        for (int i = 0; i < r.length; ++i) {
+            if (r[i] == resolution) return i;
         }
-        return RESOLUTIONS.length - 1;  // resolution() is 0, 1 or 2; 1x is the last
+        return dds && resolution == 1 ? 0 : r.length - 1;  // resolution() is 0, 1 or 2; 1x is the last
     }
 
     // The sensitivity's bar: one step of SENS_STEP per press, held within SENS_MIN..SENS_MAX.

@@ -24,7 +24,7 @@ OWN_USE = ("The APK holds your game data: it is for your own use on your own dev
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="oot3d-builder",
-                                description="Build a playable APK for the Anbernic RG DS from your "
+                                description="Build a playable APK for the Anbernic RG DS and RG DDS from your "
                                             "own decrypted ROM of Ocarina of Time 3D (US, Europe or Japan; .cci or .3ds).")
     sub = p.add_subparsers(dest="command")
     b = sub.add_parser("build", help="build a signed APK from a ROM")
@@ -38,10 +38,12 @@ def _parser() -> argparse.ArgumentParser:
                    help=f"where the signing key is kept (default: {keys.config_dir()})")
     d = Settings()
     b.add_argument("--resolution", choices=list(RESOLUTIONS), default=d.resolution,
-                   help="2x: twice the 3DS size (default); native: the panels' size; 1x: the 3DS size")
+                   help="2x: the sharpest, twice the 3DS size on the RG DS, three times on the RG DDS "
+                        "(default); native: the panels' size; 1x: the 3DS size")
     b.add_argument("--aspect-4-3", action=argparse.BooleanOptionalAction, default=d.aspect_4_3,
                    help="the top picture on the whole 4:3 panel, the HUD at 1:1 with it "
-                        "(default on; off: the 3DS's own shape)")
+                        "(default on; off: the 3DS's own shape); no effect on the RG DDS, whose "
+                        "top panel is 5:3")
     b.add_argument("--gyro", action=argparse.BooleanOptionalAction, default=d.gyro,
                    help="aim by moving the device (default on)")
     b.add_argument("--gyro-sens", type=int, default=d.gyro_sens, metavar="PERCENT",
