@@ -203,6 +203,22 @@ One of the 19 runs is not locked: `kokiri` of round 2 of the chain, which P2 doe
 write held the render thread for 141 ms, and frame 19680 came 5 refreshes late on the top panel
 and 6 on the bottom one (open point 16).
 
+**P1 on 2026-12-19, the card no longer waited for** ("The card on the RG DS Plus" below), with
+`v0.0.2-31-g1e294fd-dirty` (package `a472eb5eb0f9`), on battery, both panels at full brightness
+(1666), speaker level 100 %, the same kernel; nobody read the room's temperature: **pass**. All 9
+counted runs are locked and the 3 uncounted ones too, none with a picture 2 or more refreshes late
+outside the transition seconds and none with silence.
+
+| Scene | On time, the worse panel | Worst 60 seconds |
+| --- | --- | --- |
+| `kokiri` | 99.94-99.99 % | 99.82 % |
+| `hyrule` | 99.95-100 % | 99.83 % |
+| `boss` | 99.92 % | 99.74 % |
+
+No second of the 12 runs has more than 1.1 ms in the log's writes. Frame 5109 of `boss` came 1
+refresh late in all four runs. The lowest available memory was 481 MB; the boundary now counts as
+memory (24 MB) and not as a file. The other criteria were not measured again with this build.
+
 **What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. The
 frame before it, 5108, brings 41 new textures. The game draws on meanwhile, so the rule sees no load
 pause. The texture work of that frame, step by step (2026-12-16, one replay each, the `TEXFRAME`
@@ -535,6 +551,50 @@ on. The pictures themselves do not change, only the refresh they are queued for.
 ASSUMPTION: the RG DS and the RG DDS gain the same way, since the code is shared (pictures two
 refreshes apart only). Neither was measured; a replay there with more late pictures than before would
 prove it wrong.
+
+### The card on the RG DS Plus
+
+Single pictures came 5 or 6 refreshes late in `kokiri` at frames 19678 to 19680, in 2 of the
+41 replays that got there up to 2026-12-19. The game saves there, at frame 19675. The save itself is
+a helper thread's work, but its `fsync` keeps the card busy: for 199 and 205 ms in those two runs,
+50 to 100 ms in most others. In three runs it took 214 to 272 ms and no picture was late, so a thread
+of the game also has to write to the card just then.
+
+Measured on 2026-12-19 with `kokiri` and 16 MB written and synced to the card every 5 s. A probe
+read the kernel stack of every thread that waited for the disk. The build before is
+`v0.0.2-18-gf35aee3-dirty`:
+
+| Who waited | For what | Longest |
+| --- | --- | --- |
+| the guest, writing a frame | a page of `boundary.bin` the kernel had written back (`exfat_page_mkwrite`) | 414 ms |
+| the app's audio thread | the same file | 338 ms |
+| the guest, writing a line | `guest.log`, every 100 frames in a measured run | 675 ms |
+| the render thread | a shader binary loaded for a draw (a run through the title, with the other changes below in) | 1767 ms |
+
+`boundary.bin` was 24 MB on the card, and the game changed it all the time. So the port kept the card
+busy by itself: 238 MB written in the 331 s of a replay without other load.
+
+What changed is in [The boundary](08-boundary-and-app.md#nothing-waits-for-the-card). The same replay
+before and after:
+
+| Build | Card load | Game files in memory | Worst picture | Silence in the window | Written by the port |
+| --- | --- | --- | --- | --- | --- |
+| before | yes | yes | 39 refreshes late | 0.53 % | |
+| before | yes | no | 22 | 0.45 % | |
+| after | yes | yes (2 runs) | 1 | 0 | |
+| after | yes | no | 1 | 0 | |
+| before | no | yes | 1 | 0 | 238 MB |
+| after | no | yes (2 runs) | 1 | 0 | 0.8 MB |
+
+In one of the loaded runs after the change the save at frame 19675 took 231 ms, longer than in the
+two runs that were late there, and no picture near it was late.
+
+The "after" runs are from before the shader cache was read ahead. That was checked with the title
+sequence for 100 s under the same load, with nothing of it in memory: 1080 files, 7.8 MB, read in
+1.4 s, and no draw waited for the card.
+
+Not removed: a place whose game files are not in memory yet is read from the card, and the game waits
+for that read. The loaded run with nothing in memory read 48 MB and was locked.
 
 ### The program cache
 
