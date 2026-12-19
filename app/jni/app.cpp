@@ -3209,7 +3209,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
   char lever[16];
-  // Bits 0, 4 to 9 and 11 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
+  // Bits 0, 4 to 9, 11 and 12 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
   // the guest's, which refuses a bit no lever has (exit 2, its log says why).
   if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);

@@ -336,3 +336,13 @@ here.
       is none. Their cause is not known.
     - The replay at 60 before the change throttled the CPU for nearly all of its 26 minutes (1104 to
       1800 MHz, 68 to 71 °C), on the charger and at full brightness. The replays of P2 at 30 never did.
+23. Since 2026-12-19 a draw copies its indices and vertices only when the stream buffers do not hold them
+    any more (`docs/architecture/09-performance.md`, "Vertex data kept"). On the Plus the render thread
+    has 12 to 16 % less to do in three replays at 30 pictures, on the RG DS 5 to 7 % in two.
+    Open:
+    - The maintainer has not played it on any device.
+    - The RG DDS runs the same code and has not run it yet.
+    - The RG DS at 60 pictures loses sound in the lightning of `boss`: 0.39 and 0.31 s with it, 0.15 to
+      0.28 s in three replays without. Whether it adds to that is not settled. 30 is the default there.
+    - The Plus at 60 pictures is not measured with it. There the render thread decides how many steps get
+      a picture in between (point 19), so a gain would show there first.

@@ -445,13 +445,26 @@ LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-repeats" 3 "$FIX/rec-repeats/top.
   >"$FIX/rec-repeats.got" 2>&1; rc=$?
 "$PR" compare "$FIX/rec-repeats/bottom.png" "$FIX/rec-repeats/want-bottom.png" 2 >>"$FIX/rec-repeats.got" 2>&1; cb=$?
 LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 >>"$FIX/rec-repeats.got" 2>&1; cf=$?
+k0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 digest 2>&1 | grep -e '^frame ' -e '; arrays kept' | sed 's/^pica-replay.*; arrays/arrays/')
+k1=$(PICA_REPLAY_NO_KEEP=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 digest 2>&1 | grep -e '^frame ' -e '; arrays kept' | sed 's/^pica-replay.*; arrays/arrays/')
 set -e
 if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$cf" -eq 0 ] &&
-   grep -q '^pica-replay: frames 0-3: draws 2 draws, .*; instances 3 in 1 calls$' "$FIX/rec-repeats.got"; then
+   grep -q '^pica-replay: frames 0-3: draws 2 draws, .*; instances 3 in 1 calls; arrays kept 1$' "$FIX/rec-repeats.got"; then
   echo "ok:   pica-replay draws repeats that differ only in vertex uniforms as instances, like the synthetic golden"
 else
   echo "FAIL: pica-replay repeats (exit $rc, compare $cb, frames $cf):"
   sed 's/^/      /' "$FIX/rec-repeats.got"; fail=1
+fi
+# The second of those two draw calls names the arrays of the first: the session draws them from the
+# streams (pipeline.h keep_arrays()), and copies them anew with PICA_REPLAY_NO_KEEP=1, bit 12 of the
+# lever. The pictures are the same.
+if [ "$(printf '%s\n' "$k0" | tail -n 1)" = "arrays kept 1" ] && [ "$(printf '%s\n' "$k1" | tail -n 1)" = "arrays kept 0" ] &&
+   [ "$(printf '%s\n' "$k0" | grep -c '^frame ')" -ge 1 ] &&
+   [ "$(printf '%s\n' "$k0" | grep '^frame ')" = "$(printf '%s\n' "$k1" | grep '^frame ')" ]; then
+  echo "ok:   pica-replay draws arrays the streams still hold from there, and copies them with PICA_REPLAY_NO_KEEP=1: the same pictures"
+else
+  echo "FAIL: pica-replay's kept arrays on rec-repeats, by default and with PICA_REPLAY_NO_KEEP=1:"
+  printf '%s\n--\n%s\n' "$k0" "$k1" | sed 's/^/      /'; fail=1
 fi
 # The blend equations (BLEND_FUNC bits 0-2 and 8-10, D14): Subtract, Reverse subtract (the
 # game's boss-room value among them), Minimum and Maximum, RGB and alpha apart, over a plain
@@ -579,11 +592,11 @@ rm -rf "$FIX/rec-mask"
 genfix "$FIX/rec-mask" python3 tests/pica/make-capture.py "$FIX/rec-mask" mask >"$FIX/rec-mask.want"
 exit "$fail" ) >"$J/mask.out" 2>&1 && echo 0 >"$J/mask.rc.tmp" || echo $? >"$J/mask.rc.tmp"; mv "$J/mask.rc.tmp" "$J/mask.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient  # job changes
-for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls; arrays kept 0" \
+            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls; arrays kept 0" \
+            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls; arrays kept 0" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls; arrays kept 0" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls; arrays kept 0"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
   # The counts are the separable programs' (a pipeline object, one uniform record per stage
   # program); the default's linked programs keep one record per pair, so a draw after a program
@@ -653,16 +666,19 @@ done
 exit "$fail" ) >"$J/digest-single.out" 2>&1 && echo 0 >"$J/digest-single.rc.tmp" || echo $? >"$J/digest-single.rc.tmp"; mv "$J/digest-single.rc.tmp" "$J/digest-single.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient triangle  # job ring
 # The streams as persistent rings (persist.h; the RG DDS's path): the repeats' cases, one of which
-# fills the instances' uniform buffer past its end, and the synthetic recordings' digests.
-set +e
-out=$(PICA_TEST_RING=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_repeats" 2>&1); prc=$?
-set -e
-if [ "$prc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'the streams are rings' &&
-   [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS repeats" ] && ! printf '%s\n' "$out" | grep -q 'FAIL'; then
-  echo "ok:   pica test repeats with the streams as rings"
-else
-  echo "FAIL: pica test repeats with the streams as rings (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
-fi
+# fills the instances' uniform buffer past its end, the kept arrays', one of which fills the vertex
+# stream, and the synthetic recordings' digests.
+for t in repeats kept; do
+  set +e
+  out=$(PICA_TEST_RING=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_$t" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'the streams are rings' &&
+     [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $t" ] && ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $t with the streams as rings"
+  else
+    echo "FAIL: pica test $t with the streams as rings (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+  fi
+done
 same=1
 for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
   d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')

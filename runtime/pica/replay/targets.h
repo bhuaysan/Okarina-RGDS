@@ -84,7 +84,8 @@ inline int32_t scaled_x(int32_t v, Scale s) { return scaled(v, s.xn, s.xd); }
 inline int32_t scaled_y(int32_t v, Scale s) { return scaled(v, s.yn, s.yd); }
 
 // Told of each range of memory the targets write (card 074-b): what was made from those bytes,
-// the texture cache's decoded textures, is no longer what memory holds.
+// the texture cache's decoded textures and the pipeline's kept arrays (kept.h), is no longer what
+// memory holds.
 class Watcher {
  public:
   virtual void written(uint32_t addr, uint32_t size) = 0;  // physical
@@ -142,6 +143,8 @@ class Targets final : public pica::Renderer {
   // not flushed (the game never does, A126); when a reader meets a pair whose buffer owes a
   // flush's bytes and was drawn into since (round 086), with stop_case() set; or when GL fails.
   bool sync(uint32_t addr, uint32_t size, bool write);
+  // Whether sync() of a reader of this range would have bytes to write back, or would refuse it.
+  bool owes(uint32_t addr, uint32_t size) const;
 
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
   // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held

@@ -39,6 +39,7 @@ constexpr GLenum kBlendFactors[14] = {
 // names; pica::fragment_config() stops at 5-7, and at 3 and 4 unless the factors are One, One.
 constexpr GLenum kBlendEquations[5] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT,
                                        GL_MIN, GL_MAX};
+constexpr char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
 
 // Round 118 (Pipeline::Sent): each uniform a draw sets, in Pipeline::Uniform's order - its name in
 // the shaders (vshader.cpp, combiner.cpp, texunit.cpp, fog.cpp), its GL type and count, the
@@ -324,6 +325,7 @@ bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
   // Each array may start up to 3 bytes after the one before: 3 per array (12 at most) spare.
   if (bytes + 36 > kStreamBytes) return false;
   if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
+  kept_.new_store();
   // kLeverDirect: the listed draws read the store given up here; they are made first.
   run_calls();
   if (ring_[w].made()) {
@@ -358,36 +360,32 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
       GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
 }
 
-bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
-  profile::Scope scope(profile::kDraw);
-  stop_case_ = nullptr;
-  // kLeverDirect (pipeline.h): this draw's GL calls listed, made at the next flush point.
-  gl_.set_on(holds_ && (levers & kLeverDirect) == 0);
-  // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
-  // the second on, of its instanced variant); anything else draws the held draw first.
-  if (slots_on()) {
-    if (join_slot(gpu, d)) return true;
-  } else if (held_ != nullptr && held_->n != 0) {
-    bool join = repeats(gpu, d);
-    if (join && held_->variant == 0 && !make_variant(gpu)) {
-      fprintf(stderr, "pica-replay: no instanced variant of the held draw's program: repeats off\n");
-      join = hold_ok_ = false;  // ours; the draws are drawn one by one from here on
-    }
-    // The buffers marked drawn into, as bind() would for this draw (no GL call).
-    if (join && targets_.redraw(gpu)) {
-      Held& h = *held_;
-      memcpy(h.c[h.n], gpu.vsh_floats(), sizeof h.c[0]);
-      ++h.n;
-      ++joined_;
-      return true;
-    }
-    issue_held();
+// Kept arrays (pipeline.h): true when the streams hold what `a` names as memory has it, and a copy
+// would neither have bytes written back first nor refuse an alpha left unknown.
+bool Pipeline::still_held(const kept::Arrays& a) const {
+  if (!kept_.good(a)) return false;
+  auto plain = [this](uint32_t addr, uint32_t bytes) {
+    return !targets_.owes(addr, bytes) && !unknown_alpha(addr, bytes);
+  };
+  if (!plain(a.index_addr, a.count * 2)) return false;
+  for (uint32_t b = 0; b < 12; ++b)
+    if ((a.used >> b & 1) != 0 && !plain(a.first(b), a.bytes(b))) return false;
+  return true;
+}
+
+bool Pipeline::fetch(const pica::Draw& d, uint32_t* lo_out, uint32_t* hi_out, uint32_t* stop) {
+  const bool keeping = keeps_ && (levers & kLeverNoKeep) == 0 && d.count != 0;
+  if (const kept::Arrays* a = keeping ? kept_.find(d) : nullptr; a != nullptr && still_held(*a)) {
+    // vao_ has the index stream bound already: the copy that made this entry bound it (stream()),
+    // and nothing else binds an index buffer while vao_ is bound.
+    glBindVertexArray(vao_);
+    index_at_ = a->index_at;
+    memcpy(vertex_at_, a->vertex_at, sizeof vertex_at_);
+    *lo_out = a->lo, *hi_out = a->hi;
+    ++arrays_kept_;
+    if (profile::on) ++profile::changes.kept;
+    return true;
   }
-  *stop = 0x111;  // a GL failure of a held draw (ours)
-  if (held_failed_) return false;
-  std::optional<profile::Scope> part;  // round 119: the draw's parts (profile.h)
-  part.emplace(profile::kDrawArrays);
-  static const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
   // The indices: the vertices from the smallest to the largest are fetched, and the indices
   // rebased to the smallest.
   const uint8_t* list = at(d.index_addr, uint64_t(d.count) * 2);
@@ -405,6 +403,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   if (vao_ == 0) {
     glGenVertexArrays(1, &vao_);
+    // Before the index buffer is bound: that binding is the bound vertex array's, and what is bound
+    // here may be another pipeline's, whose kept arrays count on theirs.
+    glBindVertexArray(vao_);
     for (int w = 0; w < 2; ++w) {
       if (persist::wanted() && ring_[w].make(kStreamBytes)) {
         stream_[w] = ring_[w].name();
@@ -475,6 +476,42 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (from[b] != nullptr) memcpy(m + (vertex_at_[b] - first_at), from[b], bytes_of[b]);
     if (!ring_[0].made() && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
+  if (keeping) kept_.put(d, lo, hi, index_at_, vertex_at_);
+  *lo_out = lo, *hi_out = hi;
+  return true;
+}
+
+bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
+  profile::Scope scope(profile::kDraw);
+  stop_case_ = nullptr;
+  // kLeverDirect (pipeline.h): this draw's GL calls listed, made at the next flush point.
+  gl_.set_on(holds_ && (levers & kLeverDirect) == 0);
+  // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
+  // the second on, of its instanced variant); anything else draws the held draw first.
+  if (slots_on()) {
+    if (join_slot(gpu, d)) return true;
+  } else if (held_ != nullptr && held_->n != 0) {
+    bool join = repeats(gpu, d);
+    if (join && held_->variant == 0 && !make_variant(gpu)) {
+      fprintf(stderr, "pica-replay: no instanced variant of the held draw's program: repeats off\n");
+      join = hold_ok_ = false;  // ours; the draws are drawn one by one from here on
+    }
+    // The buffers marked drawn into, as bind() would for this draw (no GL call).
+    if (join && targets_.redraw(gpu)) {
+      Held& h = *held_;
+      memcpy(h.c[h.n], gpu.vsh_floats(), sizeof h.c[0]);
+      ++h.n;
+      ++joined_;
+      return true;
+    }
+    issue_held();
+  }
+  *stop = 0x111;  // a GL failure of a held draw (ours)
+  if (held_failed_) return false;
+  std::optional<profile::Scope> part;  // round 119: the draw's parts (profile.h)
+  part.emplace(profile::kDrawArrays);
+  uint32_t lo, hi;  // the vertices: from the smallest to the largest index
+  if (!fetch(d, &lo, &hi, stop)) return false;
   part.reset();
   part.emplace(profile::kDrawGl);
   // The attributes, at the input register each feeds; the other registers get no array. Round
@@ -648,15 +685,20 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     mask[3] = false;
   }
   // The top's 2D draws under the panel lever (kLeverHud, hud.h; docs/spikes/S24-hud-aspect.md):
-  // the squash of the draw's class, from its vertices as fetched above (synced with the
-  // targets). Without the lever pica_squash is never sent and stays (0, 0) in every program, the
+  // the squash of the draw's class, from its vertices in memory, the bytes fetch() has in the
+  // streams. Without the lever pica_squash is never sent and stays (0, 0) in every program, the
   // value that changes nothing (pica::vsh_glsl): the pictures are those of before.
   const bool hud_on = (levers & kLeverHud) != 0;
   float squash[2] = {0.0f, 0.0f};
   const bool classified = hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v);
   if (classified) {
-    hud::Vertices m = {list, d.count, lo, hi, {}, {}};
-    for (uint32_t b = 0; b < 12; ++b) m.array[b] = from[b], m.bytes[b] = bytes_of[b];
+    hud::Vertices m = {at(d.index_addr, uint64_t(d.count) * 2), d.count, lo, hi, {}, {}};
+    for (uint32_t b = 0; b < 12; ++b) {
+      const pica::VertexBuffer& a = d.buffer[b];
+      if (!a.used) continue;
+      m.bytes[b] = (hi - lo + 1) * a.stride;
+      m.array[b] = at(a.addr + lo * a.stride, m.bytes[b]);
+    }
     hud::squash_of(hud_.classify(gpu, v, d, m), squash);
   }
   fshader::Program program;

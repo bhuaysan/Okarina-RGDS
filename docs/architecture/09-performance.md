@@ -372,6 +372,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | the command lists' long runs taken whole, and a write to memory compared only with the textures of its pages (`runtime/pica/pica.cpp` `Gpu::block`, `runtime/pica/replay/textures.h`) | replay of the fight against Ganondorf on the RG DS Plus: the render thread in the eight heaviest seconds busy 726-739 → 600-603 ms a second ("The command lists in blocks") | 2026-12-18 |
 | the first picture after a load pause goes on in the cadence instead of at the first refresh it can reach (`app/jni/app.cpp` `pause_refresh`) | replay of the fight against Ganondorf on the RG DS Plus: top pictures late 8, 7, 7 → 2, 3, 2, and 5 in a later run ("The cadence over a load pause") | 2026-12-19 |
 | a TextureCopy of a whole held colour buffer done in GL, and a reader writes back only the buffer it reads (`runtime/pica/replay/targets.h`) | the game's ending on the RG DS Plus: read-back 645 → 0 ms a second, 68 % of real time → locked at 30 pictures, 55 % → locked at 60 ([The ending in sepia](#the-ending-in-sepia)) | 2026-12-19 |
+| a draw whose indices and vertices the stream buffers still hold copies nothing (`runtime/pica/replay/kept.h`) | three replays on the RG DS Plus: the render thread busy 328-419 → 282-354 ms a second, in the eight busiest seconds 495-559 → 421-468; on the RG DS 5 to 7 % less ("Vertex data kept") | 2026-12-19 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -642,6 +643,72 @@ neither was the ending there before the change.
 
 ASSUMPTION: the RG DS gains as well, since the code is shared. It has not drawn the ending with it. A
 wrong picture or a slow second there would prove it wrong.
+
+### Vertex data kept
+
+Each draw copied its indices and vertices into the stream buffers, 46 to 63 ms of the render thread's
+second on the RG DS Plus. Counted on the host over the recordings `boss`, `hyrule` and `kokiri` (guest
+frame 5000 to the end), no page of 4 KiB that a draw's indices and vertices lie on had changed since the
+same ones were copied last in 98.3, 96.1 and 94.8 % of the draws. A stream writes no range twice before
+it gets new storage, so those bytes are still there. The renderer now draws from them
+([Graphics](06-graphics.md), "Vertex fetch and draws").
+
+On the Plus, 2026-12-19, one replay each with `--lever 4152` (bit 12 set, every draw copies) and
+`--lever 56`, both of a pair with one build, `--profile 1 --profile-off 1`, 30 pictures:
+
+| | `boss` | `hyrule` | `kokiri` |
+| --- | --- | --- | --- |
+| draws that copied nothing | 96.2 % | 95.8 % | 95.0 % |
+| copying, ms a second | 49 → 10 | 63 → 13 | 46 → 10 |
+| the same, mean of the eight busiest seconds | 67 → 15 | 72 → 15 | 88 → 15 |
+| GL calls, ms a second | 139 → 136 | 187 → 180 | 140 → 135 |
+| render thread busy, ms a second | 346 → 304 | 419 → 354 | 328 → 282 |
+| the same, mean of the eight busiest seconds | 509 → 443 | 495 → 421 | 559 → 468 |
+| its busiest second | 662 → 560 | 515 → 443 | 607 → 501 |
+| top pictures late | 5 → 5 | 0 → 0 | 3 → 2 |
+| silence | 0 → 0 | 0 → 0 | 0 → 0 |
+
+So the render thread does 12 to 16 % less. At 30 pictures a player sees no difference: the three replays
+were on time before. The app's RSS stayed the same (`boss` 92.7 and 92.8 MB); the table takes 1.2 MB at
+most.
+
+The pictures are the same: `tools/replay-same.sh` against main gives SAME for all 47462 frames of the
+three recordings. With the Plus's settings (2x, the 2D layer, separable programs) 2 to 4 frames of some
+runs differ on the host's Radeon, never the same ones. `main` differs from itself there in the same way,
+so that is not this change.
+
+On the RG DS, the developer app at its defaults (2x, 30 pictures), one build, `--ei lever 4120` (every
+draw copies) against `--ei lever 24`, the night of 2026-12-19, seconds 20 to the end:
+
+| | `hyrule`, copying | `hyrule`, two runs | `boss`, copying | `boss` |
+| --- | --- | --- | --- | --- |
+| copying, ms a second | 38 | 14, 14 | 30 | 11 |
+| render thread busy, ms a second | 465 | 438, 438 | 411 | 388 |
+| the same, mean of the eight busiest seconds | 554 | 521, 527 | 567 | 536 |
+| top pictures on time | 99.63 % | 99.67, 99.67 % | 99.56 % | 99.61 % |
+| silence | 1 ms | 13, 3 ms | 8 ms | 16 ms |
+
+That is 5 to 7 % less for the render thread. The copy costs less there to begin with, and the present and
+the swap take a larger share than on the Plus. Both panels captured after the last frame are equal byte
+for byte between the two paths, in both scenes. The silence falls at the loads, as in the runs of `main`
+of 2026-12-17 (11 to 40 ms in `boss`, 12 and 15 ms in `hyrule`).
+
+At 60 pictures the RG DS puts most of the time it saves into more pictures in between. `boss`, two
+replays each in the order new, old, new, old, seconds 20 to the end:
+
+| | copying | kept |
+| --- | --- | --- |
+| top pictures a second | 49.5, 51.4 | 52.3, 52.4 |
+| top pictures on time | 99.31, 99.27 % | 99.45, 99.46 % |
+| render thread busy, ms a second | 627, 645 | 615, 616 |
+| silence, nearly all in the lightning | 0.15, 0.28 s | 0.39, 0.31 s |
+
+A replay of another build without the change lost 0.26 s of sound. So the lightning breaks the sound at
+60 with and without it. ASSUMPTION: the small difference is chance, or comes from the additional pictures
+in between: the guest leaves them out by the render thread's CPU share (`runtime/hle/interp.cpp`), and
+that share is lower now. More silence with the change at 30 pictures as well would prove it wrong.
+
+Not measured: the RG DDS, and the Plus at 60 pictures, where the render thread is the limit.
 
 ### The program cache
 

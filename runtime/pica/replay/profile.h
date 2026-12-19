@@ -78,11 +78,12 @@ struct DrawChanges {
   // Repeats (pipeline.h): draws drawn as further instances of a held draw, and the
   // instanced draw calls that drew them.
   uint64_t joined, instanced;
+  uint64_t kept;  // draws whose indices and vertex arrays the streams still held (kept.h)
 };
 extern DrawChanges changes;
 // One line: "<n> draws, changed: pass <a> (<us> us) target ... state ...; none <k> (<us> us),
 // mergeable <m>, same arrays <s>; call us <mean>; masks <top 6 as hex:count/us>; sends c <n> (vec4
-// <v> span <s>) b <n> ... buffer <n>".
+// <v> span <s>) b <n> ... buffer <n>; instances <n> in <c> calls; arrays kept <n>".
 void format_changes(char* buf, unsigned long size);
 
 // Spike S44 (docs/spikes/S44-texture-stall.md): what a slow texture miss (kTexUpload) spent its

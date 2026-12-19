@@ -210,11 +210,25 @@ vertex attributes come from vertex arrays (byte, unsigned byte, short or float, 
 or as a fixed value. Other primitive modes, 8-bit indices, immediate mode and the geometry stage
 stop by name.
 
-For each draw, the renderer copies the indices and the vertices that the indices name into two
-stream buffers of 16 MiB each. It writes them with `glMapBufferRange` and the unsynchronised flag.
-No range is written twice before the stream gets new storage. Earlier, each draw made new GL
-buffers with `glBufferData`. On the device those uploads and the draw call were most of a draw's
-CPU time.
+The indices of a draw and the vertices they name go into two stream buffers of 16 MiB each. The
+renderer writes them with `glMapBufferRange` and the unsynchronised flag. No range is written twice
+before the stream gets new storage. Earlier, each draw made new GL buffers with `glBufferData`. On
+the device those uploads and the draw call were most of a draw's CPU time.
+
+Since 2026-12-19 a draw copies only what the streams do not hold yet. Most meshes stay as they are
+from picture to picture, so the renderer remembers where it put a draw's indices and arrays
+(`runtime/pica/replay/kept.h`) and draws the next one that names them from there. In three replays on
+the Plus 95 to 96 % of the draws copied nothing ([Performance](09-performance.md),
+"Vertex data kept"). A draw copies again when:
+
+- one of the streams got new storage since,
+- a page of 4 KiB that the indices or the vertices lie on was written since,
+- a colour buffer, a depth buffer or a TextureCopy held in GL still owes its bytes there.
+
+So whoever writes VRAM or the linear heap must tell `Pipeline::written()`, or the targets' watcher
+(`targets.h`), after the write. The texture cache needs the same. A write nobody tells leaves an old
+mesh on the screen. Lever bit 12 (`--lever 4152` on the Plus, `PICA_REPLAY_NO_KEEP=1` for
+`pica-replay`) copies for every draw as before, for A/B.
 
 The Adreno driver of the RG DDS does not keep such a write cheap. There each stream is a ring of
 three buffers, mapped once for good (`GL_EXT_buffer_storage`, `runtime/pica/replay/persist.h`),
@@ -852,6 +866,7 @@ about 30 % busy at the panels' size with display composition (spike, 2026-12-02)
 - `runtime/pica/fog.h`, `transfer.h`: fog, DisplayTransfer, TextureCopy
 - `runtime/pica/replay/targets.h`: framebuffer cache, lazy write-back, native and 2x scaling
 - `runtime/pica/replay/pipeline.h`: stream buffers, repeats, held draws, levers
+- `runtime/pica/replay/kept.h`: which draws' indices and vertices the streams still hold
 - `runtime/pica/replay/fshader.h`, `vshader.h`, `pairlink.h`: linked programs, binary cache, pair thread
 - `runtime/pica/replay/shaderlist.h`, `app/jni/shader_prep.h`, `app/jni/shaders.cpp`: program list linked before play
 - `runtime/pica/replay/hud.h`: the 2D rule under the panel lever
