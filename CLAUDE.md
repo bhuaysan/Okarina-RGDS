@@ -44,6 +44,10 @@ sh tools/preflight.sh            # before a merge: everything, about 6 minutes
 sh tests/run.sh app tools        # single areas: romtool pica docs app builder builder-apk guest guest64 boundary tools
 ```
 
+A change to documentation only (for example one `.md` file) needs no preflight, neither `--fast`
+nor the full one, before a commit or a merge. As soon as code, a test, a script or a build file
+changes too, the lines above hold.
+
 `docs/toolchain.md` lists what the host needs. The Android SDK and NDK are in
 `~/Tools/android-sdk`, not on `PATH`. `tests/builder` fails without PySide6; that is known.
 
