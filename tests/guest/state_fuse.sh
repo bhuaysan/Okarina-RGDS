@@ -3,7 +3,8 @@
 # renameat2's exchange with EINVAL, and the app's states live there. OOT3D_STATE_NO_EXCHANGE=1
 # takes the guest's other way on the host (runtime/hle/state.cpp, no_exchange):
 #   replace   a second save into the same <dir> replaces the first (its frame in meta.txt), with
-#             neither <dir>.old nor <dir>.tmp left, and the new state loads
+#             neither <dir>.old nor <dir>.tmp left though the app had put its picture.ppm into the
+#             first, and the new state loads; the same with the exchange
 #   killed    a save killed between its two renames (<dir>.old, no <dir>): the next load puts the
 #             old state back and loads it; the same before a save, which then replaces it
 #   foreign   a <dir>.old that is not a state (no marker) is never removed: the save is refused by
@@ -32,12 +33,17 @@ guest --save-dir "$T/sd1" --state-save-at 1 "$T/s" >"$T/a.log" 2>&1
 saved "$T/a.log" 1 && ok || { bad "no first save: $(grep -a 'STATE\|STOP' "$T/a.log" | head -n 2)"; echo "STATE-FUSE: FAIL"; exit 1; }
 [ -n "$(frame_of "$T/s")" ] && ok || bad "meta.txt names no frame: $(head -n 3 "$T/s/meta.txt" 2>/dev/null)"
 first=$(frame_of "$T/s")
+echo picture >"$T/s/picture.ppm"  # the app's (app/jni/state_picture.h): the old state goes with it
 guest --save-dir "$T/sd2" --state-save-at 2 "$T/s" >"$T/b.log" 2>&1
 saved "$T/b.log" 2 && ok || bad "the second save into the same dir was refused: $(grep -a 'STATE' "$T/b.log" | head -n 2)"
 [ "$(frame_of "$T/s")" != "$first" ] && ok || bad "the second save did not replace the first (frame $(frame_of "$T/s"))"
 [ ! -e "$T/s.old" ] && [ ! -e "$T/s.tmp" ] && ok || bad "s.old or s.tmp left: $(ls -d "$T"/s.* 2>/dev/null)"
 guest --save-dir "$T/sd3" --state-load "$T/s" >"$T/c.log" 2>&1
 loaded "$T/c.log" && ok || bad "the replaced state does not load: $(grep -a 'STATE\|FAIL' "$T/c.log" | head -n 2)"
+echo picture >"$T/s/picture.ppm"
+sh tools/run-guest.sh "$IMG" 30 "$G" --gx-hash 1 --save-dir "$T/sd2b" --state-save-at 2 "$T/s" >"$T/b2.log" 2>&1
+saved "$T/b2.log" 2 && [ ! -e "$T/s.tmp" ] && [ ! -e "$T/s/picture.ppm" ] && ok ||
+  bad "a save over a state with a picture, by the exchange: s.tmp or the old picture left"
 
 # --- killed: <dir>.old and no <dir> --------------------------------------------------------------
 before=$(frame_of "$T/s")

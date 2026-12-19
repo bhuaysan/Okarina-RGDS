@@ -3,7 +3,9 @@
 // Usage: t_menu <scratch dir>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
+#include <utility>
 #include <vector>
 
 #include "menu.h"
@@ -22,7 +24,6 @@ void expect(bool ok, int line, const char* what) {
 menu::State opened() {
   menu::State s;
   s.open = true;
-  s.brightness = 15;
   return s;
 }
 // `n` presses of `k`; the last one's action.
@@ -86,18 +87,11 @@ int main(int argc, char** argv) {
     EXPECT(press(s, kKeyRight) == kSetting && s.set.counter == 1);
     EXPECT(press(s, kKeyAccept) == kSetting && s.set.counter == 0);
     EXPECT(press(s, kKeyLeft) == kSetting && s.set.counter == 1);
-    s.sel = kBrightness;
-    EXPECT(press(s, kKeyRight) == kSetting && s.brightness == 20);
-    EXPECT(press(s, kKeyLeft, 10) == kSetting && s.brightness == kBrightnessMin);
-    EXPECT(press(s, kKeyRight, 30) == kSetting && s.brightness == 100);
-    s.brightness = -1;  // a platform without it: nothing moves
     s.sizes = false;    // a platform that sets the size elsewhere: nothing moves either
     s.sel = kRender;
     const int render = s.set.render;
     EXPECT(press(s, kKeyRight) == kNone && s.set.render == render);
     s.sizes = true;
-    s.sel = kBrightness;
-    EXPECT(press(s, kKeyRight) == kNone && s.brightness == -1);
     s.sel = kControls;  // its own page
     EXPECT(press(s, kKeyRight) == kNone && press(s, kKeyAccept) == kRedraw && s.page == 2);
     s.control = kDeadZone;
@@ -157,7 +151,7 @@ int main(int argc, char** argv) {
         }
     s.control = kR2;
     paint_bottom(s, v, c);
-    EXPECT(c.px[(2 * 2 + kR2 * 28 + 1) * 512] == kChosen);
+    EXPECT(c.px[(kR2 * list_row(s, c) + 1) * 512] == kChosen);
   }
   {  // Quit game asks once: the second A ends the run, anything else takes the question back
     State s = opened();
@@ -312,13 +306,15 @@ int main(int argc, char** argv) {
         if (r != 0 || now == 0) EXPECT(strstr(h, "can cost speed") != nullptr || strstr(h, "Can cost speed") != nullptr);
       }
     s.set.render = 1, v.render_now = 0;
-    EXPECT((kItems + 1) * row_of(bottom) + 2 * 2 <= bottom.h);  // the list and the hint line
+    EXPECT(kItems * list_row(s, bottom) + row_of(bottom) <= bottom.h &&
+           list_row(s, bottom) == 32);  // the list and the hint line
+    const int high = list_row(s, bottom);
     // The chosen row is one bar of the accent colour, as wide as the canvas.
     s.sel = kCounter;
     paint_bottom(s, v, bottom);
-    EXPECT(count(bottom, kChosen) > 512 * 28 * 3 / 4 && count(bottom, kChosen) < 512 * 28);
-    EXPECT(bottom.px[(2 * 2 + kCounter * 28 + 1) * 512] == kChosen);
-    EXPECT(bottom.px[(2 * 2 + kBrightness * 28 + 5) * 512] == kPanel);
+    EXPECT(count(bottom, kChosen) > 512 * high * 3 / 4 && count(bottom, kChosen) < 512 * high);
+    EXPECT(bottom.px[(kCounter * high + 1) * 512] == kChosen);
+    EXPECT(bottom.px[((kCounter + 1) * high + 5) * 512] == kPanel);
     EXPECT(count(bottom, kText) > 0 && count(bottom, kDanger) > 0);
     // The top: the game's picture shows through everywhere but the bars.
     say(s, "Slot 2 is empty.");
@@ -334,9 +330,108 @@ int main(int argc, char** argv) {
     // A small canvas (a 640x480 surface's half) draws at scale 1 and holds the list too.
     std::vector<uint32_t> sm(320 * 240);
     const Canvas small{sm.data(), 320, 240};
-    EXPECT(scale_of(small) == 1 && (kItems + 1) * row_of(small) + 2 <= small.h);
+    EXPECT(scale_of(small) == 1 && kItems * list_row(s, small) + row_of(small) <= small.h &&
+           list_row(s, small) == 20);
     paint_bottom(s, v, small);
     EXPECT(count(small, kChosen) > 0);
+  }
+  {  // the finger: the row under it is chosen while it is down, lifting it does what the row does
+    State s = opened();
+    View v;
+    for (int i = 0; i < kSlots; ++i) snprintf(v.slot[i], sizeof v.slot[i], "12-14 12:31");
+    for (const auto& size : {std::pair<int, int>{512, 384}, {320, 240}, {480, 360}}) {
+      const Canvas c{nullptr, size.first, size.second};
+      s = opened();
+      s.region = 1;
+      auto row_y = [&](int item) { return item * list_row(s, c) + list_row(s, c) / 2; };
+      auto tap = [&](int x, int y) {
+        touch(s, v, kFingerDown, x, y, c);
+        return touch(s, v, kFingerUp, 0, 0, c);  // Android gives no point with the lift
+      };
+      const int label_x = 20, right = c.w - 8 * scale_of(c);
+      EXPECT(tap(label_x, row_y(kResume)) == kClose);
+      EXPECT(tap(label_x, row_y(kScreenshot)) == kShot && s.sel == kScreenshot);
+      // A value: its right half one on, its left half one back, its label what A does.
+      EXPECT(tap(right, row_y(kRender)) == kSetting && s.set.render == 1);
+      char val[48];
+      value(s, v, kRender, val, sizeof val);
+      const int left = c.w - 6 * scale_of(c) - width(val, scale_of(c));
+      EXPECT(tap(left, row_y(kRender)) == kSetting && s.set.render == 0);
+      EXPECT(tap(label_x, row_y(kRender)) == kNone && s.set.render == 0);
+      EXPECT(tap(label_x, row_y(kCounter)) == kSetting && s.set.counter == 1);
+      // Load: the first tap only chooses it, its value turns the slot, the second tap loads.
+      EXPECT(tap(label_x, row_y(kLoadState)) == kNone && s.sel == kLoadState);
+      EXPECT(tap(right, row_y(kLoadState)) == kRedraw && s.slot == 2);
+      EXPECT(tap(label_x, row_y(kLoadState)) == kLoad);
+      EXPECT(tap(label_x, row_y(kSaveState)) == kNone && tap(label_x, row_y(kSaveState)) == kSave);
+      // A slide: the row under the finger is the chosen one, and coming back is no second tap.
+      EXPECT(touch(s, v, kFingerDown, label_x, row_y(kSaveState), c) == kNone);
+      EXPECT(touch(s, v, kFingerMove, label_x, row_y(kLoadState), c) == kRedraw && s.sel == kLoadState);
+      EXPECT(touch(s, v, kFingerMove, label_x, row_y(kSaveState), c) == kRedraw && s.sel == kSaveState);
+      EXPECT(touch(s, v, kFingerUp, 0, 0, c) == kNone);
+      // Quit asks; a tap elsewhere takes the question back.
+      EXPECT(tap(label_x, row_y(kQuitGame)) == kRedraw && s.confirm);
+      EXPECT(tap(label_x, row_y(kSaveState)) == kNone && !s.confirm && s.message[0] == '\0');
+      EXPECT(tap(label_x, row_y(kQuitGame)) == kRedraw && tap(label_x, row_y(kQuitGame)) == kQuit);
+      // The hint's line and a point off the screen are no row; a lift or a move without its down is nothing.
+      const int sel = s.sel;
+      EXPECT(tap(label_x, c.h - 2) == kNone && tap(-1000, -1000) == kNone && s.sel == sel);
+      EXPECT(touch(s, v, kFingerMove, label_x, row_y(kResume), c) == kNone && s.sel == sel);
+      EXPECT(touch(s, v, kFingerUp, label_x, row_y(kResume), c) == kNone);
+      // The other pages.
+      EXPECT(tap(label_x, row_y(kInfo)) == kRedraw && s.page == 1);
+      EXPECT(tap(label_x, 10) == kRedraw && s.page == 0);
+      EXPECT(tap(label_x, row_y(kControls)) == kRedraw && s.page == 2);
+      EXPECT(tap(right, row_y(kDeadZone)) == kSetting && s.control == kDeadZone && s.set.dead_zone == 15);
+      EXPECT(tap(label_x, row_y(kControlsBack)) == kRedraw && s.page == 0);
+    }
+  }
+  {  // a slot's picture: made of a surface's part, kept, read back, shown in the middle of the top
+    const int sw = 1024, sh = 768;  // the RG DS Plus's top, its picture 1024x614 with bars
+    std::vector<uint8_t> surface(size_t(sw) * sh * 4, 0);
+    for (int y = 77; y < 77 + 614; ++y)  // GL's rows: the upper half red, the lower one blue
+      for (int x = 0; x < sw; ++x) {
+        uint8_t* p = &surface[(size_t(y) * sw + x) * 4];
+        p[0] = y >= 77 + 307 ? 200 : 0, p[2] = y >= 77 + 307 ? 0 : 200, p[3] = 255;
+      }
+    state_picture::Picture a, b;
+    state_picture::make(surface.data(), sw, 0, 77, sw, 614, &a);
+    EXPECT(a.w == 480 && a.h == 287 && a.rgb.size() == 480u * 287 * 3);
+    EXPECT(a.rgb[0] == 200 && a.rgb[2] == 0 && a.rgb[a.rgb.size() - 3] == 0 && a.rgb.back() == 200);
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", argv[1], state_picture::kFile);
+    EXPECT(state_picture::write(path, a) && state_picture::read(path, &b));
+    EXPECT(b.w == a.w && b.h == a.h && b.rgb == a.rgb);
+    EXPECT(truncate(path, 5000) == 0 && !state_picture::read(path, &b) && b.empty());
+    snprintf(path, sizeof path, "%s/none.ppm", argv[1]);
+    EXPECT(!state_picture::read(path, &b) && b.empty() && !state_picture::write(path, b));
+    state_picture::make(nullptr, 0, 0, 0, 0, 0, &b);
+    EXPECT(b.empty());
+    for (const auto& size : {std::pair<int, int>{1024, 768}, {640, 480}, {1200, 720}}) {
+      const int w = size.first, h = size.second;
+      std::vector<uint32_t> px(size_t(w) * h);
+      const Canvas c{px.data(), w, h};
+      State s = opened();
+      View v;
+      snprintf(v.slot[0], sizeof v.slot[0], "12-19 12:31");
+      v.picture = &a;
+      s.sel = kLoadState;
+      paint_top(s, v, c);
+      const uint32_t red = rgba(200, 0, 0), blue = rgba(0, 0, 200);
+      EXPECT(px[size_t(h / 2 - 20) * w + w / 2] == red && px[size_t(h / 2 + 20) * w + w / 2] == blue);
+      EXPECT(px[size_t(h / 2 - 20) * w + w * 3 / 10 + 2] == red && px[size_t(h / 2 - 20) * w + w * 7 / 10 - 3] == red);
+      EXPECT(px[size_t(h / 2) * w + w / 4] == kDim && px[size_t(h / 2) * w + w * 3 / 4] == kDim);
+      EXPECT(count(c, kText) > 0);
+      v.picture = nullptr;  // a slot of before, then an empty one
+      paint_top(s, v, c);
+      EXPECT(count(c, red) == 0 && count(c, kPanel) > 0 && count(c, kHint) > 0);
+      v.slot[0][0] = '\0';
+      paint_top(s, v, c);
+      EXPECT(count(c, kPanel) > 0);
+      s.sel = kResume;  // any other entry: the game's picture alone
+      paint_top(s, v, c);
+      EXPECT(count(c, kPanel) == 0 && px[size_t(h / 2) * w + w / 2] == kDim);
+    }
   }
   {  // the PNG: the checksums' published values, then a file read back block by block
     EXPECT(png_store::crc32(0, reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u);

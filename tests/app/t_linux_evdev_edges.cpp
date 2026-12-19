@@ -46,6 +46,7 @@ void counter() {}
 bool menu_toggle() { return false; }
 bool menu_showing() { return false; }
 void menu_key(int) {}
+void menu_touch(bool, float, float) {}
 }  // namespace core
 
 namespace {

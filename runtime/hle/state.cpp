@@ -437,6 +437,9 @@ void remove_dir(const char* dir) {   // what a save puts into a directory, then 
   unlink(path);
   snprintf(path, sizeof path, "%s/renderer.bin.tmp", dir);
   unlink(path);
+  // The menu's picture of the slot, the app's too (app/jni/state_picture.h).
+  snprintf(path, sizeof path, "%s/picture.ppm", dir);
+  unlink(path);
   snprintf(path, sizeof path, "%s/savedata", dir);
   remove_files(path);
   snprintf(path, sizeof path, "%s/%s", dir, kMarker);

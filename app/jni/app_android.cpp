@@ -52,13 +52,9 @@ void release_window(int i) {
   g_window[i] = nullptr;
 }
 // The in-game menu's battery: only Java reaches it on Android, so Main.java's poll brings it
-// (menuStatus). No brightness: a window's brightness moves the bottom panel alone on the RG DS
-// (backlight 255 -> 179 at 70 %, backlight1 stayed 255; read at the device on 2026-12-14), and
-// the backlights' files are the system's. The resolution is the APK's setting
+// (menuStatus). The resolution is the APK's setting
 // (docs/architecture/08-boundary-and-app.md, "Settings").
 int battery() { return g_battery.load(); }
-int brightness() { return -1; }
-void set_brightness(int) {}
 bool chooses_size() { return false; }
 }  // namespace platform
 

@@ -58,6 +58,10 @@ synced before the rename, the parent directory after it.
 `renderer.bin` (a save with `--boundary` only): the renderer's part, written by the app into
 `<dir>.tmp` before the rename ("The renderer's part").
 
+`picture.ppm` (a save from the in-game menu only): the top screen as the menu found it, for the
+menu to show (`app/jni/state_picture.h`). The app writes it into `<dir>.tmp` after `renderer.bin`.
+A load does not read it, and a state without it is whole.
+
 `meta.txt`, for people: `format`, `frame`, `ticks`, `image-fnv1a64`, `writable-bytes`,
 `stored-bytes`, one per line. A load does not read it.
 

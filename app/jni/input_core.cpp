@@ -54,6 +54,9 @@ uint32_t g_pad_held = 0;                 // the pad as the platform gave it last
 // up for the game until released, so the A that chose "Resume" is not the game's A.
 bool g_menu_was = false;
 uint32_t g_menu_mask = 0;
+bool g_touching = false;                 // a finger is on the bottom screen, as the platform says
+bool g_touch_mask = false;               // it was there when the menu opened or closed: nobody's
+                                         // until it is lifted
 float g_stick[2] = {0, 0};               // the stick as the platform gave it last
 uint32_t g_finger_xy = 0, g_finger = 0;  // the real finger (input thread only)
 int g_held[2] = {kTriggerOff, kTriggerOff};  // what L2 and R2 hold down now (input thread only)
@@ -107,6 +110,7 @@ bool menu_has_input() {
     g_chord.release();
     g_chord.pad(0, kPadSelect);
     g_finger_xy = g_finger = 0;
+    g_touch_mask = g_touching;
     g_held[0] = g_held[1] = kTriggerOff;  // the next press is the game's again
     publish([](boundary::Input& in) {
       in.pad = 0;
@@ -117,6 +121,7 @@ bool menu_has_input() {
   } else if (!open && g_menu_was) {
     g_menu_was = false;
     g_menu_mask = g_pad_held;
+    g_touch_mask = g_touching;
     const uint32_t cpad = cpad_now();
     if (cpad != g_sample.cpad) publish([cpad](boundary::Input& in) { in.cpad = cpad; });
     LOG("input: the menu is closed: the game has the input again (held 0x%03x kept up until released)",
@@ -227,7 +232,16 @@ void trigger(int which, bool down) {
 }
 
 void touch(bool down, float x, float y) {
-  if (menu_has_input()) return;
+  const bool menu = menu_has_input(), was = g_touching;
+  g_touching = down;
+  if (g_touch_mask) {
+    g_touch_mask = down;
+    return;
+  }
+  if (menu) {
+    if (down || was) core::menu_touch(down, x, y);
+    return;
+  }
   uint32_t xy = 0, touched = 0;
   if (down && __atomic_load_n(&g_placed, __ATOMIC_ACQUIRE) != 0) {
     int p[5];

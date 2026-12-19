@@ -698,7 +698,11 @@ void GL_APIENTRY glBlendFunc(GLenum, GLenum) {}
 void GL_APIENTRY glBlendFuncSeparate(GLenum, GLenum, GLenum, GLenum) {}
 void GL_APIENTRY glSamplerParameteri(GLuint, GLenum, GLint) {}
 void GL_APIENTRY glPixelStorei(GLenum, GLint) {}
-void GL_APIENTRY glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) {}
+// The menu's pictures (app.cpp grab_surface): RGBA, every pixel 40, 80, 120.
+void GL_APIENTRY glReadPixels(GLint, GLint, GLsizei w, GLsizei h, GLenum, GLenum, void* to) {
+  uint8_t* p = static_cast<uint8_t*>(to);
+  for (size_t i = 0; i < size_t(w) * size_t(h); ++i, p += 4) p[0] = 40, p[1] = 80, p[2] = 120, p[3] = 255;
+}
 void GL_APIENTRY glUseProgram(GLuint) {}
 // The blit's uniforms (blit.h: size, place, reduce) at locations 1, 2, 3, the rest at 0; each
 // glDrawArrays records the values set (fake::blit_draws).

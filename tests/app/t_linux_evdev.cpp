@@ -72,6 +72,10 @@ void menu_key(int key) {
   std::lock_guard<std::mutex> l(g_menu_mu);
   g_menu_keys.push_back(key);
 }
+void menu_touch(bool down, float x, float y) {  // a touch as 100000 + x * 1000 + y, a lift as -1
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  g_menu_keys.push_back(down ? 100000 + int(x) * 1000 + int(y) : -1);
+}
 }  // namespace core
 
 namespace {
@@ -265,6 +269,25 @@ int main() {
           return g_menu_keys == std::vector<int>{menu::kKeyDown, menu::kKeyAccept};
         }) && sample().pad == 0 && g_menu.load(),
         "under the menu: down and A are its keys, a release is none, the game's pad stays 0");
+  // The finger under the menu is the menu's, in the panel's pixels, and the game gets no touch.
+  send(t, EV_ABS, ABS_X, 300);
+  send(t, EV_ABS, ABS_Y, 200);
+  send(t, EV_KEY, BTN_TOUCH, 1);
+  syn(t);
+  send(t, EV_KEY, BTN_TOUCH, 0);
+  syn(t);
+  check(until([] {
+          std::lock_guard<std::mutex> lk(g_menu_mu);
+          return g_menu_keys.size() == 4 && g_menu_keys[2] == 100000 + 300 * 1000 + 200 && g_menu_keys[3] == -1;
+        }) && sample().touch_down == 0,
+        "under the menu a touch and its lift are the menu's, none the game's");
+  // One still down when the menu closes is nobody's until it is lifted.
+  send(t, EV_KEY, BTN_TOUCH, 1);
+  syn(t);
+  check(until([] {
+          std::lock_guard<std::mutex> lk(g_menu_mu);
+          return g_menu_keys.size() == 5;
+        }), "a second touch under the menu");
   // The core closes the menu itself ("Resume") while A is still down: A stays up for the game
   // until it is released; another button is the game's at once.
   g_menu.store(false);
@@ -280,6 +303,19 @@ int main() {
   send(j, EV_KEY, BTN_NORTH, 0);
   syn(j);
   check(until([] { return sample().pad == 0; }), "all released after the menu");
+  send(t, EV_ABS, ABS_X, 512);  // the checks below go on from this x
+  syn(t);
+  settle();
+  check(sample().touch_down == 0, "the finger held since the menu is not the game's");
+  send(t, EV_KEY, BTN_TOUCH, 0);
+  syn(t);
+  settle();
+  send(t, EV_KEY, BTN_TOUCH, 1);
+  syn(t);
+  check(until([] { return sample().touch_down == 1; }), "lifted and down again it is the game's");
+  send(t, EV_KEY, BTN_TOUCH, 0);
+  syn(t);
+  check(until([] { return sample().touch_down == 0; }), "lifted");
   // The hat as the d-pad; a record split over two writes.
   {
     struct input_event e{};

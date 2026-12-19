@@ -116,10 +116,9 @@ bool present_at(EGLDisplay, EGLSurface s, int64_t t) {
   const int i = panel_of(s);
   return g_clock && i >= 0 && g_screens.present_at(i, t);
 }
-// --- The in-game menu's battery and brightness (app_core.h), from sysfs ----------------------
+// --- The in-game menu's battery (app_core.h), from sysfs -------------------------------------
 // The RG DS Plus under BananaOS 0.7.0 (read on the device, 2026-12-14): the battery is
-// /sys/class/power_supply/battery (type "Battery", capacity 0..100), the panels are
-// /sys/class/backlight/backlight0 and backlight1 (brightness 0..max_brightness, 1666 each).
+// /sys/class/power_supply/battery (type "Battery", capacity 0..100).
 namespace {
 bool read_int(const char* path, int* v) {
   FILE* f = fopen(path, "r");
@@ -160,41 +159,6 @@ int battery() {
   return percent;
 }
 
-int brightness() {
-  int percent = -1;
-  each_entry("/sys/class/backlight", [&](const char* dir) {
-    char path[600];
-    int now = 0, max = 0;
-    snprintf(path, sizeof path, "%s/max_brightness", dir);
-    if (percent >= 0 || !read_int(path, &max) || max <= 0) return;
-    snprintf(path, sizeof path, "%s/brightness", dir);
-    if (!read_int(path, &now)) return;
-    // Rounded to the menu's step would lose what the player set elsewhere; the nearest percent.
-    percent = int((long(now) * 100 + max / 2) / max);
-    if (percent < 1) percent = 1;
-    if (percent > 100) percent = 100;
-  });
-  return percent;
-}
-
 bool chooses_size() { return true; }
-
-void set_brightness(int percent) {
-  if (percent < 1) percent = 1;
-  if (percent > 100) percent = 100;
-  each_entry("/sys/class/backlight", [&](const char* dir) {
-    char path[600];
-    int max = 0;
-    snprintf(path, sizeof path, "%s/max_brightness", dir);
-    if (!read_int(path, &max) || max <= 0) return;
-    snprintf(path, sizeof path, "%s/brightness", dir);
-    FILE* f = fopen(path, "w");
-    const int value = int((long(max) * percent + 50) / 100);
-    const bool ok = f != nullptr && fprintf(f, "%d\n", value) > 0;
-    if (f != nullptr) fclose(f);
-    LOG("platform: %s set to %d (%d %%)%s", path, value, percent, ok ? "" : ": FAIL not written");
-  });
-}
-
 
 }  // namespace platform

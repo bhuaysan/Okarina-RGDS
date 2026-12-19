@@ -64,7 +64,7 @@ bool is_file(const char* dir, const char* name) {
 }
 void remove_state(const char* dir) {
   char p[1200];
-  for (const char* n : {"fake.txt", "renderer.bin", "renderer.bin.tmp"}) {
+  for (const char* n : {"fake.txt", "renderer.bin", "renderer.bin.tmp", "picture.ppm"}) {
     snprintf(p, sizeof p, "%s/%s", dir, n);
     unlink(p);
   }
