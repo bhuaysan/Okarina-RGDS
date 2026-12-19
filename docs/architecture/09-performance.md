@@ -640,8 +640,12 @@ The RG DDS drew the ending with the change on 2026-12-19, at 60 pictures, from a
 maintainer watched it and found nothing wrong. How many pictures were on time was not measured, and
 neither was the ending there before the change.
 
-ASSUMPTION: the RG DS gains as well, since the code is shared. It has not drawn the ending with it. A
-wrong picture or a slow second there would prove it wrong.
+The RG DS drew it the same evening, in the same way, once at 60 and once at 30 pictures. In the 15 whole
+seconds of the stretch it kept real time, with no read-back and no silence; 2 pictures were late on each
+panel at 60 and 1 at 30. The maintainer watched it there too and found nothing wrong. Right after the
+stretch, where the credits start, 0.17 s of sound were missing at 60. A shader was built there for the
+first time (171 ms). The run at 30 came second, had it in the cache and missed 0.02 s. The ending was not
+measured on the RG DS before the change.
 
 ### The program cache
 
