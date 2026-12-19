@@ -354,6 +354,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked in 6 of 7, before in 0 of 3 | 2026-12-16 |
 | RG DS Plus: several held draws with separable programs too, as on the RG DS (`runtime/pica/replay/pipeline.h`, `kLeverSingle`) | replay of the fight against Ganondorf: GL draw calls a run 1.17 M → 0.71 M; the render thread in the eight heaviest seconds busy 845-856 → 728-742 ms a second ("The lightning on the RG DS Plus") | 2026-12-18 |
 | the command lists' long runs taken whole, and a write to memory compared only with the textures of its pages (`runtime/pica/pica.cpp` `Gpu::block`, `runtime/pica/replay/textures.h`) | replay of the fight against Ganondorf on the RG DS Plus: the render thread in the eight heaviest seconds busy 726-739 → 600-603 ms a second ("The command lists in blocks") | 2026-12-18 |
+| the first picture after a load pause goes on in the cadence instead of at the first refresh it can reach (`app/jni/app.cpp` `pause_refresh`) | replay of the fight against Ganondorf on the RG DS Plus: top pictures late 8, 7, 7 → 2, 3, 2, and 5 in a later run ("The cadence over a load pause") | 2026-12-19 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -485,6 +486,55 @@ separable programs. `tests/pica/t_blocks.cpp` compares the two paths' processors
 
 Dividing the render thread was considered from the same numbers and not done: the three cores left
 are the guest's.
+
+### The cadence over a load pause
+
+The late pictures of the Ganondorf fight fall on the same guest frames in every replay, and several of
+those frames bring a burst of new textures. The burst is only half of the cause. At a change of scene the
+game leaves gaps of 6 and 5 guest VBlanks between its pictures, and about ten frames after the second
+gap comes the first heavy picture: 2898 and 2908, 4003 and 4013, 6495 and 6506, in `boss` 3020 and
+3030, 3403 and 3413, 4458 and 4468, 5567 and 5577.
+
+After such a gap the app took the first refresh the picture could reach, as it does for a late one.
+The first pictures of a scene are light and ready early, so the cadence then stood at the queue
+margin of 11 ms, and the first heavy picture missed its refresh. That late picture moved the cadence back,
+which is why only one was late each time.
+
+Now the first picture after a gap of 4 or more guest VBlanks (`ontime.h` `kPauseVBlanks`) is
+queued where the cadence would have put it, counted in guest VBlanks, but at most one refresh past
+the first it can reach. So a cadence that fell behind still catches up at a pause.
+
+One build on the Plus with a switch for the old way, the fight three runs each in turn (270 s from
+second 30), the other scenes one each, 2026-12-19, the first run after the install left out:
+
+| | first refresh | cadence kept |
+| --- | --- | --- |
+| the fight: late top pictures | 8, 7, 7 | 2, 3, 2 |
+| late bottom pictures | 8, 8, 7 | 2, 3, 2 |
+| `boss`, top and bottom (by 2 or more refreshes) | 11 (2), 10 (2) | 6 (1), 6 (1) |
+| `hyrule` | 2, 2 | 1, 1 |
+| `kokiri` | 8 (0), 9 (1) | 6 (0), 6 (0) |
+| from the guest's publish to the refresh, top, mean of each 1000 pictures of the fight | 39.7-63.1 ms | 42.1-61.5 ms |
+| lowest MemAvailable in the fight | 475, 470, 475 MB | 470, 469, 472 MB |
+| RSS of the app, highest | 84, 85, 86 MB | 86, 88, 87 MB |
+| silence in the measured time | none | none; `boss`: 4495 output frames |
+
+The silence of `boss` came with frame 3286, which the guest published 116 ms after it was due, at no
+pause and without a `STALL` line. Runs before the change have such frames too
+([open point 16](../open-points.md)). The build without the switch then ran `boss` three times and the
+fight once: none had such a frame or silence. Late top pictures: 4 (1), 5 (0) and 7 (0) in `boss`,
+5 (0) in the fight.
+
+What is left: 3030 and 3413 of `boss` were late in all three of those runs, so there the kept cadence is
+not enough. In the fight 2908, 4013 and 6506 were late in none of the four runs with the change; 4233,
+a light frame, was late in all four on at least one panel.
+
+A picture is not shown later on the whole: the old cadence moved to the same place, one late picture
+on. The pictures themselves do not change, only the refresh they are queued for.
+
+ASSUMPTION: the RG DS and the RG DDS gain the same way, since the code is shared (pictures two
+refreshes apart only). Neither was measured; a replay there with more late pictures than before would
+prove it wrong.
 
 ### The program cache
 
@@ -733,6 +783,119 @@ them faster:
 
 A decode ahead on a worker thread followed. Together these texture changes gained about 0.3
 points of the on-time share, because most late pictures sat in the transition seconds.
+
+### Textures made ahead on two threads
+
+On the RG DS Plus the late pictures of the Ganondorf fight fall on the same guest frames in every
+replay, and several of those frames bring a burst of new textures. Two ways to make a burst cheaper
+were examined on 2026-12-18.
+
+**A cache by content** was not built. On the host, the recording's misses of the texture cache were
+counted by the content of their source bytes, format, size and levels (texels of every level):
+
+| Frame | Textures | Texels | Decoded before and dropped by a write | Held at another address | Frames from drop to decode (median) |
+| --- | --- | --- | --- | --- | --- |
+| the fight, 18001 frames | 723 | 11997 K | 14.5 % | 4.4 % | 17 |
+| 2908 | 35 | 338 K | 25.0 % | 1.3 % | 17 |
+| 3558 (`boss`: 5108) | 41 | 843 K | 0.0 % | 16.2 % | 2956 |
+| 4013 | 41 | 456 K | 23.9 % | 1.8 % | 17 |
+| 6505 | 58 | 1053 K | 36.5 % | 4.9 % | 17 |
+
+Most of a burst is new. In 3558 and 5108 the source bytes also arrive in the frame that draws with
+them, so no earlier frame can prepare them.
+
+**Two threads that decode and upload ahead of the draw** were built and taken out. Before a frame
+ran, its command lists were read for the texture units' registers and the draws; each texture the
+cache did not hold went to a thread with a GL context in the render thread's share group. A draw
+took the result only when the bytes decoded were the memory's. The reading found all 723 textures of
+the fight and all 759 of `boss`, and `tools/replay-same.sh` gave SAME for both recordings. One build
+on the Plus, the fight three runs each in turn, `boss` one each:
+
+| | at the draw | ahead |
+| --- | --- | --- |
+| render thread's texture time, frame 3558 | 16.2, 16.4, 16.9 ms | 8.6, 7.1, 10.6 ms |
+| frame 6505 | 18.0, 17.8, 18.3 ms | 6.8, 7.0, 6.5 ms |
+| frame 5108 of `boss` | 16.5 ms | 11.4 ms |
+| longest frame of a run in the fight | 35.2, 35.2, 36.1 ms | 27.8, 27.0, 27.2 ms |
+| parse, mean a frame | 0.89-0.91 ms | 1.07-1.08 ms |
+| top pictures late in the fight (by 2 or more refreshes) | 8 (0), 7 (0), 8 (0) | 6 (1), 7 (1), 6 (0) |
+| of them at 3558 or 3559 | 1, 0, 1 | 1, 1, 0 |
+| at 6505 or 6506 | 1, 1, 1 | 1 (by 2), 1 (by 2), 0 |
+| top pictures late in `boss`; at 5109 | 10; 0 | 12; 1 |
+| lowest MemAvailable in the fight | 470, 472, 468 MB | 466, 469, 464 MB |
+| RSS of the app, highest | 88, 87, 88 MB | 94, 94, 95 MB |
+| silence | none | none |
+
+The frames became 6 to 9 ms shorter and their pictures came late all the same. Two things kept the
+gain small. With two threads the uploads took about twice as long as on the render thread alone
+(frame 3558: 20-23 ms against 9.4). And a `glDeleteTextures` in the parse met the threads' uploads:
+deleting between the frames instead took the parse of 3558 from 11.2 to 4.3 ms (one short run each).
+
+**What makes those pictures late.** Fourteen of the 23 late top pictures of the three runs without
+the threads have the cause `margin` in their `LATE` line. Ten of these were handed over 4 to 11 ms
+before the refresh they were due at: the app asks for 11 ms (`queue_margin`, `app/jni/app.cpp`) and
+so gave them the next one. Frames with 2 to 5 ms of work, such as 4233 and 4298, are late in the
+same way. The next section tries a smaller margin; what put the cadence there is in "The cadence over a
+load pause".
+
+### A smaller queue margin on the RG DS Plus
+
+The 11 ms of `queue_margin` were measured on the RG DS, for Android's compositor; the Plus has none.
+So smaller values were tried there on 2026-12-18, in two forms: for every picture, and only for a
+picture that would otherwise miss the refresh it is due at, the cadence still starting at 11 ms. One
+short run each of the fight against Ganondorf (105 s from second 10):
+
+| Margin | Late, top and bottom | Shown later than queued, top and bottom |
+| --- | --- | --- |
+| 11 ms | 8, 8 | 0, 0 |
+| 6 ms | 8, 9 | 2, 3 |
+| 3 ms | 14, 14 | 9, 10 |
+| 11 ms, 6 for a picture due | 9, 11 | 2, 5 |
+| 11 ms, 3 for a picture due | 10, 10 | 4, 4 |
+| 11 ms, 1 for a picture due | 9, 9 | 7, 7 |
+
+Then the long runs, with a fence behind each picture that says when the GPU is done with it:
+
+| Run | 11 ms: late, top and bottom | 1 ms for a picture due |
+| --- | --- | --- |
+| the fight, two runs each | 8, 9 and 8, 9 | 8, 26 and 8, 7 |
+| `boss`, one each | 10, 10 | 18, 13 |
+
+No value was better, and the change was taken out. The GPU is what holds these pictures up. It is
+done with the top picture 8 to 15 ms after the swap (the median of each 1000 pictures), 10 to 18 ms
+at the 95th percentile. From second 30 on, the smaller margin kept 153 pictures at the refresh they
+were due at. The GPU was done before that vblank with 104 of them, and 3 of those came late; with the
+other 49 it was not, and 34 came late. In the fight's 3559 the GPU needs 14 to 15 ms after the swap, and the swap
+came 4.5 ms before the vblank. The light frames (4233, 4298) are shown in time with a smaller
+margin, but the cadence then stays close to the vblank and a later picture misses instead.
+
+So a smaller margin is no way out. What put the cadence so close to the margin was the load pause
+before the burst: "The cadence over a load pause".
+
+### The GPU's work submitted earlier
+
+The renderer lists a top screen's draws and makes their GL calls at the transfer, so the GPU starts
+late. On 2026-12-18 and 2026-12-19 the list was instead issued every N draws with a `glFlush`.
+
+In short runs of the fight (105 s, one each) the GPU was done 7.2 ms after the swap with N = 32 instead of
+10.3 (the median of the first 1000 pictures), and the render thread's draw stage rose from 3.08 to
+3.72 ms a frame, with N = 16 to 4.38. The late top pictures stayed: 8 and 8 without, 9, 7 and 10 with
+N = 64, 32 and 16.
+
+The long runs, all with the cadence kept over load pauses:
+
+| | at the transfer | every 32 draws |
+| --- | --- | --- |
+| the fight, three runs each: late top pictures (by 2 or more refreshes) | 2 (0), 3 (0), 2 (0) | 36 (0), 40 (0), 66 (1) |
+| draw stage, mean a frame | 4.23-4.35 ms | 6.29-6.45 ms |
+| silence, output frames | 0, 0, 0 | 13187, 17380, 39940 |
+| `boss`, one each: late top pictures | 6 (1) | 15 (1) |
+
+Shorter lists join fewer draws: the instances of a run took 78282 and 78390 calls (two of the runs read)
+instead of 37292, and a GL draw took 49 and 51 us instead of 34. Most of the late pictures are in the
+seconds with the most draws, the lightning; at its start (second 208) the draw stage took 795 ms
+instead of 412. The pictures are not the same either: 372 of the recording's 18001
+frames differ from today's. Taken out.
 
 ### The performance hint
 

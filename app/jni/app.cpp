@@ -513,6 +513,15 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
   if (k > spacing) k = std::max<int64_t>(spacing, refreshes(last) + 1);
   return earliest + k * period;
 }
+// The refresh of the first picture after a load pause (ontime.h kPauseVBlanks), two refreshes apart:
+// the cadence goes on counted in guest VBlanks, to `due`, at most one refresh past `earliest`, the
+// first one it can reach. picture_refresh alone takes `earliest` there, as for a late picture: the
+// cadence then stood at the queue margin, and at a scene change the first heavy picture, about ten
+// frames on, missed its refresh (docs/architecture/09-performance.md, "The cadence over a load
+// pause"). At most one refresh: a cadence that fell behind still catches up at a pause.
+int64_t pause_refresh(int64_t due, int64_t earliest, int64_t period) {
+  return due > earliest + period / 2 ? earliest + period : earliest;
+}
 // ROADMAP item 111 (docs/spikes/S22-frame-divider.md): the guest's lever bit 2 (runtime/hle/ipc.h
 // kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
 // So does bit 10 (kLeverInterp, docs/architecture/04-native-execution.md "Picture-in-between
@@ -815,8 +824,14 @@ struct DisplayClock {
     if (c.target != 0) c.target += c.slip.take(c.target_frame);
     if (c.target != 0 && picture_spacing(unsigned(g_opt.lever)) == 1)
       spacing -= c.lag.forward(frame, c.target + spacing * v[1], int64_t(pub), v[1], spacing);
-    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
-                                      queue_margin(g_opt.native));
+    int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
+                                queue_margin(g_opt.native));
+    if (t != 0 && c.target != 0 && int64_t(gap) >= ontime::kPauseVBlanks &&
+        picture_spacing(unsigned(g_opt.lever)) == 2)
+      t = pause_refresh(c.target + int64_t(frame - c.target_frame) * v[1],
+                        picture_refresh(0, c.queued_at, v[0], v[2], v[1], spacing,
+                                        queue_margin(g_opt.native)),
+                        v[1]);
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;

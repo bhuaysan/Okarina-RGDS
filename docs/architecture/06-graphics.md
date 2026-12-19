@@ -364,6 +364,8 @@ GLES can sample ETC1 directly, so we tried to keep it compressed:
 4. A worker thread that decoded ETC1 ahead of the draw saved 5-10 ms per burst of new textures.
    It also showed that the GL upload, not the decode, was the burst's main cost. It was not
    merged.
+   Threads that also upload were tried on the RG DS Plus on 2026-12-18 and taken out too
+   ([Performance](09-performance.md), "Textures made ahead on two threads").
 
 What remains is a faster CPU decoder: it decodes each ETC1 block's eight colours once, straight
 into the image. That made the ETC1 decode 4.3 times faster (measurement log, 2026-12-01). On arm64
