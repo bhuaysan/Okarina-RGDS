@@ -233,6 +233,8 @@ timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tl
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_log" >"$FIX/t_linux_log.txt" 2>&1; tll=$?
+mkdir -p "$FIX/guest-file"
+timeout -s KILL 60 "$BUILD/app/t_guest_file" "$FIX/guest-file" >"$FIX/t_guest_file.txt" 2>&1; tgf=$?
 mkdir -p "$FIX/linux-audio"
 timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
 mkdir -p "$FIX/linux-core"
@@ -278,6 +280,11 @@ if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_a
   echo "ok:   okarina-linux's sound over a fake ALSA PCM: the guest paced at the DSP's real rate (204.55 audio frames a second +-10 %) by the sink's blocking writes, faded in with no step; underruns and their silence counted and ramped; the device's underrun recovered as an xrun; a lost device named, the guest still paced by the clock and every period counted silent; pause faded out, dropped, nothing read, resumed faded in; an unconfigured, refused or misshapen device named (t_linux_audio)"
 else
   echo "FAIL: t_linux_audio (exit $tla):"; sed 's/^/      /' "$FIX/t_linux_audio.txt" | tail -n 12; fail=1
+fi
+if [ "$tgf" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_guest_file.txt")" = "PASS guest_file" ]; then
+  echo "ok:   the guest's log and recording on a disk that hangs: the guest goes on, its newest lines readable from memory, the file whole and in order once the disk goes on, also after a killed guest; a symlink refused (t_guest_file)"
+else
+  echo "FAIL: t_guest_file (exit $tgf):"; sed 's/^/      /' "$FIX/t_guest_file.txt" | tail -n 12; fail=1
 fi
 if [ "$tlr" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core.txt")" = "PASS linux_core" ]; then
   echo "ok:   the core on okarina-linux's platform over a fake DRM device at 60 Hz: its MEASURE pictures on the display lines from the flips' event times, every present time known, on the grid, the queued pictures at their refresh and none earlier, on time; GPU completion and compositor times named missing (t_linux_core)"

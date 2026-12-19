@@ -65,6 +65,7 @@
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
 #include "game_romfs.h"
+#include "guest_file.h"
 #include "guest_pick.h"
 #include "audio.h"
 #include "blit.h"
@@ -77,6 +78,7 @@
 #include "private_dir.h"
 #include "shared_save.h"
 #include "end_log.h"
+#include "read_ahead.h"
 #include "record.h"
 #include "counter.h"
 #include "menu.h"
@@ -104,6 +106,7 @@ struct Options {
   int pace;         // core::Start's: 1 queues a new picture by its distance in guest VBlanks
   int preload;      // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
   int preload_reserve_mb;  // core::Start's: the MemAvailable the preload leaves (0: no bound)
+  int slow_files;  // core::Start's: 1 keeps the run's threads off the files directory's disk
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
@@ -1963,6 +1966,8 @@ struct Run {
   uint32_t first = 0;
   char states[1200] = "";
   char guest_log[1400] = "";
+  // With slow_files: what the guest writes to its log and its recording, on its way to the disk.
+  GuestFile log_file, rec_file;
   uint32_t state_req = 0;
   char state_dir[1300] = "";
   uint32_t ask_frame = 0;
@@ -2191,21 +2196,25 @@ void tell_left_out(Run& r) {
 }
 #endif
 
-// The guest's last line that starts with `prefix` in its log (the end of `path`, at most 64 KiB
-// read), without the prefix, into out; "" when there is none. The guest writes its lines
+// The guest's last line that starts with `prefix` in its log (the log's end, at most 64 KiB; from
+// memory with slow_files), without the prefix, into out; "" when there is none. The guest writes its lines
 // line-buffered (runtime/guest/main.cpp): a "guest: STATE " line before it answers a request
 // (runtime/hle/state.cpp), its "guest: STOP " line before it exits (runtime/hle/svc.cpp, hle_stop).
-void last_guest_line(const char* path, const char* prefix, char* out, size_t size) {
+void last_guest_line(Run& r, const char* prefix, char* out, size_t size) {
   out[0] = '\0';
-  const int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return;
   static char buf[65536 + 1];
-  struct stat st;
-  off_t at = fstat(fd, &st) == 0 && st.st_size > 65536 ? st.st_size - 65536 : 0;
-  const ssize_t n = pread(fd, buf, sizeof buf - 1, at);
-  close(fd);
-  if (n <= 0) return;
-  buf[n] = '\0';
+  if (r.log_file.on()) {
+    r.log_file.tail(buf, sizeof buf);
+  } else {
+    const int fd = open(r.guest_log, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    off_t at = fstat(fd, &st) == 0 && st.st_size > 65536 ? st.st_size - 65536 : 0;
+    const ssize_t n = pread(fd, buf, sizeof buf - 1, at);
+    close(fd);
+    if (n <= 0) return;
+    buf[n] = '\0';
+  }
   const size_t plen = strlen(prefix);
   const char* last = nullptr;
   for (const char* p = buf; (p = strstr(p, prefix)) != nullptr; p += plen)
@@ -2225,7 +2234,7 @@ void title_step(Run& r) {
   if (r.title_logged || r.title_tries >= kTitleTries) return;
   ++r.title_tries;
   char line[100];
-  last_guest_line(r.guest_log, "guest: title ", line, sizeof line);
+  last_guest_line(r, "guest: title ", line, sizeof line);
   if (line[0] == '\0') return;
   r.title_logged = true;
   LOG("guest: title %s", line);
@@ -2247,7 +2256,7 @@ void state_step(Run& r, boundary::Control& c) {
       } else {
         char why[300];
         if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
-        else last_guest_line(r.guest_log, "guest: STATE ", why, sizeof why);
+        else last_guest_line(r, "guest: STATE ", why, sizeof why);
         note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
         toast("%s refused. The game goes on.", save ? "Save" : "Load");
       }
@@ -2953,6 +2962,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       LOG("shader pairs: no pair thread (%s): pairs not saved link in play", why_pairs);
     }
   }
+  ReadAhead ahead;
+  if (shader_cache && g_opt.slow_files != 0)
+    ahead.start(shaders, [](uint32_t files, uint64_t bytes, double ms) {
+      LOG("shader cache: %u files, %.1f MB read ahead in %.0f ms", files, double(bytes) / 1e6, ms);
+    });
   if (shader_cache) LOG("shader cache: %s", shaders);
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
   // ROADMAP item 147 slice 7: on Panfrost each saved linked pair a draw loaded took 75-154 ms on
@@ -3042,8 +3056,16 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   sound = r.sink;
   boundary::Map& m = r.m;
   const char* why;
-  if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw),
-                        r.first)) {
+  bool made;
+  if (g_opt.slow_files != 0) {
+    unlink(path);  // the 24 MB file a build before 2026-12-19 left there
+    made = boundary::create_in_memory(path, sizeof path, uint32_t(g_opt.wait_ms), &m, &why, sound,
+                                      uint32_t(g_opt.audio_hw), r.first);
+  } else {
+    made = boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound,
+                            uint32_t(g_opt.audio_hw), r.first);
+  }
+  if (!made) {
     LOG("FAIL boundary: %s", why);
     m.control = nullptr;  // create() may fail after the mapping: the run has no control page
     return end(r, "start-up: the boundary file could not be made");
@@ -3109,9 +3131,24 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 1, recorded ? rec_log : log,
-                                   O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+  // With slow_files the guest writes its log and its recording into pipes (guest_file.h). A file
+  // that cannot be made there is the guest's own again, as without slow_files.
+  if (g_opt.slow_files != 0) {
+    if (!r.log_file.open(r.guest_log))
+      LOG("guest: its log %s goes to the disk directly (%s)", r.guest_log, strerror(errno));
+    if (recorded && !r.rec_file.open(rec_input))
+      LOG("guest: its recording %s goes to the disk directly (%s)", rec_input, strerror(errno));
+  }
+  if (r.log_file.on())
+    posix_spawn_file_actions_adddup2(&actions, r.log_file.guest_end(), 1);
+  else
+    posix_spawn_file_actions_addopen(&actions, 1, r.guest_log,
+                                     O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
+  if (r.rec_file.on()) {  // runtime/hle/ipc_hid.cpp, hid_input_record_set: "fd:3"
+    posix_spawn_file_actions_adddup2(&actions, r.rec_file.guest_end(), 3);
+    snprintf(rec_input, sizeof rec_input, "fd:3");
+  }
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -3210,6 +3247,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   else
     sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
+  r.log_file.spawned(), r.rec_file.spawned();
   if (sp == 0) guest_cores(r);  // round 155, lever (ii)
   if (sp == 0 && r.run_nice_set) {  // round 155: the guest's main thread, explicitly
     const int g = setpriority(PRIO_PROCESS, id_t(child), kRunNice) == 0 ? 0 : errno;
@@ -3822,6 +3860,9 @@ void finish(Run& r) {
     r.exited = true;
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
+  // The guest is gone: its log and recording are whole on the disk before anything reads them there
+  // (the end log, below; from here on last_guest_line reads the file).
+  r.log_file.close(), r.rec_file.close();
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
   // ROADMAP item 126: exit 3 is the guest's STOP (runtime/guest/main.cpp; hle_stop prints
   // "guest: STOP <what>" first): a request the port has no implementation for. The run is FAIL by
@@ -3832,7 +3873,7 @@ void finish(Run& r) {
   char guest_stop[200] = "";
   const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
   if (guest_stopped) {
-    last_guest_line(r.guest_log, "guest: STOP ", guest_stop, sizeof guest_stop);
+    last_guest_line(r, "guest: STOP ", guest_stop, sizeof guest_stop);
     if (guest_stop[0] == '\0') snprintf(guest_stop, sizeof guest_stop, "(its log has no STOP line)");
     LOG("guest: STOP %s", guest_stop);
     end(r, "the guest stopped");
@@ -4278,6 +4319,7 @@ uint64_t start(const Start& a) {
   g_opt.pace = a.pace;
   g_opt.preload = a.preload;
   g_opt.preload_reserve_mb = a.preload_reserve_mb;
+  g_opt.slow_files = a.slow_files;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;

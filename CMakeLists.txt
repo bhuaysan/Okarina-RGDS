@@ -237,6 +237,13 @@ target_compile_options(app_t_linux_log PRIVATE -Wall -Wextra -Werror -fno-except
 target_link_libraries(app_t_linux_log PRIVATE pthread)
 set_target_properties(app_t_linux_log PROPERTIES OUTPUT_NAME t_linux_log
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# The guest's log and recording on a disk that hangs (app/jni/guest_file.h), as build/app/t_guest_file.
+add_executable(app_t_guest_file tests/app/t_guest_file.cpp)
+target_include_directories(app_t_guest_file PRIVATE app/jni)
+target_compile_options(app_t_guest_file PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_guest_file PRIVATE pthread)
+set_target_properties(app_t_guest_file PROPERTIES OUTPUT_NAME t_guest_file
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 # The core on okarina-linux's platform over a fake DRM device (tests/app/t_linux_core.cpp): app.cpp
 # with platform_linux.cpp, kms.cpp and the Linux stand-ins, EGL and the replay the fakes' as t_app's.
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp

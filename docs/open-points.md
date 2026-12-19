@@ -6,7 +6,8 @@ here.
 1. The Plus passes its rate criterion P1 since the evening of 2026-12-16
    (`v0.0.1-204-gc5d4337-dirty`, `docs/architecture/09-performance.md`, "P1 again"): 9 of 9 counted
    runs locked, guest frame 5109 of `boss` at most 1 refresh late. The build of `main` repeated it on
-   2026-12-17 (`v0.0.1-214-gb929d42`, on battery), 9 of 9 again. Open:
+   2026-12-17 (`v0.0.1-214-gb929d42`, on battery), 9 of 9 again, and so did the build of point 16 on
+   2026-12-19. Open:
    - Programs are held only for places the device has drawn before. A first visit loads them in the
      draw, so frame 5108 would take about 6 ms longer there; that was locked in most runs, not all.
    - The moved cadence (`ontime.h` `Slip`) also runs on the RG DS and is not measured there. Nor is
@@ -170,40 +171,28 @@ here.
       adult: the game fills the place itself, 39 runs walk out to Kakariko, 9 are still inside at
       the end, none aborts. Scene 60 was not entered through its hole.
     The sweep and `room-state.py` now fill the place for these entrances.
-16. A log line could block the render thread on the Plus; since 2026-12-18 a thread of its own
-    writes the log (the end of this point). In the third `hyrule` of P1 on 2026-12-16
-    the second of guest frames 2966-3025 counts 86.6 ms in the log's writes and 0.6 ms of CPU for
-    them (`LEDGER`, "log"), and frame 2968 came 2 refreshes late. Six earlier runs of 2026-12-14
-    and 2026-12-15 have a second with 14 to 267 ms there, of about 120 runs with a ledger. The log goes
-    to a file on the card. ASSUMPTION: the write waits for the card's write-back; a run with the
-    log in memory that still shows such a second would prove it wrong. A measured run writes
-    several lines a second; a player's run writes few, and whether it stalls there is not measured.
-    In the 12 runs of P1 that evening no second had more than 3.8 ms there, so it is rare, not gone.
-    On 2026-12-17 two of 19 runs had such a second: 39.5 ms in a `boss`, which stayed locked, and
-    141.2 ms with 0.5 ms of CPU in the second `kokiri` of the chain on battery. There frame 19680
-    came 5 and 6 refreshes late and the sound had an underrun of 22 frames, so that run is not
-    locked. It is the only run of that round that is not.
-    The same place again on 2026-12-18 (`plus-lightning-gpu`, the third of three `kokiri` replays):
-    frame 19678 came 5 refreshes late with 0.5 ms in the log's writes in that second. The guest
-    published it 60 ms after it was due (the `LATE` line's cause is `guest`, and the guest's log has
-    no `STALL` line for it), while the render thread waited 572 ms of the second for frames. So at
-    this place the log is not the only cause; what holds the guest there is not known.
-    Since 2026-12-18 `app_log` puts the line into a ring in memory and the log's own thread writes it
-    (`app/linux/log_ring.h`). Five `kokiri` replays on the Plus that day, four of them with 16 MB
-    written and synced to the card every 5 s to provoke the stall. The seconds with more than 2 ms
-    in the log's writes, and the longest:
-
-    | Build | Card load | Over 2 ms | Longest |
-    | --- | --- | --- | --- |
-    | before (`v0.0.2-9-gf4e7b2d-dirty`) | yes | 5 of 298, 5 of 298 | 398.0 ms, 213.4 ms |
-    | with the ring | yes | 0 of 298, 0 of 298 | 1.0 ms, 0.6 ms |
-    | with the ring | no | 0 of 298 | 0.8 ms |
-
-    No line was dropped. The load alone brings the stall, which fits the assumption above. The
-    pictures still came late under the load with the ring (up to 31 refreshes), so the card holds
-    something else up too.
-    Open: what that is, what holds the guest at frame 19678, and P1 with the ring
-    (`accept.sh rate`).
+16. Closed on 2026-12-19: threads of the game waited for the SD card on the Plus. The log was one
+    case; since 2026-12-18 a thread of its own writes it (`app/linux/log_ring.h`). Branch
+    `plus-card-stall` answers what was still open. Causes and numbers are in
+    `docs/architecture/09-performance.md`, "The card on the RG DS Plus":
+    - Under card load the guest and the audio thread waited for `boundary.bin`, the shared memory
+      between guest and app. It was a file on the card, and a write to a page the kernel had just
+      written back waits for the card: up to 414 ms. The guest's own log held it up to 675 ms, and a
+      shader binary read in play held the render thread up to 1767 ms.
+    - `kokiri` at frame 19678: the game saves at frame 19675, and the save's `fsync` keeps the card
+      busy for 199 and 205 ms in the two late runs. The guest's next writes into `boundary.bin` fit
+      that wait. The probe did not catch one of these two runs itself; it saw the same wait under
+      the card load.
+    - On the Plus the boundary is now memory without a file, the guest's log and recording go through
+      pipes to a thread of the app, and the shader cache is read ahead. With 16 MB synced to the card
+      every 5 s the worst picture of `kokiri` is 1 refresh late (39 before) and the sound has no gap.
+    - P1 (`accept.sh rate`) passes with it, 9 of 9 locked.
+    Open:
+    - Game files that are not in memory yet are still read from the card, and the game waits for them.
+    - The maintainer played the build on 2026-12-19 (33 minutes, started from the menu, 60 pictures)
+      and found nothing wrong, `END ok`. The log shows a slow stretch that is not the card (point 22).
+      The run has no memory lines, so it does not count for P6. P2, P5 and P6 rest on older builds.
+    - The RG DS and the RG DDS keep the file. Whether they ever wait for it is not measured.
 17. Closed on 2026-12-19: the RG DDS (Android 16, no 32-bit CPU state) is supported. Its guest
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
@@ -318,3 +307,18 @@ here.
     - The RG DS Plus has not run it.
     - The d-pad's up and down are free.
     - EUR and JPN have no address for the boots' hook; L2 and R2 work there.
+22. A slow stretch in the maintainer's played run on the Plus (2026-12-19, recording
+    `20261219-154903-card-played`, 60 pictures): for about 30 s around guest frames 90721 to 91700 the
+    game ran at 54 % of real time at the lowest, with 12.9 s of silence. The replay with `--lever 1080
+    --profile 1` shows it at the same place (52 %, 14.3 s). Cause: at every step the game draws with a
+    texture whose memory it has just rendered into. The renderer then reads that target back to the
+    CPU and decodes it as a texture (`runtime/pica/replay/targets.cpp`, `write_back`): about 620 ms a
+    second in the read-back and 130 ms in 18 to 20 textures, 38 ms a step. It reads the depth buffer
+    back too, about 12 ms of it. The card has no part in it. No other kept replay has such a second.
+    Open:
+    - Which scene it is, and whether the depth is needed there at all.
+    - ASSUMPTION: 30 pictures are slow there too, since 38 ms a step are more than the 33 ms it has.
+      A replay of the stretch with `--lever 56` that keeps time would prove it wrong.
+    - A fix: sample the target on the GPU, or read back only what the game uses.
+    The same replay throttled the CPU for nearly all of its 26 minutes (1104 to 1800 MHz, 68 to
+    71 °C), at 60, on the charger and at full brightness. The replays of P2 at 30 never did.

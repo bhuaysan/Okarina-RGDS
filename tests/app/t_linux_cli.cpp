@@ -167,6 +167,7 @@ int main() {
   a = cli::start(o, source, sizeof source);
   check(a.lever == 24 && a.preload == 1,
         "with linked pairs (--lever 24) the pairs earlier runs drew are preloaded (preload 1)");
+  check(a.slow_files == 1, "okarina-linux keeps the run's threads off the card");
   check(a.preload_reserve_mb == 400 && cli::kPreloadReserveMb == 400,
         "okarina-linux's preload leaves 400 MB of MemAvailable (round 318: 256 pairs were OOM-killed)");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "0"}, &o, err,

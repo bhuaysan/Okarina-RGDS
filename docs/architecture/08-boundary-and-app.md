@@ -44,6 +44,11 @@ map it with `MAP_SHARED`. The layout is one header, `runtime/shared/boundary.h`,
 compilers build: the guest (NDK, armv7a, 32-bit), the app's native library (NDK, aarch64) and
 the host tools (x86-64).
 
+On the RG DS Plus the file has no name on a disk: the app makes it as shared memory
+(`create_in_memory`, `memfd_create`) and gives the guest the name `/proc/<app>/fd/<n>`. The layout,
+the lock and the wake-ups are the same. The reason is in
+[Nothing waits for the card](#nothing-waits-for-the-card).
+
 Rules of the layout:
 
 - Only fixed-width fields. A `static_assert` pins every offset and size, so a difference
@@ -195,6 +200,25 @@ into the control page before it ends. The app process also sees the child's exit
 
 A new run never truncates a file that an older guest process may still map. The app process
 makes the new file beside the old one, locks it, sizes it, and renames it over the old path.
+
+### Nothing waits for the card
+
+On the RG DS Plus the files directory lies on the SD card, with exFAT. A write there can wait for
+the card, also when the program only writes to memory that is mapped from a file. The kernel
+writes the changed pages back every 2 seconds and then write-protects them, so the next write to
+each of them enters the file system again. `core::Start::slow_files` (1 on `okarina-linux`, 0 on
+Android) keeps the run's threads away from that:
+
+| What | Where it goes with `slow_files` |
+| --- | --- |
+| the boundary | shared memory without a file |
+| the guest's `guest.log` and, in a played run, `play.input` | a pipe each; a thread of the app writes them to the card (`app/jni/guest_file.h`). The app reads the guest's lines from memory |
+| the app's own log | a ring in memory and a thread (`app/linux/log_ring.h`) |
+| the save | the guest's helper thread, on both devices (`runtime/hle/ipc_fs.cpp`) |
+| the shader cache | read ahead by an idle thread while the game runs (`app/jni/read_ahead.h`), so a draw finds its program in memory |
+
+What the game reads from its RomFS still comes from the card, and the game waits for it. The
+measurements are in [Performance](09-performance.md), "The card on the RG DS Plus".
 
 ## Starting the guest process
 
@@ -662,6 +686,7 @@ frame where the player saw a stutter.
 
 - `runtime/shared/boundary.h`: layout version 11, offsets, futex words, lock, input, events, savestate words
 - `app/jni/app.cpp`, `app/build.sh`: `posix_spawn`, `libguest.so`, `boundary.bin`
+- `app/jni/guest_file.h`, `app/jni/read_ahead.h`, `app/linux/cli.cpp`: `slow_files`
 - `app/jni/input.h`, `app/jni/input.cpp`, `app/jni/motion.cpp`: dead zone, circle pad, touch mapping, sensor thread
 - `app/src/dev/okarina/app/Main.java`: the `FAIL no presentation display` line
 - `docs/savestate.md`: state format, save point, refusal rule, load by restart, chords, shared storage

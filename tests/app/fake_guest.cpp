@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     if (strcmp(argv[i], "--state-saves") == 0) fprintf(stderr, "fake guest: state-saves %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--save-dir") == 0) fprintf(stderr, "fake guest: save-dir %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--record-input") == 0) {
-      FILE* f = fopen(argv[i + 1], "w");
+      FILE* f = strcmp(argv[i + 1], "fd:3") == 0 ? fdopen(3, "w") : fopen(argv[i + 1], "w");
       if (f == nullptr || fputs("# fake guest record\n", f) < 0 || fclose(f) != 0) return 2;
       fprintf(stderr, "fake guest: record %s\n", argv[i + 1]);
     }

@@ -202,6 +202,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // none of them, and 82 preloaded pairs held about 250 MB for nothing (cli.h kShipLever).
   a.preload = separable(o.lever) ? 0 : 1;
   a.preload_reserve_mb = kPreloadReserveMb;
+  a.slow_files = 1;  // BananaOS's /data is an exFAT card (docs/open-points.md, point 16)
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 16 frames (78 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;

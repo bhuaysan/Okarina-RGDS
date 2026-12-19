@@ -648,6 +648,33 @@ inline void renderer_answer(Map& m, uint32_t count, bool written) {
 }
 
 // --- the app ----------------------------------------------------------------------------------
+// The end of both creates: maps the sized and locked file m->fd, zeroed as it is new, and writes the
+// identity and the sizes.
+inline bool map_new(uint32_t wait_ms, Map* m, const char** why, bool audio_consumer,
+                    uint32_t high_water, uint32_t first_frame) {
+  *why = "cannot map the boundary file";
+  void* p = mmap(nullptr, kFileBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m->fd, 0);
+  if (p == MAP_FAILED) return false;
+  m->base = static_cast<uint8_t*>(p);
+  m->control = reinterpret_cast<Control*>(p);
+  Control& c = *m->control;
+  c.layout_version = kLayoutVersion;
+  c.file_bytes = kFileBytes;
+  c.frame_slots = kFrameSlots;
+  c.frame_slot_bytes = kFrameSlotBytes;
+  c.wait_ms = wait_ms;
+  c.audio_ring_frames = kAudioRingFrames;
+  c.audio_frame_samples = kAudioFrameSamples;
+  c.audio_rate = kAudioRate;
+  c.audio_high_water = high_water;
+  c.audio_consumer = audio_consumer ? 1 : 0;
+  c.first_frame = first_frame;
+  c.frame_seq = first_frame;
+  c.frame_done = first_frame;
+  store(c.magic, kMagic);
+  return true;
+}
+
 // Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the
 // sizes, and takes the exclusive lock that tells the guest the app is alive. Before the guest is
 // started.
@@ -694,27 +721,28 @@ inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
   }
   close(m->fd);  // the old file's lock: released only now, with the new file in its place
   m->fd = fd;
-  *why = "cannot map the boundary file";
-  void* p = mmap(nullptr, kFileBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m->fd, 0);
-  if (p == MAP_FAILED) return false;
-  m->base = static_cast<uint8_t*>(p);
-  m->control = reinterpret_cast<Control*>(p);
-  Control& c = *m->control;
-  c.layout_version = kLayoutVersion;
-  c.file_bytes = kFileBytes;
-  c.frame_slots = kFrameSlots;
-  c.frame_slot_bytes = kFrameSlotBytes;
-  c.wait_ms = wait_ms;
-  c.audio_ring_frames = kAudioRingFrames;
-  c.audio_frame_samples = kAudioFrameSamples;
-  c.audio_rate = kAudioRate;
-  c.audio_high_water = high_water;
-  c.audio_consumer = audio_consumer ? 1 : 0;
-  c.first_frame = first_frame;
-  c.frame_seq = first_frame;
-  c.frame_done = first_frame;
-  store(c.magic, kMagic);
-  return true;
+  return map_new(wait_ms, m, why, audio_consumer, high_water, first_frame);
+}
+
+// The same boundary without a file on a disk: anonymous shared memory (memfd_create(2)). `path`
+// gets the name the guest opens it by, /proc/<this process>/fd/<n>, which works while the app has
+// the file open; that open makes an open file description of the guest's own, so the app's lock
+// tells the guest that the app is alive, as above. Nothing is left behind, however the two end.
+//
+// Why: a page of a file on a disk that was written back is write-protected again, and the next
+// write to it enters the file system, which can wait for the disk. On the RG DS Plus the file lay
+// on an exFAT card: with the card kept busy the guest waited up to 414 ms there
+// (exfat_page_mkwrite), the app's audio thread 338 ms (2026-12-19, docs/open-points.md, point 16).
+inline bool create_in_memory(char* path, size_t path_size, uint32_t wait_ms, Map* m,
+                             const char** why, bool audio_consumer = false,
+                             uint32_t high_water = kAudioHighWater, uint32_t first_frame = 0) {
+  *why = "cannot make the boundary's shared memory";
+  m->fd = int(syscall(SYS_memfd_create, "okarina-boundary", 1u /* MFD_CLOEXEC */));
+  if (m->fd < 0 || flock(m->fd, LOCK_EX | LOCK_NB) != 0 || ftruncate(m->fd, kFileBytes) != 0)
+    return false;
+  const int n = snprintf(path, path_size, "/proc/%d/fd/%d", int(getpid()), m->fd);
+  if (n < 0 || size_t(n) >= path_size) return false;
+  return map_new(wait_ms, m, why, audio_consumer, high_water, first_frame);
 }
 
 // What the app's wait for the next frame found. kAsk (round 185): no frame k yet, and the guest
