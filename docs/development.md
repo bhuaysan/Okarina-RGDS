@@ -86,9 +86,15 @@ app's APK build and the ROM stage (`tests/rom/`). The ROM stage looks for the US
 `romfile/` and is a named skip without it. On the development host the full level takes about
 six minutes.
 
+The same files need no second run. The full level covers the fast one, so leave the fast one out
+when the full one runs right before or after the commit. After a merge, `git diff --quiet BRANCH main`
+tells whether `main` now equals the branch's tip; if it does and the full level passed there, the
+merge is checked. If `main` had moved, run the full level again. A release always gets its own run.
+
 The script checks each gate's verdict line as well as its exit code. A check that exits 0
 without printing anything once passed here while testing two files that never existed.
-`.github/workflows/ci.yml` calls the same script.
+`.github/workflows/ci.yml` calls the same script. It does not start for a push or a pull request
+that changes Markdown files only, except `docs/hle-services.md`, which a check reads.
 
 A test proves the code does what it did yesterday. It does not prove the game plays well. For
 that we measure on the device, and a finding there decides what we work on next.

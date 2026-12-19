@@ -58,6 +58,13 @@ A change to documentation only (for example one `.md` file) needs no preflight, 
 nor the full one, before a commit or a merge. As soon as code, a test, a script or a build file
 changes too, the lines above hold.
 
+No state of the files needs the same check twice:
+- The full stage covers the fast one. When it runs right before or after the commit anyway, as on a
+  branch of one commit, skip `--fast`.
+- A merge needs no second full run when `git diff --quiet BRANCH main` says that merged `main` equals
+  the branch's tip, and the full stage passed on that tip. When `main` had moved, run it again.
+- A release always gets a full run of its own.
+
 `docs/toolchain.md` lists what the host needs. The Android SDK and NDK are in
 `~/Tools/android-sdk`, not on `PATH`. `tests/builder` needs PySide6.
 
