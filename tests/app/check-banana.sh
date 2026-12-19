@@ -170,7 +170,10 @@ keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/okarina-1.lo
 keep >"$T/keep0"
 printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$W" >"$W/bin/setsid"; chmod +x "$W/bin/setsid"
 printf '#!/bin/sh\nprintf "%%s\\n---\\n" "$2" >>"%s/said"\necho "key=${STUB_KEY:-a}"\n' "$W" >"$W/say"; chmod +x "$W/say"
-start() { rm -f "$W/said" "$W/restart"; (cd / && OKARINA_DIR="$O" OKARINA_CONF="$WC" OKARINA_SAY="$W/say" PATH="$W/bin:$PATH" bash "$1" >"$W/out" 2>&1); }
+# Okarina.sh restarts the menu from a background job and exits at once. The job keeps descriptor 3,
+# so the $(...) ends only when it has ended too, and nres counts what it wrote. Without this the
+# count came before the write on a loaded host (CI, 2026-12-19: "uninstall: rc 0", nothing wrong).
+start() { rm -f "$W/said" "$W/restart"; bg=$( (cd / && OKARINA_DIR="$O" OKARINA_CONF="$WC" OKARINA_SAY="$W/say" PATH="$W/bin:$PATH" bash "$1" 3>&1 >"$W/out" 2>&1) ); }
 is() {  # is REL VERSION: the card's programs are release REL's
   for f in okarina-linux okarina-import libguest.so; do cmp -s "$T/$1/$f" "$O/$f" || return 1; done
   for f in run.sh pick.sh install.sh README.txt; do cmp -s "tools/linux/banana/$f" "$O/$f" || return 1; done
@@ -214,7 +217,7 @@ printf '[gba]\nperf = balanced\n\n[3ds]\n' >"$T/conf2"
 gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt VERSION; do [ -e "$O/$f" ] && gone=0; done
 [ "$rc" = 0 ] && [ "$gone" = 1 ] && cmp -s "$WC" "$T/conf2" && [ ! -e "$WC.okarina-state" ] && [ "$(nres)" = 1 ] && grep -q "^Okarina is uninstalled" "$W/said" &&
   keep | cmp -s - "$T/keep0" && tail -n 1 "$O/logs/install.log" | grep -q "uninstalled: install: Okarina's lines taken out" \
-  && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc $(cat "$W/out") $(tr '\n' '|' <"$WC")"
+  && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc restart $(nres) $(cat "$W/out") $(tr '\n' '|' <"$WC")"
 start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc"
 # Falsify round 319: the uninstall question answered by no key, the home key or a failing

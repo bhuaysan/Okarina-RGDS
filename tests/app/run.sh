@@ -237,19 +237,28 @@ mkdir -p "$FIX/guest-file"
 timeout -s KILL 60 "$BUILD/app/t_guest_file" "$FIX/guest-file" >"$FIX/t_guest_file.txt" 2>&1; tgf=$?
 mkdir -p "$FIX/linux-audio"
 timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
-mkdir -p "$FIX/linux-core"
-timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_guest" >"$FIX/t_linux_core.txt" 2>&1; tlr=$?
+# t_linux_core measures time on the host's clock beside the other areas, so a run that fails is run
+# once more, as t_app's timing cases below: a host that stops the test for 30 ms breaks its cadence
+# (measured 2026-12-19). A run that fails twice is a failure, and the retry is named in the output.
+# linux_core DIR OUT [options]: the test's exit code in $lcr, its output in OUT (the first in OUT.first).
+LC_RETRIED=""
+linux_core() {
+  lcd=$1; lco=$2; shift 2
+  mkdir -p "$FIX/$lcd"
+  timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/$lcd" "$BUILD/app/fake_guest" "$@" >"$lco" 2>&1; lcr=$?
+  [ "$lcr" -ne 0 ] || return 0
+  cp "$lco" "$lco.first"; LC_RETRIED="$LC_RETRIED $lcd"
+  timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/$lcd" "$BUILD/app/fake_guest" "$@" >"$lco" 2>&1; lcr=$?
+}
+linux_core linux-core "$FIX/t_linux_core.txt"; tlr=$lcr
 # ROADMAP item 147 (the RG DS Plus's p5-scene2 at 12 fps): native 2, both held flips together
 # (--flip 1), the bottom's vblanks 3.9 ms after the top's, 6 ms of work a replayed frame.
-mkdir -p "$FIX/linux-core-pair"
-timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/fake_guest" 2 1 3900000 6 >"$FIX/t_linux_core_pair.txt" 2>&1; tlp=$?
+linux_core linux-core-pair "$FIX/t_linux_core_pair.txt" 2 1 3900000 6; tlp=$lcr
 # Falsify round 299 (core::Start::pace 1, okarina-linux's): the same, the game drawing every third
 # guest VBlank with one load pause.
-mkdir -p "$FIX/linux-core-pace3"
-timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pace3" "$BUILD/app/fake_guest" 2 1 3900000 6 3 >"$FIX/t_linux_core_pace3.txt" 2>&1; tl3=$?
+linux_core linux-core-pace3 "$FIX/t_linux_core_pace3.txt" 2 1 3900000 6 3; tl3=$lcr
 # Falsify round 318: the base run with core::Start::preload_reserve_mb 0 (no bound on the preload).
-mkdir -p "$FIX/linux-core-unbounded"
-timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-unbounded" "$BUILD/app/fake_guest" unbounded >"$FIX/t_linux_core_unbounded.txt" 2>&1; tlu=$?
+linux_core linux-core-unbounded "$FIX/t_linux_core_unbounded.txt" unbounded; tlu=$lcr
 set -e
 if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
   echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean; with --flip 2 the held flips submitted by a thread of their own, a refused one named and failing the next present, one answered with EBUSY tried again for a bounded time without keeping the other panel's back, a release taking one back before its time (t_linux_kms)"
@@ -306,6 +315,7 @@ if [ "$tlu" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_unbounded.txt")" = "PAS
 else
   echo "FAIL: t_linux_core unbounded (exit $tlu):"; sed 's/^/      /' "$FIX/t_linux_core_unbounded.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
+[ -z "$LC_RETRIED" ] || echo "note: t_linux_core run a second time after a first failure (host load?):$LC_RETRIED"
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
   echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run with sound (--audio, --audio-device) and without gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
 else
