@@ -24,6 +24,7 @@
 #include <EGL/egl.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <string>
 #include <vector>
 
 #include "app_core.h"
@@ -197,6 +199,10 @@ int main(int argc, char** argv) {
   // out, also where the GL has them.
   a.profile_off = cli::Options().profile_off;
   a.pace = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
+  a.slow_files = 1;  // the same
+  char old_boundary[1300];
+  snprintf(old_boundary, sizeof old_boundary, "%s/boundary.bin", files);
+  if (FILE* f = fopen(old_boundary, "w")) fclose(f);  // an earlier build's
   // Item 147 slice 7 (the base run): the preload with a list of three keys (one given twice and a
   // broken line after them, which ends the list); the run's draws take the second key preloaded
   // and load a fourth: the list after the run is the fourth, the second, then the first and third.
@@ -220,6 +226,10 @@ int main(int argc, char** argv) {
                  "5555555555555555\n");
       fclose(f);
     }
+    if (FILE* b = fopen((std::string(cache) + "/0123456789abcdef.bin").c_str(), "w")) {
+      fputs("a program", b);
+      fclose(b);
+    }
     a.preload = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
     // Round 318: bounded by MemAvailable as okarina-linux's is (cli.h kPreloadReserveMb), here
     // 1 MB, which the test's host has.
@@ -233,6 +243,29 @@ int main(int argc, char** argv) {
   const char* end = fake::log_wait("END ", 20000);
   check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run ended ok");
   core::stop(id);
+
+  // slow_files: no boundary file, an earlier build's removed; the guest's log and recording came
+  // through the app and are whole.
+  check(access(old_boundary, F_OK) != 0, "no boundary file in the files directory");
+  const std::string all = std::string(files) + "/recordings/";
+  std::string newest;
+  if (DIR* d = opendir(all.c_str())) {
+    while (const dirent* e = readdir(d))
+      if (e->d_name[0] != '.' && newest < e->d_name) newest = e->d_name;
+    closedir(d);
+  }
+  auto has = [&](const char* name, const char* want) {
+    char line[300];
+    bool found = false;
+    if (FILE* f = fopen((all + newest + "/" + name).c_str(), "r")) {
+      while (fgets(line, sizeof line, f)) found |= strcmp(line, want) == 0;
+      fclose(f);
+    }
+    return found;
+  };
+  const bool recorded = has("play.input", "# fake guest record\n");
+  const bool logged = has("guest.log", "fake guest: record fd:3\n");
+  check(recorded && logged, "the guest's recording and log reached their files through the app");
 
   check(fake::log_lines("display clock: Linux KMS page-flip events (DRM_CAP_TIMESTAMP_MONOTONIC 1)") == 1,
         "the run names its display clock");
@@ -310,6 +343,9 @@ int main(int argc, char** argv) {
             fake::log_lines("GPU timer: TIME_ELAPSED queries") == 0 &&
             fake::log_lines("MEASURE gpu (timer queries)") == 0,
         "the GPU timer queries left out of okarina-linux's measured run, the GL having them");
+  if (!timed || bounded_out)
+    check(fake::log_lines("shader cache: 1 files, 0.0 MB read ahead in ") == 1,
+          "slow_files: the shader cache read ahead, only its programs");
   if (!timed) {
     uint64_t got[8];
     const uint32_t n = fake::preloaded(got, 8);

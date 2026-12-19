@@ -136,6 +136,13 @@ struct Start {
   // many MB (preload_keys.h preload_room), 0: every listed pair. Android gives 0, okarina-linux
   // cli.cpp's kPreloadReserveMb.
   int preload_reserve_mb;
+  // 1: `files` lies on a disk whose writes can hold the writer up, so none of the run's threads
+  // writes to it while the game runs: the boundary is shared memory without a file
+  // (boundary.h create_in_memory), the guest's log and recording go through pipes (guest_file.h);
+  // and the shader cache is read ahead (read_ahead.h), so that a draw does not wait for it.
+  // 0: they are files in `files`, read when needed. Android gives 0, okarina-linux 1 (BananaOS's /data is an exFAT
+  // card).
+  int slow_files;
 };
 
 // The parts of a measured run's profile (Start::profile, 1 or 2) that Start::profile_off leaves

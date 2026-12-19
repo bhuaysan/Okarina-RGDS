@@ -126,6 +126,28 @@ int main(int argc, char** argv) {
   release(next);
   unlink(path);
   if (failures != 0) return 1;
+  // The boundary without a file (create_in_memory, the RG DS Plus's): a guest attaches by the name
+  // create gave, both map the same memory, and the app's lock tells the guest that the app lives.
+  char name[64], tiny[8];
+  boundary::Map mem, mem_guest;
+  check(boundary::create_in_memory(name, sizeof name, 100, &mem, &why, true, 8, 40),
+        "the create in memory failed");
+  check(!boundary::attach(name, &mem_guest, &why), "a guest at frame 0 was taken for frame 40's");
+  release(mem_guest);
+  check(boundary::attach(name, &mem_guest, &why, 40), "the guest cannot attach the memory");
+  if (failures != 0) return 1;
+  check(mem.control->audio_consumer == 1 && mem.control->audio_high_water == 8,
+        "the create in memory lost its arguments");
+  mem.base[boundary::kFileBytes - 1] = 0x33;
+  check(mem_guest.base[boundary::kFileBytes - 1] == 0x33, "the guest maps other memory");
+  check(!boundary::app_gone(mem_guest), "the guest sees its app gone while the app lives (memory)");
+  release(mem);
+  check(boundary::app_gone(mem_guest) && mem_guest.base[boundary::kFileBytes - 1] == 0x33,
+        "without its app the guest keeps the memory and sees the app gone");
+  release(mem_guest);
+  check(!boundary::create_in_memory(tiny, sizeof tiny, 100, &mem, &why), "a cut name was given out");
+  release(mem);
+  if (failures != 0) return 1;
   printf("PASS create\n");
   return 0;
 }

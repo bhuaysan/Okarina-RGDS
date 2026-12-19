@@ -804,7 +804,11 @@ bool hid_input_script_resolve(const char** why) {
 
 bool hid_input_record_set(const char* path, const char** why) {
   *why = "cannot create the file";
-  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+  // "fd:3": the descriptor the app gave the guest, a pipe whose other end it writes to the file
+  // (app/jni/guest_file.h). The app's other names are absolute.
+  const int fd = strcmp(path, "fd:3") == 0
+                     ? fcntl(3, F_DUPFD_CLOEXEC, 4)
+                     : open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0) return false;
   g_rec = fdopen(fd, "w");
   if (g_rec == nullptr) {

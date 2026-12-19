@@ -525,6 +525,9 @@ bool boots_patch(const Image& image, const Title* title, uint64_t image_hash, un
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
+  // The log and the recording can be pipes to the app (app/jni/guest_file.h). When it dies the
+  // guest still ends by its own check ("the app is gone"), not by its next line.
+  signal(SIGPIPE, SIG_IGN);
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, stop_at = false, input = false, measure = false,
