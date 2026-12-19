@@ -29,6 +29,7 @@ final class Input {
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
     static native void thumb(int which, boolean down);
+    static native void trigger(int which, boolean down);
     static native void menu(boolean down);
     static native void lost();
 
@@ -38,6 +39,7 @@ final class Input {
     // view's own ACTION_UP or ACTION_CANCEL ends it.
     static void focusLost() {
         PAD.release();
+        for (int i = 0; i < 2; i++) triggerKey[i] = triggerAxis[i] = triggerSent[i] = false;
         lost();
     }
 
@@ -47,8 +49,9 @@ final class Input {
     // hat axes HAT_X/HAT_Y). A LAYOUT CHOICE, for the owner to check (H5): each face button goes to
     // the 3DS button of the same name - KEYCODE_BUTTON_A is 3DS A, B is B, X is X, Y is Y - which
     // is right if the buttons labelled A/B/X/Y on the RG DS send those codes, as their names say.
-    // If the owner finds A and B (or X and Y) swapped, swap them here. L2/R2, the stick clicks, C,
-    // Z and MODE have no button among the 3DS's twelve and are left to Android. Round 096: the
+    // If the owner finds A and B (or X and Y) swapped, swap them here. The stick clicks, C,
+    // Z and MODE have no button among the 3DS's twelve and are left to Android; L2 and R2 have none
+    // either and go to trigger(), what they do is the in-game menu's choice. Round 096: the
     // left analog stick (AXIS_X/AXIS_Y) is the circle pad (app/jni/input.h, stick_cpad); the
     // right stick is not mapped (the old 3DS has no second stick; no saved page says the game
     // reads one). Round 150 (ROADMAP item 104, the integrator's choice): L3, the left stick's
@@ -89,6 +92,15 @@ final class Input {
             else if (e.getAction() == KeyEvent.ACTION_UP) thumb(which, false);
             return true;
         }
+        // L2 and R2, as keys; a controller that has them as axes too says the same there (motion()).
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_L2
+                || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_R2) {
+            final int which = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_L2 ? 0 : 1;
+            if (e.getAction() != KeyEvent.ACTION_MULTIPLE)
+                triggerKey[which] = e.getAction() == KeyEvent.ACTION_DOWN;
+            triggers();
+            return true;
+        }
         // The key with Anbernic's mark opens the menu (docs/architecture/08-boundary-and-app.md,
         // "The menu"). On the RG DS it is scancode 68, KEYCODE_F10 through the joypad's key layout
         // (read at the device on 2026-12-14); BUTTON_MODE is the same key's name on the Plus. The
@@ -120,7 +132,26 @@ final class Input {
         PAD.hats(HATS.history + 1, HATS, SINK);
         HATS.e = null;
         stick(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y));
+        triggerAxis[0] = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.5f;
+        triggerAxis[1] = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.5f;
+        triggers();
         return true;
+    }
+
+    // L2 (0) and R2 (1): down as a key or as an axis (an axis the controller lacks reads 0), and what
+    // the native side was told.
+    private static final boolean[] triggerKey = new boolean[2], triggerAxis = new boolean[2],
+            triggerSent = new boolean[2];
+
+    private static void triggers() {
+        for (int i = 0; i < 2; i++) {
+            final boolean down = triggerKey[i] || triggerAxis[i];
+            if (down == triggerSent[i]) continue;
+            triggerSent[i] = down;
+            trigger(i, down);
+        }
     }
 
     // One event's hat samples for Pad.hats: 0 .. history - 1 its history, history the current.

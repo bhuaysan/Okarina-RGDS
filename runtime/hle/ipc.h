@@ -258,6 +258,11 @@ bool capture_interp_wanted(bool otherwise);
 // The guest's word on them for the app (boundary.h guest_interp: kInterpAvailable or
 // kInterpUnavailable), kept and written once the boundary is set. capture.cpp.
 void capture_interp_tell(uint32_t word);
+// The boots the app wants on the d-pad now (boundary.h app_boots); without the boundary `otherwise`.
+// A word the app never writes counts as none. capture.cpp.
+uint32_t capture_boots(uint32_t otherwise);
+// The guest's word on them for the app (boundary.h guest_boots), as capture_interp_tell.
+void capture_boots_tell(uint32_t word);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

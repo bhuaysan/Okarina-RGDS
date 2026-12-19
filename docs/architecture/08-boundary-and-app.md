@@ -71,6 +71,7 @@ The layout version is 11 today. It grew one region at a time, as the work needed
 | 9 | the gyroscope's turn angles |
 | 10 | the gravity from the accelerometer |
 | 11 | the render thread's CPU time (`app_busy_us`), the player's switch for the pictures in between (`app_interp`) and the guest's word whether it has them (`guest_interp`) |
+| 12 | the boots on the d-pad (`app_boots`) and the guest's word whether it has the hook for them (`guest_boots`) |
 
 ### Regions
 
@@ -87,6 +88,8 @@ offset 0x0000    control page (4 KiB)
                    0x480  app_busy_us    (the render thread's CPU time)
                    0x484  app_interp     (the pictures in between wanted)
                    0x4c0  guest_interp   (the guest has them for this title)
+                   0x488  app_boots      (which boots the d-pad's left and right put on)
+                   0x4c4  guest_boots    (the guest has the hook for this title)
 offset 0x1000    frame slot 0   (8 MiB)
                  frame slot 1   (8 MiB)
                  frame slot 2   (8 MiB)
@@ -352,6 +355,19 @@ The stick clicks are free on the 3DS layout, so the port uses them:
 | L3 + R3 | save a savestate |
 | SELECT, then L3 + R3 | load the savestate |
 
+| L2, R2 | hold a finger on item slot I and II (the menu's "Controls" chooses) |
+| D-pad left, right | Iron Boots, Hover Boots: on, and off at the next press (the same page) |
+
+L2 and R2 are not 3DS buttons. While one is held the app writes a touch in the middle of the chosen
+button of the bottom screen; a real finger wins. So a slot works as under a finger, held items
+included, and on every version of the game. The touch is there on the game's other screens too.
+
+On the RG DS the joypad's key layout has L2 and R2 as keys (312, 313) and as trigger axes; the app
+takes either, and both at once are one press (checked on 2026-12-18 with `sendevent`).
+
+The boots need the game's own code: see [Native execution](04-native-execution.md#the-boots-on-the-d-pad).
+The d-pad still reaches the game, which uses it in its menus.
+
 A chord fires once, at the press that completes it. A held chord does not repeat. SELECT is
 kept from the game while a load's chord holds it. L3 and R3 alone act on their release.
 
@@ -376,7 +392,7 @@ so the A that chose "Resume" does not also act in the game.
 | Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
 | Frame counter | R3's counter, at once |
 | Brightness | both panels, in steps of 5 % |
-| Stick dead zone | 0 to 30 % of the stick's range |
+| Controls | its own page: L2 and R2 (off, item slot I or II, Ocarina, View), the d-pad's left and right (off, Iron Boots, Hover Boots), the stick's dead zone (0 to 30 % of its range). Each applies at once |
 | Game language | Auto or one of the languages the version has (USA English, French, Spanish; Europe English, French, German, Italian, Spanish; Japan only Japanese); takes effect at the next start |
 | Screenshot | both screens without the menu, top above bottom, as a PNG in `screenshots/` |
 | Info | the build, the sizes the screens are rendered at, the run's folder |

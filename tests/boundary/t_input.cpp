@@ -300,7 +300,7 @@ int tests(const char* dir) {
   // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move; round 138
   // (layout 5) adds app_event in the control page, so nothing moves either; round 210 (layout 9)
   // the angles into the input block's own padding, round 214 (layout 10) the gravity there too.
-  CHECK(kLayoutVersion == 11 && sizeof(Control) == 0x1000 &&
+  CHECK(kLayoutVersion == 12 && sizeof(Control) == 0x1000 &&
         kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);
@@ -336,7 +336,9 @@ int tests(const char* dir) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (uint32_t c = 1; c <= kSamples; ++c) {
       write_input(*w.control, make(c));
-      for (volatile uint32_t d = 0; d < 64; d = d + 1) {
+      for (uint32_t d = 0; d < 64; ++d) {
+        volatile uint32_t pause = d;
+        (void)pause;
       }  // a pause, so that reads also fall between writes, not only into them
       if (c % kStride == 0) {
         // The wait ends when the reader has seen c; the time bound only keeps a dead reader from

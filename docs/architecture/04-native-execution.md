@@ -406,6 +406,26 @@ synthetic test program, is left alone.
 | Frame divider (lever 4) | `0x0041AF74`, `0x003FD3C4` | `--lever 4` | The game draws at each VBlank instead of each second one |
 | Full panel (lever 8) | `0x00478F30`, `0x00478FD8`, `0x0047905C` | `--lever 8` | The camera shows more of the scene above and below |
 | Picture in between (lever 1024) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 1024` | Each step of the logic is drawn twice; USA Rev 1 only |
+| Boots on the d-pad | `0x0034D1F4` | `--boots <n>` (the app's game run) | A d-pad press uses the Iron or Hover Boots; USA Rev 1 only |
+
+### The boots on the d-pad
+
+The guest's `--boots` places one hook, in the player's button routine (`0x0034CC78`). The routine
+returns early wherever the game takes no item. Its loop looks for a newly pressed item button; with
+none, and the d-pad's left or right newly down, the stub at `0x010FF400` gives item 69 (Iron Boots)
+or 70 (Hover Boots) to the game's own use of an item, `0x0034D688`. That function puts the boots on,
+or takes them off when they are worn, with their sound. The d-pad's boots keep the rules of a slot:
+not for a child, only boots that are owned, and not while one of the four state bits is set that
+keep a slot with boots greyed out (`0x00476C24`). `runtime/hle/boots.cpp` has the addresses.
+
+Checked on the host with the 100 % save (2026-12-18), on both guests: left puts the Iron Boots on,
+right changes to the Hover Boots, the same key takes them off. The game ignores a second press that
+comes too soon: 51 frames after the first it did nothing, 55 frames after it did, the same for the
+d-pad and for a touch on slot I.
+
+Which boots is the app's word (`app_boots`), read at each press. EUR and JPN have no address for the
+hook yet; the guest says `guest: boots not offered: <why>` and plays on. A recording holds the d-pad
+but not the choice, so a replay needs the settings it was played with.
 
 ### Poll yield
 

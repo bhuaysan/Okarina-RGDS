@@ -98,10 +98,66 @@ int main(int argc, char** argv) {
     s.sizes = true;
     s.sel = kBrightness;
     EXPECT(press(s, kKeyRight) == kNone && s.brightness == -1);
-    s.sel = kDeadZone;
+    s.sel = kControls;  // its own page
+    EXPECT(press(s, kKeyRight) == kNone && press(s, kKeyAccept) == kRedraw && s.page == 2);
+    s.control = kDeadZone;
     EXPECT(s.set.dead_zone == 10);
     EXPECT(press(s, kKeyLeft, 5) == kSetting && s.set.dead_zone == 0);
     EXPECT(press(s, kKeyRight, 9) == kSetting && s.set.dead_zone == kDeadZoneMax);
+  }
+  {  // the controls: L2 and R2 hold a button of the bottom screen, the d-pad puts boots on
+    State s = opened();
+    View v;
+    char val[48];
+    s.sel = kControls;
+    press(s, kKeyAccept);
+    EXPECT(s.set.trigger[0] == kTriggerSlot1 && s.set.trigger[1] == kTriggerSlot2);
+    EXPECT(s.set.boots[0] == 1 && s.set.boots[1] == 2);  // iron left, hover right
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.trigger[0] == kTriggerOff);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.trigger[0] == kTriggerView);
+    press(s, kKeyDown);
+    EXPECT(s.control == kR2 && press(s, kKeyAccept) == kSetting && s.set.trigger[1] == kTriggerOcarina);
+    press(s, kKeyDown);
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.boots[0] == 2);
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.boots[0] == 0);
+    control_value(s, v, kPadLeft, val, sizeof val);
+    EXPECT(strcmp(val, "< off >") == 0);
+    v.boots = 2;  // the guest has no hook for this title
+    control_value(s, v, kPadLeft, val, sizeof val);
+    EXPECT(strcmp(val, "not available") == 0 && strstr(hint(s, v), "game version") != nullptr);
+    s.control = kL2;
+    EXPECT(press(s, kKeyUp) == kRedraw && s.control == kControlsBack);
+    EXPECT(press(s, kKeyRight) == kNone && press(s, kKeyAccept) == kRedraw && s.page == 0 && s.sel == kControls);
+    press(s, kKeyAccept);
+    EXPECT(s.page == 2 && press(s, kKeyBack) == kRedraw && s.page == 0);
+    press(s, kKeyAccept);
+    EXPECT(press(s, kKeyToggle) == kClose);
+    // Kept, and a value out of range or a file of before leaves the default.
+    Settings b;
+    char text[200];
+    format(s.set, text, sizeof text);
+    parse(text, &b);
+    EXPECT(b.trigger[0] == kTriggerView && b.trigger[1] == kTriggerOcarina && b.boots[0] == 0 && b.boots[1] == 2);
+    parse("l_two=9\nr_two=0\npad_left=3\npad_right=1\n", &b);
+    EXPECT(b.trigger[0] == kTriggerSlot1 && b.trigger[1] == kTriggerOff && b.boots[0] == 1 && b.boots[1] == 1);
+    // The page on the RG DS Plus's canvas: every line fits.
+    std::vector<uint32_t> px(512 * 384);
+    const Canvas c{px.data(), 512, 384};
+    const int cols = (512 - 2 * 6 * 2) / (text::kCellW * 2);
+    s.page = 2;
+    for (int boots = 0; boots <= 2; ++boots)
+      for (int t = 0; t < kTriggers; ++t)
+        for (int i = 0; i < kControlItems; ++i) {
+          s.control = i, v.boots = boots;
+          s.set.trigger[0] = s.set.trigger[1] = t;
+          s.set.boots[0] = s.set.boots[1] = t % kBootsChoices;
+          control_value(s, v, i, val, sizeof val);
+          EXPECT(int(strlen(control_label(i)) + 1 + strlen(val)) <= cols);
+          EXPECT(int(strlen(hint(s, v))) <= cols);
+        }
+    s.control = kR2;
+    paint_bottom(s, v, c);
+    EXPECT(c.px[(2 * 2 + kR2 * 28 + 1) * 512] == kChosen);
   }
   {  // Quit game asks once: the second A ends the run, anything else takes the question back
     State s = opened();
