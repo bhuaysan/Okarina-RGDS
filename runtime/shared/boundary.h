@@ -570,12 +570,27 @@ inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 //    <renderer_path>/renderer.bin and answers with renderer_done (renderer_answer()), which bumps
 //    app_signal. The guest waits for it as publish() waits for a slot: the stop request and the
 //    app found gone end the wait (and the run, as at a publish).
+//    With --state-part-fd the guest names no directory (renderer_path is ""): the app writes its
+//    part into that shared memory (StatePart), the game goes on once both parts are in memory, and
+//    a thread of the guest writes the whole state to the disk, answering app_state then.
 // A design decision of round 185: the app restarts the guest for a load, because a guest's
 // threads cannot be replaced inside a running process (docs/savestate.md, the load is at start).
 constexpr uint32_t kStateSave = 1, kStateLoad = 2;
 constexpr uint32_t kStateSaved = 1, kStateRefused = 2, kStateLoading = 3;
 constexpr uint32_t kRendererWritten = 1, kRendererNotWritten = 2;
 constexpr uint32_t kStatePathBytes = 512;
+
+// The app's part of a state in shared memory (memfd_create(2); the guest inherits the descriptor):
+// this header, renderer.bin's bytes, then picture.ppm's (0: no picture). The app empties it,
+// writes the bytes and the header last, and answers the ask; from then on it is the guest's until
+// guest_state answers the save.
+struct StatePart {
+  char magic[8];            // "OOT3DSPT"
+  uint32_t renderer_bytes;
+  uint32_t picture_bytes;
+};
+static_assert(sizeof(StatePart) == 16);
+constexpr char kStatePartMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'P', 'T'};
 
 // The app: asks for a save or a load (kStateSave, kStateLoad) of directory `dir`; false when the
 // path does not fit (nothing is written).
@@ -608,16 +623,23 @@ enum class Ask { kWritten, kNotWritten, kStop, kGone };
 inline bool app_gone(const Map& m);   // the guest's, below
 
 // The guest: asks the app for the renderer's part of the state of frame `frame` in directory
-// `dir` (absolute, shorter than kStatePathBytes) and waits for the answer (above).
-inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
+// `dir` (absolute, shorter than kStatePathBytes; "": in the shared memory, StatePart). False, with
+// nothing asked, when `dir` is too long. ask_wait() then waits for the answer (above); the guest
+// may copy its own part between the two.
+inline bool ask_begin(Map& m, uint32_t frame, const char* dir) {
   Control& c = *m.control;
   const size_t n = strlen(dir);
-  if (n >= kStatePathBytes) return Ask::kNotWritten;
+  if (n >= kStatePathBytes) return false;
   memcpy(c.renderer_path, dir, n + 1);
   store(c.renderer_frame, frame);
   const uint32_t count = ((__atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED) >> 8) + 1) & 0xFFFFFFu;
   store(c.renderer_ask, count << 8 | 1);
   signal(c.guest_signal);
+  return true;
+}
+inline Ask ask_wait(Map& m) {
+  Control& c = *m.control;
+  const uint32_t count = __atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED) >> 8;   // the guest's own
   for (;;) {
     const uint32_t seen = load(c.app_signal);
     const uint32_t done = load(c.renderer_done);
@@ -629,6 +651,10 @@ inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
       if (app_gone(m)) return Ask::kGone;
     }
   }
+}
+
+inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
+  return ask_begin(m, frame, dir) ? ask_wait(m) : Ask::kNotWritten;
 }
 
 // The app, after next() returned kAsk: the open ask's frame and directory (into `dir`,

@@ -254,6 +254,9 @@
 //                 told once per kind (logcat, a log, a note), END ok; in t_app the run's end
 //   end-log-refused, end-log-file  item 126: <files>/logs a symlink or a file: no log, a line
 //                 says so, the end as before
+//   state-path  a guest without the shared memory: the renderer's part into the state's directory
+//   state-behind  a save written for 2 s behind the game: frames go on, a load meanwhile waits
+//   state-behind-quit  the game ended meanwhile: the save is finished, the guest not killed
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
 //                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
 //   state-load-after-end-none  the same wait without a state: the load refused by note; a
@@ -4576,7 +4579,7 @@ int main(int argc, char** argv) {
     snprintf(want, sizeof want, "state: saved: %s/states/slot1 at frame ", g_files);
     const char* saved = fake::log_wait("state: saved: ", 5000, from);
     check(saved != nullptr && strncmp(saved, want, strlen(want)) == 0, "the menu's save is not slot1");
-    check(fake::log_wait("state: the slot's picture 480x288 written", 0, from) != nullptr, "no line for the picture");
+    check(fake::log_wait("state: the slot's picture 480x288 copied", 0, from) != nullptr, "no line for the picture");
     snprintf(f, sizeof f, "%s/states/slot1/picture.ppm", g_files);
     state_picture::Picture p;
     check(state_picture::read(f, &p) && p.w == 480 && p.h == 288 && p.rgb[0] == 40 && p.rgb[1] == 80 &&
@@ -4691,6 +4694,62 @@ int main(int argc, char** argv) {
     snprintf(line, sizeof line, "fake guest: save-dir %s/save\n", g_files);
     check(strstr(g, line) != nullptr, "the guest did not load with the run's own --save-dir");
     check(fake::sessions_live() == 0 || running(), "a session is left");
+  } else if (strcmp(g_case, "state-path") == 0) {
+    // A guest without the shared memory: the renderer's part goes into the state's directory.
+    Args a;
+    a.image = "states-path";
+    a.frames = 60;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("state: saved: ", 5000) != nullptr, "no save");
+    check(fake::log_wait("state: the renderer's part for frame ", 0) != nullptr &&
+              fake::log_lines("toast: Saving: ") == 0, "the part is not told as written");
+    char f[1400];
+    snprintf(f, sizeof f, "%s/states/quick/renderer.bin", g_files);
+    check(strncmp(slurp(f), "fake renderer ", 14) == 0, "no renderer.bin");
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "state-behind") == 0) {
+    // A save the guest writes for 2 s behind the game: the frames go on, the player is told when it
+    // begins and when it is on the disk, and a load pressed meanwhile waits for it, not refused.
+    Args a;
+    a.image = "states-behind";
+    a.frames = 400;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("toast: Saving: quick", 2000) != nullptr, "the save's begin is not told");
+    const int frames0 = fake::frames_replayed();
+    usleep(500000);
+    check(fake::frames_replayed() >= frames0 + 15, "the game stood while the state was written");
+    pad(4);
+    chord();  // a load of the state that is not on the disk yet
+    pad(0);
+    check(fake::log_wait("state: the next request waits until ", 1000) != nullptr, "the load's wait is not told");
+    check(fake::log_lines("state: saved: ") == 0, "the save was answered before it was on the disk");
+    check(fake::log_wait("state: saved: ", 4000) != nullptr, "no save");
+    check(fake::log_wait("state: loading ", 4000) != nullptr, "the load did not follow the save");
+    check(fake::log_lines("refused") == 0, "a request was refused");
+    for (int i = 0; i < 400 && fake::log_lines("guest started:") < 2; ++i) usleep(10000);
+    stop();
+    check(fake::log_lines("guest started:") == 2, "not exactly one restart");
+  } else if (strcmp(g_case, "state-behind-quit") == 0) {
+    // The player ends the game while a save is being written: the guest finishes it and is not
+    // killed for the time it takes.
+    Args a;
+    a.image = "states-behind";
+    a.frames = 100000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("toast: Saving: quick", 2000) != nullptr, "the save's begin is not told");
+    stop();
+    check(fake::log_lines("state: saved: ") == 1, "the save did not end with the run");
+    check(fake::log_lines("FAIL") == 0, "the guest was killed");
+    char f[1400];
+    snprintf(f, sizeof f, "%s/states/quick/fake.txt", g_files);
+    check(strncmp(slurp(f), "fake state ", 11) == 0, "the state is not there");
   } else if (strcmp(g_case, "state-refused") == 0) {
     // Item 131 (D43): a refusal never ends the run - the guest's (its STATE line's reason), the
     // renderer's (the app's own reason), and a load of no state; each a note for the player.

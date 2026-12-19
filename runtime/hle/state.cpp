@@ -15,10 +15,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../guest/ranges.h"
@@ -291,32 +297,156 @@ bool page_zero(const uint8_t* p) {
   return true;
 }
 
-struct Out {
-  FILE* f;
-  bool ok;
-  void put(const void* p, size_t n) { ok = ok && fwrite(p, 1, n, f) == n; }
+// A new file of a state, written a slice at a time: each slice is on the card before the next one is
+// given to it. The kernel else takes a whole file at once, and a read of the game then waits behind
+// all of it: 2.6 s on the RG DS Plus for a place whose files were not in memory (hyrule, 2026-12-19;
+// docs/architecture/09-performance.md, "A savestate on the RG DS Plus"). The slices only order the
+// writes; what makes the file durable is the fsync of end().
+class SlicedFile {
+ public:
+  explicit SlicedFile(const char* path)
+      : fd_(open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644)), ok_(fd_ >= 0) {}
+  SlicedFile(const SlicedFile&) = delete;
+  SlicedFile& operator=(const SlicedFile&) = delete;
+  ~SlicedFile() { if (fd_ >= 0) close(fd_); }
+  bool put(const uint8_t* p, size_t n) {
+    while (ok_ && n != 0) {
+      const size_t room = size_t(synced_ + kSlice - at_), take = n < room ? n : room;
+      const ssize_t w = ::write(fd_, p, take);
+      ok_ = w > 0;
+      if (!ok_) break;
+      p += w, n -= size_t(w), at_ += w;
+      if (at_ == synced_ + kSlice) {
+        // Its result is not needed: a file system without it leaves the work to end().
+        (void)sync_file_range(fd_, synced_, kSlice, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE |
+                                                        SYNC_FILE_RANGE_WAIT_AFTER);
+        synced_ = at_;
+      }
+    }
+    return ok_;
+  }
+  bool end() {   // written through and closed; false: errno says why
+    ok_ = ok_ && fsync(fd_) == 0;
+    const int saved = errno;
+    if (fd_ >= 0) close(fd_), fd_ = -1;
+    errno = saved;
+    return ok_;
+  }
+
+ private:
+  static constexpr off_t kSlice = 256 << 10;
+  int fd_;
+  bool ok_;
+  off_t at_ = 0, synced_ = 0;
+};
+
+// Bytes kept in memory until they are written: blocks of 1 MiB, so that no long hole in the 32-bit
+// address space is needed, and each given back as soon as it is written.
+class Kept {
+ public:
+  Kept() = default;
+  Kept(const Kept&) = delete;
+  Kept& operator=(const Kept&) = delete;
+  ~Kept() { drop(); }
+  void put(const void* p, size_t n) {
+    const uint8_t* from = static_cast<const uint8_t*>(p);
+    while (ok_ && n != 0) {
+      if ((last_ == nullptr || last_->used == kRoom) && !grow()) return;
+      const size_t take = n < kRoom - last_->used ? n : kRoom - last_->used;
+      memcpy(last_->data + last_->used, from, take);
+      last_->used += uint32_t(take);
+      from += take;
+      n -= take;
+    }
+  }
   void rec(uint32_t type, const void* p, uint32_t n) {
     const uint32_t head[2] = {type, n};
     put(head, 8);
     put(p, n);
   }
+  bool ok() const { return ok_; }   // false: out of memory
+  // Everything into the new file `path`, written through. false: errno says why.
+  bool write(const char* path) {
+    SlicedFile file(path);
+    bool ok = true;
+    while (Block* b = first_) {
+      ok = file.put(b->data, b->used);
+      if (!ok) break;
+      first_ = b->next;
+      munmap(b, kBlock);
+    }
+    if (first_ == nullptr) last_ = nullptr;
+    ok = file.end() && ok;
+    const int saved = errno;
+    drop();
+    errno = saved;
+    return ok;
+  }
+
+ private:
+  struct Block {
+    Block* next;
+    uint32_t used;
+    uint8_t data[];
+  };
+  static constexpr size_t kBlock = 1 << 20, kRoom = kBlock - offsetof(Block, data);
+  bool grow() {
+    void* p = mmap(nullptr, kBlock, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    if (p == MAP_FAILED) return ok_ = false;
+    Block* b = static_cast<Block*>(p);   // zeroed: no next, nothing used
+    (last_ == nullptr ? first_ : last_->next) = b;
+    last_ = b;
+    return true;
+  }
+  void drop() {
+    while (Block* b = first_) {
+      first_ = b->next;
+      munmap(b, kBlock);
+    }
+    last_ = nullptr;
+  }
+  Block* first_ = nullptr;
+  Block* last_ = nullptr;
+  bool ok_ = true;
 };
 
-// guest.bin and meta.txt into dir (an empty directory); false: the reason in why.
-bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, size_t size) {
-  char path[4200];
-  snprintf(path, sizeof path, "%s/guest.bin", dir);
-  Out o{fopen(path, "wb"), true};
-  if (o.f == nullptr) {
-    snprintf(why, size, "cannot create %s: %s", path, strerror(errno));
-    return false;
+struct SaveFile {   // one file of the save archive, as it was at the save
+  char name[256];
+  Kept bytes;
+  SaveFile* next;
+};
+
+// A save: everything the state holds of its frame, copied at the pair (keep_state), and then
+// written (write_state) - by the same thread, or by one of its own while the game goes on.
+struct Save {
+  char dir[4200];
+  uint32_t frame = 0;
+  Kept guest;               // guest.bin
+  char meta[300];           // meta.txt
+  bool savedata = false;    // the archive's directory exists
+  SaveFile* files = nullptr;
+  bool part = false;        // the renderer's part is in the shared memory (g_part)
+  uint64_t stored = 0;
+  uint32_t ranges = 0, objects = 0, threads = 0;
+  ~Save() {
+    while (SaveFile* f = files) {
+      files = f->next;
+      delete f;
+    }
   }
+};
+
+int g_part = -1;   // --state-part-fd: boundary.h StatePart
+
+// guest.bin and meta.txt of this moment into memory; false: out of memory.
+bool keep_guest(Save& save) {
+  Kept& o = save.guest;
+  uint64_t* stored = &save.stored;
   o.put(kMagic, 8);
-  const uint32_t head[2] = {kVersion, frame};
+  const uint32_t head[2] = {kVersion, save.frame};
   o.put(head, 8);
   o.put(&g_image_hash, 8);
   uint64_t writable = 0;
-  *stored = 0;
   for (uint32_t i = 0; i < g_range_count; ++i) {
     o.rec(kRecRange, &g_ranges[i], sizeof(StateRange));
     if (g_ranges[i].writable) writable += g_ranges[i].len;
@@ -377,27 +507,11 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
     }
   }
   o.rec(kRecEnd, nullptr, 0);
-  o.ok = o.ok && fflush(o.f) == 0 && fsync(fileno(o.f)) == 0;
-  o.ok = fclose(o.f) == 0 && o.ok;
-  if (!o.ok) {
-    snprintf(why, size, "cannot write %s: %s", path, strerror(errno));
-    return false;
-  }
-  snprintf(path, sizeof path, "%s/meta.txt", dir);
-  FILE* m = fopen(path, "w");
-  bool ok = m != nullptr;
-  if (ok) {
-    fprintf(m, "format %u\nframe %u\nticks %llu\nimage-fnv1a64 0x%016llx\nwritable-bytes %llu\nstored-bytes %llu\n",
-            unsigned(kVersion), unsigned(frame), (unsigned long long)g_sched.ticks,
-            (unsigned long long)g_image_hash, (unsigned long long)writable, (unsigned long long)*stored);
-    ok = fflush(m) == 0 && fsync(fileno(m)) == 0;
-    ok = fclose(m) == 0 && ok;
-  }
-  if (!ok) {
-    snprintf(why, size, "cannot write %s: %s", path, strerror(errno));
-    return false;
-  }
-  return true;
+  snprintf(save.meta, sizeof save.meta,
+           "format %u\nframe %u\nticks %llu\nimage-fnv1a64 0x%016llx\nwritable-bytes %llu\nstored-bytes %llu\n",
+           unsigned(kVersion), unsigned(save.frame), (unsigned long long)g_sched.ticks,
+           (unsigned long long)g_image_hash, (unsigned long long)writable, (unsigned long long)*stored);
+  return o.ok();
 }
 
 // Every entry of a directory that holds only files (a state's savedata/), then the directory.
@@ -456,7 +570,7 @@ bool ask_renderer(const char* tmp, uint32_t frame, char* why, size_t size) {
              unsigned(boundary::kStatePathBytes));
     return false;
   }
-  if (!capture_boundary_ask_renderer(frame, abs)) {
+  if (!capture_boundary_ask_begin(frame, abs) || !capture_boundary_ask_wait()) {
     snprintf(why, size, "the app did not write the renderer's part (renderer.bin)");
     return false;
   }
@@ -546,11 +660,23 @@ bool copy_file(const char* from, const char* to) {
   return ok;
 }
 
-// The save files of the archive (D11: one host file per guest file in <save-dir>/savedata/),
-// copied into <dir>/savedata/ when the archive's directory exists (OpenArchive made it). Only
-// regular files with names OpenFile admits are there in a run of the game; anything else is
-// the host's and refuses the save by name.
-bool copy_save_out(const char* dir, char* why, size_t size) {
+bool read_file(const char* path, Kept* to) {   // false: errno says why
+  const int in = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (in < 0) return false;
+  char buf[65536];
+  ssize_t n;
+  while ((n = read(in, buf, sizeof buf)) > 0) to->put(buf, size_t(n));
+  const int saved = n < 0 ? errno : ENOMEM;
+  close(in);
+  errno = saved;
+  return n == 0 && to->ok();
+}
+
+// The save files of the archive (D11: one host file per guest file in <save-dir>/savedata/) into
+// memory, when the archive's directory exists (OpenArchive made it). Only regular files with
+// names OpenFile admits are there in a run of the game; anything else is the host's and refuses
+// the save by name.
+bool keep_saves(Save& save, char* why, size_t size) {
   fs_save_drain();   // the commits before it are on disk first (ipc_fs.cpp, the commit)
   const char* from = fs_savedata_dir();
   DIR* d = opendir(from);
@@ -559,10 +685,8 @@ bool copy_save_out(const char* dir, char* why, size_t size) {
     snprintf(why, size, "fs:USER: cannot read %s: %s", from, strerror(errno));
     return false;
   }
-  char to[4300];
-  snprintf(to, sizeof to, "%s/savedata", dir);
-  bool ok = mkdir(to, 0755) == 0;
-  if (!ok) snprintf(why, size, "cannot make %s: %s", to, strerror(errno));
+  save.savedata = true;
+  bool ok = true;
   while (ok) {
     errno = 0;
     const dirent* e = readdir(d);
@@ -574,16 +698,21 @@ bool copy_save_out(const char* dir, char* why, size_t size) {
       break;
     }
     if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-    char name[260], a[4600], b[4600];
+    char name[260], a[4600];
     snprintf(name, sizeof name, "/%s", e->d_name);
     snprintf(a, sizeof a, "%s/%s", from, e->d_name);
-    snprintf(b, sizeof b, "%s/%s", to, e->d_name);
     struct stat st;
     if (strlen(e->d_name) > 254 || !fs_save_name_ok(name) || lstat(a, &st) != 0 || !S_ISREG(st.st_mode)) {
       snprintf(why, size, "fs:USER: %s is not a save file OpenFile could have made", a);
       ok = false;
-    } else if (!copy_file(a, b)) {
-      snprintf(why, size, "cannot copy %s to %s: %s", a, b, strerror(errno));
+      break;
+    }
+    SaveFile* f = new SaveFile;
+    snprintf(f->name, sizeof f->name, "%s", e->d_name);
+    f->next = save.files;
+    save.files = f;
+    if (!read_file(a, &f->bytes)) {
+      snprintf(why, size, "cannot read %s: %s", a, strerror(errno));
       ok = false;
     }
   }
@@ -626,12 +755,88 @@ void recover_old(const char* dir) {
   }
 }
 
+// `bytes` of the shared memory, from `at`, into the new file `path`, written through.
+bool write_part(uint32_t at, uint32_t bytes, const char* path) {
+  SlicedFile file(path);
+  bool ok = true;
+  static uint8_t buf[256 << 10];   // one save at a time
+  while (ok && bytes != 0) {
+    const ssize_t n = pread(g_part, buf, bytes < sizeof buf ? bytes : sizeof buf, off_t(at));
+    ok = n > 0 && file.put(buf, size_t(n));
+    if (ok) at += uint32_t(n), bytes -= uint32_t(n);
+  }
+  return file.end() && ok;
+}
+
+// The renderer's part out of the shared memory into tmp: renderer.bin, and the picture of the
+// menu's slot beside it. Without the picture the state is whole, so its failure is only told.
+bool write_renderer(const char* tmp, char* why, size_t size) {
+  boundary::StatePart head;
+  struct stat st;
+  if (pread(g_part, &head, sizeof head, 0) != ssize_t(sizeof head) || fstat(g_part, &st) != 0 ||
+      memcmp(head.magic, boundary::kStatePartMagic, sizeof head.magic) != 0 || head.renderer_bytes == 0 ||
+      uint64_t(st.st_size) != sizeof head + uint64_t(head.renderer_bytes) + head.picture_bytes) {
+    snprintf(why, size, "the app answered, but its part in the shared memory is not whole");
+    return false;
+  }
+  char path[4300];
+  snprintf(path, sizeof path, "%s/renderer.bin", tmp);
+  if (!write_part(sizeof head, head.renderer_bytes, path)) {
+    snprintf(why, size, "cannot write %s: %s", path, strerror(errno));
+    return false;
+  }
+  snprintf(path, sizeof path, "%s/picture.ppm", tmp);
+  if (head.picture_bytes != 0 && !write_part(sizeof head + head.renderer_bytes, head.picture_bytes, path)) {
+    fprintf(stderr, "guest: the state's picture is left out: cannot write %s: %s\n", path, strerror(errno));
+    unlink(path);
+  }
+  return true;
+}
+
+// guest.bin, meta.txt and the save files into tmp, each written through.
+bool write_files(Save& save, const char* tmp, char* why, size_t size) {
+  char path[4700];
+  snprintf(path, sizeof path, "%s/guest.bin", tmp);
+  bool ok = save.guest.write(path);
+  if (ok) {
+    Kept meta;
+    meta.put(save.meta, strlen(save.meta));
+    snprintf(path, sizeof path, "%s/meta.txt", tmp);
+    ok = meta.ok() && meta.write(path);
+  }
+  if (!ok) {
+    snprintf(why, size, "cannot write %s: %s", path, strerror(errno));
+    return false;
+  }
+  if (!save.savedata) return true;
+  char sd[4300];
+  snprintf(sd, sizeof sd, "%s/savedata", tmp);
+  if (mkdir(sd, 0755) != 0) {
+    snprintf(why, size, "cannot make %s: %s", sd, strerror(errno));
+    return false;
+  }
+  for (SaveFile* f = save.files; f != nullptr; f = f->next) {
+    snprintf(path, sizeof path, "%s/%s", sd, f->name);
+    if (!f->bytes.write(path)) {
+      snprintf(why, size, "cannot write %s: %s", path, strerror(errno));
+      return false;
+    }
+  }
+  if (!sync_dir(sd)) {
+    snprintf(why, size, "cannot sync %s: %s", sd, strerror(errno));
+    return false;
+  }
+  return true;
+}
+
 // Written into <dir>.tmp, then put in place by one rename: a kill during a save leaves the old
 // state (or none) at <dir>, never a partial one. An old <dir> is swapped with the new one
 // (renameat2 RENAME_EXCHANGE, docs/reference/rename(2)) and then removed; without the exchange
 // through <dir>.old (no_exchange above).
-bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, size_t size) {
-  char tmp[4200];
+bool write_state(Save& save, char* why, size_t size) {
+  const char* dir = save.dir;
+  if (place_refusal(dir, why, size) != nullptr) return false;
+  char tmp[4210];
   snprintf(tmp, sizeof tmp, "%s.tmp", dir);
   recover_old(dir);
   remove_dir(tmp);   // left by a save that was killed
@@ -649,16 +854,11 @@ bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
     return false;
   }
   close(mfd);
-  char sd[4300];
-  snprintf(sd, sizeof sd, "%s/savedata", tmp);
-  if (!write_files(tmp, frame, stored, why, size) || !copy_save_out(tmp, why, size) ||
-      (access(sd, F_OK) == 0 && !sync_dir(sd)) || !sync_dir(tmp)) {
-    if (why[0] == '\0') snprintf(why, size, "cannot write %s: %s", tmp, strerror(errno));
-    remove_dir(tmp);
-    return false;
-  }
   // With --boundary the state is whole only with the renderer's part (docs/savestate.md).
-  if (capture_boundary_on() && (!ask_renderer(tmp, frame, why, size) || !sync_dir(tmp))) {
+  if (!write_files(save, tmp, why, size) ||
+      (save.part && !write_renderer(tmp, why, size)) || !sync_dir(tmp) ||
+      (!save.part && capture_boundary_on() &&
+       (!ask_renderer(tmp, save.frame, why, size) || !sync_dir(tmp)))) {
     if (why[0] == '\0') snprintf(why, size, "cannot sync %s: %s", tmp, strerror(errno));
     remove_dir(tmp);
     return false;
@@ -668,8 +868,9 @@ bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   int r = old ? (exchange_forced_off() ? (errno = EINVAL, -1)
                                        : renameat2(AT_FDCWD, tmp, AT_FDCWD, dir, RENAME_EXCHANGE))
               : rename(tmp, dir);
+  char aside[4210];
+  const char* old_at = tmp;
   if (r != 0 && old && no_exchange(errno)) {
-    char aside[4200];
     snprintf(aside, sizeof aside, "%s.old", dir);
     remove_dir(aside);   // a state only (the marker), left by an earlier save
     struct stat ast;
@@ -692,15 +893,14 @@ bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
       remove_dir(tmp);
       return false;
     }
-    remove_dir(aside);   // the old state
+    old_at = aside;
   } else if (r != 0) {
     snprintf(why, size, "cannot put %s in place: %s", dir, strerror(errno));
     remove_dir(tmp);
     return false;
-  } else if (old) {
-    remove_dir(tmp);   // the old state, now under the temporary name
   }
-  // The rename itself on disk: the parent directory's entry.
+  // The rename itself on disk: the parent directory's entry. Only then the old state goes, now
+  // under the temporary name or aside: a power loss never finds its files gone and the new not there.
   char parent[4200];
   snprintf(parent, sizeof parent, "%s", dir);
   char* slash = strrchr(parent, '/');
@@ -711,6 +911,7 @@ bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
     snprintf(why, size, "cannot sync %s: %s", parent, strerror(errno));
     return false;
   }
+  if (old) remove_dir(old_at);
   return true;
 }
 
@@ -1094,23 +1295,115 @@ void state_image_set(const Image& image) {
 
 namespace {
 
-// The save at this pair into `dir`, its STATE line printed; true when it was saved.
-bool save_now(uint32_t frame, bool timeout, const char* dir) {
-  char why[512] = "";
-  if (refusal(why, sizeof why) != nullptr) {
-    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
+// This pair's state into memory; false: the reason in why, and nothing of it is written. With
+// `part` the app copies the renderer's part into the shared memory while the guest copies its own.
+bool keep_state(Save& save, bool timeout, bool part, char* why, size_t size) {
+  if (const char* r = refusal(why, size)) {
+    if (r != why) snprintf(why, size, "%s", r);
     return false;
   }
   g_thread_count = threads_state_save(&g_sched, g_threads, timeout);
-  uint64_t stored = 0;
-  if (place_refusal(dir, why, sizeof why) != nullptr || !write_state(dir, frame, &stored, why, sizeof why)) {
-    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
+  save.ranges = g_range_count, save.objects = g_object_count, save.threads = g_thread_count;
+  save.part = part;
+  const bool asked = part && capture_boundary_ask_begin(save.frame, "");
+  bool ok = keep_guest(save);
+  if (!ok) snprintf(why, size, "out of memory");
+  ok = ok && keep_saves(save, why, size);
+  if (part && !(asked && capture_boundary_ask_wait()) && ok) {   // an open ask is waited for always
+    snprintf(why, size, "the app did not write the renderer's part");
+    ok = false;
+  }
+  return ok;
+}
+
+// The state on the disk and its STATE line printed; true when it was saved.
+bool put_state(Save& save) {
+  char why[5000] = "";
+  if (!write_state(save, why, sizeof why)) {
+    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(save.frame), why);
     return false;
   }
   fprintf(stderr, "guest: STATE saved at frame %u to %s: %u ranges, %llu bytes stored, %u objects, %u threads\n",
-          unsigned(frame), dir, unsigned(g_range_count), (unsigned long long)stored,
-          unsigned(g_object_count), unsigned(g_thread_count));
+          unsigned(save.frame), save.dir, unsigned(save.ranges), (unsigned long long)save.stored,
+          unsigned(save.objects), unsigned(save.threads));
   return true;
+}
+
+// The save behind the game (--state-part-fd, the app's saves): one at a time, by a thread that
+// ends with it. Until it has answered the app, no other request is taken (state_at_frame).
+pthread_mutex_t g_behind_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_behind_done = PTHREAD_COND_INITIALIZER;
+bool g_behind = false;
+
+bool behind() {
+  pthread_mutex_lock(&g_behind_lock);
+  const bool on = g_behind;
+  pthread_mutex_unlock(&g_behind_lock);
+  return on;
+}
+
+void put_and_answer(Save* save) {
+  const bool saved = put_state(*save);
+  delete save;
+  (void)ftruncate(g_part, 0);   // its memory back; the app fills it anew after the answer only
+  capture_boundary_state_answer(saved ? boundary::kStateSaved : boundary::kStateRefused);
+}
+
+void* behind_main(void* p) {
+  // Below every thread of the game (the app starts them at nice -10).
+  setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);
+  put_and_answer(static_cast<Save*>(p));
+  pthread_mutex_lock(&g_behind_lock);
+  g_behind = false;
+  pthread_cond_broadcast(&g_behind_done);
+  pthread_mutex_unlock(&g_behind_lock);
+  return nullptr;
+}
+
+double ms_since(const timespec& t0) {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return double(t.tv_sec - t0.tv_sec) * 1e3 + double(t.tv_nsec - t0.tv_nsec) / 1e6;
+}
+
+// The save at this pair into `dir`, behind the game when `part`; `asked`: the app's, so answered.
+void save_now(uint32_t frame, bool timeout, const char* dir, bool part, bool asked) {
+  timespec t0;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  Save* save = new Save;
+  snprintf(save->dir, sizeof save->dir, "%s", dir);
+  save->frame = frame;
+  char why[5000] = "";
+  if (!keep_state(*save, timeout, part, why, sizeof why)) {
+    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
+    delete save;
+    if (asked) capture_boundary_state_answer(boundary::kStateRefused);
+    return;
+  }
+  if (!part) {
+    const bool saved = put_state(*save);
+    delete save;
+    if (asked) capture_boundary_state_answer(saved ? boundary::kStateSaved : boundary::kStateRefused);
+    return;
+  }
+  fprintf(stderr, "guest: STATE copied at frame %u in %.0f ms, written behind the game\n",
+          unsigned(frame), ms_since(t0));
+  static bool told_exit = false;
+  if (!told_exit) atexit(state_save_end), told_exit = true;
+  g_behind = true;   // no thread reads it yet
+  // Made with every signal blocked, as the save archive's helper (ipc_fs.cpp, helper_start).
+  sigset_t all, old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+  pthread_t t;
+  const bool made = pthread_create(&t, nullptr, behind_main, save) == 0;
+  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  if (made) {
+    pthread_detach(t);
+  } else {   // no thread: written here, the game waits for the disk
+    g_behind = false;
+    put_and_answer(save);
+  }
 }
 
 // Why the app's load of `dir` cannot be started (its guest.bin is not one of this image and
@@ -1144,11 +1437,11 @@ void state_at_frame(uint32_t frame, bool timeout) {
     return;
   }
   // --boundary: the app's request (boundary.h, "Savestates"), answered at this pair.
+  // While a save is written behind the game the next request waits for its answer.
   char dir[boundary::kStatePathBytes];
-  const uint32_t kind = capture_boundary_state_request(dir);
+  const uint32_t kind = behind() ? 0 : capture_boundary_state_request(dir);
   if (kind == boundary::kStateSave) {
-    capture_boundary_state_answer(save_now(frame, timeout, dir) ? boundary::kStateSaved
-                                                                : boundary::kStateRefused);
+    save_now(frame, timeout, dir, g_part >= 0, true);
   } else if (kind == boundary::kStateLoad) {
     if (const char* why = load_refusal(dir)) {
       fprintf(stderr, "guest: STATE load refused at frame %u: %s: %s\n", unsigned(frame), dir, why);
@@ -1164,7 +1457,26 @@ void state_at_frame(uint32_t frame, bool timeout) {
   }
   if (g_save_frame == 0 || frame != g_save_frame) return;
   g_save_frame = 0;
-  save_now(frame, timeout, g_save_dir);
+  state_save_end();
+  save_now(frame, timeout, g_save_dir, false, false);
+}
+
+void state_save_end() {
+  pthread_mutex_lock(&g_behind_lock);
+  while (g_behind) pthread_cond_wait(&g_behind_done, &g_behind_lock);
+  pthread_mutex_unlock(&g_behind_lock);
+}
+
+bool state_part_set(const char* fd, const char** why) {
+  char* end = nullptr;
+  const long n = strtol(fd, &end, 10);
+  struct stat st;
+  *why = "not an open descriptor of a file the app and the guest share";
+  if (fd[0] < '0' || fd[0] > '9' || *end != '\0' || n < 3 || n > 1023 || fstat(int(n), &st) != 0 ||
+      !S_ISREG(st.st_mode))
+    return false;
+  g_part = int(n);
+  return true;
 }
 
 bool state_load(const char* dir, bool frames, const char** why) {

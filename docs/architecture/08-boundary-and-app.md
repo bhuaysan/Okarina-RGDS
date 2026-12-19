@@ -61,7 +61,7 @@ Rules of the layout:
   version with every change. The guest refuses a file whose magic, version or sizes are not
   its own.
 
-The layout version is 11 today. It grew one region at a time, as the work needed it:
+The layout version is 12 today. It grew one region at a time, as the work needed it:
 
 | Version | Added |
 | --- | --- |
@@ -215,6 +215,7 @@ Android) keeps the run's threads away from that:
 | the guest's `guest.log` and, in a played run, `play.input` | a pipe each; a thread of the app writes them to the card (`app/jni/guest_file.h`). The app reads the guest's lines from memory |
 | the app's own log | a ring in memory and a thread (`app/linux/log_ring.h`) |
 | the save | the guest's helper thread, on both devices (`runtime/hle/ipc_fs.cpp`) |
+| a savestate | copied into memory at the frame boundary; a thread of the guest writes it, on every device (`runtime/hle/state.cpp`) |
 | the shader cache | read ahead by an idle thread while the game runs (`app/jni/read_ahead.h`), so a draw finds its program in memory |
 
 What the game reads from its RomFS still comes from the card, and the game waits for it. The
@@ -561,15 +562,22 @@ is in `tests/guest/state_hostile.sh`.
 A save:
 
 1. The app process writes a request into `app_state`, with the directory in `app_state_path`.
-2. At its next VBlank pair, the guest process writes its part into `<dir>.tmp`.
-3. It asks the app process for the renderer's part (`renderer_ask`) and waits.
-4. The app process has finished every frame before the state's. It writes `renderer.bin` into
-   the same directory and answers.
-5. The guest process renames `<dir>.tmp` to `<dir>` and answers `kStateSaved`.
+2. At its next VBlank pair, the guest process asks the app process for the renderer's part
+   (`renderer_ask`) and copies its own part into memory.
+3. The app process has finished every frame before the state's. It writes `renderer.bin`'s bytes
+   and the slot's picture into shared memory that both processes have (`--state-part-fd`), and
+   answers. The game goes on.
+4. A thread of the guest process writes everything into `<dir>.tmp`, syncs it, renames
+   `<dir>.tmp` to `<dir>`, syncs the parent directory and answers `kStateSaved`. The panel says
+   "Saved" only then.
+
+So the game stands for the copies and not for the disk. Until 2026-12-19 it stood until the files
+were synced, 4.4 to 7.3 s on the RG DS Plus ([Performance](09-performance.md), "A savestate on the
+RG DS Plus"). The end of a run waits for the thread.
 
 The rename makes the save atomic: a kill during a save leaves the old state or none, never a
 partial one. On Android's shared storage, `renameat2` with `RENAME_EXCHANGE` fails with
-`EINVAL`, so there the guest process renames through `<dir>.old`. A quicksave in shared storage
+`EINVAL`, so there the guest process renames through `<dir>.old`. Before the copies, a quicksave in shared storage
 held the game for 1.78-1.88 s on the RG DS, against 1.09 s in private storage. On the RG DDS it was
 0.38-0.56 s, against 0.23-0.38 s (2026-12-19, `docs/savestate.md`).
 
@@ -697,7 +705,7 @@ frame where the player saw a stutter.
 
 ## Sources
 
-- `runtime/shared/boundary.h`: layout version 11, offsets, futex words, lock, input, events, savestate words
+- `runtime/shared/boundary.h`: layout version 12, offsets, futex words, lock, input, events, savestate words
 - `app/jni/app.cpp`, `app/build.sh`: `posix_spawn`, `libguest.so`, `boundary.bin`
 - `app/jni/guest_file.h`, `app/jni/read_ahead.h`, `app/linux/cli.cpp`: `slow_files`
 - `app/jni/input.h`, `app/jni/input.cpp`, `app/jni/motion.cpp`: dead zone, circle pad, touch mapping, sensor thread

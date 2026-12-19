@@ -25,6 +25,8 @@
 //                   what the app does: a new boundary file from the state's frame, the session
 //                   from <dir>/renderer.bin, and <cmd...> started again with "--state-load
 //                   <dir>" appended ("pica-live: restarted from <dir> at frame <n>").
+//   --part          as the app: "--state-part-fd <n>" appended to <cmd...>, shared memory the
+//                   renderer's part goes into, so the guest writes a requested save behind the game
 // Whenever the guest asks for the renderer's part of a state (a save with --boundary), it is
 // written as <renderer_path>/renderer.bin from the session (replay.h session_save) and the ask
 // answered: "pica-live: renderer state for frame <n> written" or "... not written: <why>".
@@ -46,6 +48,7 @@
 #include "egl.h"
 #include "png.h"
 #include "replay.h"
+#include "state_part.h"
 
 namespace {
 
@@ -57,7 +60,7 @@ uint64_t now_us() {
 
 int usage() {
   fprintf(stderr, "usage: pica-live <boundary-file> <out-dir> <wait-ms> [--stop-after <n> | --die-after <n>] "
-                  "[--digest] [--state <dir>] [--request <k> save|load <dir>] -- <cmd...>\n");
+                  "[--digest] [--state <dir>] [--request <k> save|load <dir>] [--part] -- <cmd...>\n");
   return 2;
 }
 
@@ -96,7 +99,7 @@ int main(int argc, char** argv) {
   const uint32_t wait_ms = uint32_t(strtoul(argv[3], nullptr, 10));
   int i = 4;
   long stop_after = -1, die_after = -1, request_at = -1;
-  bool digest = false;
+  bool digest = false, part = false;
   const char* state = nullptr;
   const char* request_dir = nullptr;
   uint32_t request_kind = 0;
@@ -107,6 +110,8 @@ int main(int argc, char** argv) {
       die_after = strtol(argv[i + 1], nullptr, 10), i += 2;
     } else if (strcmp(argv[i], "--digest") == 0 && !digest) {
       digest = true, i += 1;
+    } else if (strcmp(argv[i], "--part") == 0 && !part) {
+      part = true, i += 1;
     } else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc && state == nullptr) {
       state = argv[i + 1], i += 2;
     } else if (strcmp(argv[i], "--request") == 0 && i + 3 < argc && request_at < 0 &&
@@ -121,10 +126,19 @@ int main(int argc, char** argv) {
   }
   if (wait_ms == 0 || i >= argc || i + 1 >= argc) return usage();
   // The command, with room for the "--state-load <dir>" of a restart and the terminating NULL.
-  const int cmd_n = argc - i - 1;
-  char** cmd = static_cast<char**>(calloc(size_t(cmd_n) + 3, sizeof(char*)));
+  int cmd_n = argc - i - 1;
+  char** cmd = static_cast<char**>(calloc(size_t(cmd_n) + 5, sizeof(char*)));
   if (cmd == nullptr) return 2;
   for (int j = 0; j < cmd_n; ++j) cmd[j] = argv[i + 1 + j];
+  int part_fd = -1;
+  char part_number[12];
+  if (part) {
+    part_fd = state_part::make();
+    if (part_fd < 0 || fcntl(part_fd, F_SETFD, 0) != 0) return perror("pica-live: --part"), 2;
+    snprintf(part_number, sizeof part_number, "%d", part_fd);
+    cmd[cmd_n++] = const_cast<char*>("--state-part-fd");
+    cmd[cmd_n++] = part_number;
+  }
   setvbuf(stdout, nullptr, _IOLBF, 0);
   mkdir(out, 0755);
   char path[4096];
@@ -182,8 +196,11 @@ int main(int argc, char** argv) {
       char bin[boundary::kStatePathBytes + 16];
       snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
       bool written = false;
+      const char* part_why = "";
       if (frame != k) printf("pica-live: renderer state for frame %u not written: the session is at frame %u\n", frame, k);
-      else if (!session_save(session, bin)) printf("pica-live: renderer state for frame %u not written: %s\n", frame, session_line(session));
+      else if (dir[0] == '\0' && !state_part::write(part_fd, session, &part_why, [](FILE*) { return true; }))
+        printf("pica-live: renderer state for frame %u not written: %s\n", frame, part_why);
+      else if (dir[0] != '\0' && !session_save(session, bin)) printf("pica-live: renderer state for frame %u not written: %s\n", frame, session_line(session));
       else written = true, printf("pica-live: renderer state for frame %u written\n", frame);
       boundary::renderer_answer(m, count, written);
       continue;

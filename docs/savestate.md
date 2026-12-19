@@ -31,6 +31,9 @@ renderer's part" and "Over the boundary" below.
   recording and its frames published to the app start at the state's frame. With `--boundary` a
   save asks the app for the renderer's part before it puts `<dir>` in place, and the app may ask
   for a save or a load at any VBlank pair ("Over the boundary").
+- `--state-part-fd <n>` (only with `--boundary`): an inherited descriptor of shared memory into which
+  the app copies the renderer's part. With it the app's saves are written behind the game ("Behind
+  the game"). Without it, and for `--state-save-at`, the game stands until the files are on the disk.
 
 ## The save point
 
@@ -49,7 +52,9 @@ The rest of `idle_vblank` is `idle_vblank_rest(pair, timeout)`, and `hand_over`'
 
 The directory is written as `<dir>.tmp` and put in place by one `rename` (an old `<dir>` is
 swapped with `renameat2(RENAME_EXCHANGE)` and then removed), so a kill during a save leaves the
-old state or none, never a partial one.
+old state or none, never a partial one. Every file and both directories are synced before the
+rename and the parent directory after it. Only then is the old state removed (before 2026-12-19 it
+went before the parent's sync): a power loss finds one of the two states whole.
 
 `savedata/`: a copy of `<save-dir>/savedata/` at the save (the game's save files, D11), when
 the game had opened its archive. Each file is written through; the directory and `<dir>` are
@@ -59,7 +64,7 @@ synced before the rename, the parent directory after it.
 `<dir>.tmp` before the rename ("The renderer's part").
 
 `picture.ppm` (a save from the in-game menu only): the top screen as the menu found it, for the
-menu to show (`app/jni/state_picture.h`). The app writes it into `<dir>.tmp` after `renderer.bin`.
+menu to show (`app/jni/state_picture.h`). It is made by the app and written after `renderer.bin`.
 A load does not read it, and a state without it is whole.
 
 `meta.txt`, for people: `format`, `frame`, `ticks`, `image-fnv1a64`, `writable-bytes`,
@@ -231,6 +236,36 @@ a recording, `--load <file>` replays a recording made after a load from it.
   what the app shows: the state holds the frame its STATE line names.
 - The app's load gives the new guest its own `--save-dir` with `--state-saves live` (above).
 
+## Behind the game (2026-12-19)
+
+A state is 43 to 55 MB. The SD card of the RG DS Plus takes about 9 to 13 MB/s, so a save that waits
+for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with the copies
+(`docs/architecture/09-performance.md`, "A savestate on the RG DS Plus"). So with `--state-part-fd` the game stands only while both parts are copied into memory:
+
+1. At the pair the guest asks for the renderer's part with an empty directory in `renderer_path`.
+   Meanwhile it copies its own part, `guest.bin` as it goes to the disk and the save files, into
+   memory of its own.
+2. The app writes the renderer's part into the shared memory: `StatePart` (`boundary.h`: a magic, the
+   size of `renderer.bin`, the size of `picture.ppm`), then the two files' bytes. It answers.
+3. The guest prints `guest: STATE copied at frame <n> in <ms> ms, written behind the game`, and the
+   game goes on.
+4. A thread of the guest (nice 10) writes `<dir>.tmp`, with the same files, the same order of syncs
+   and the same rename as every save, prints the STATE line and answers `app_state`. A failure is a
+   refusal, as at the pair.
+
+- The files are written from the copies and not from the page cache alone: a write to the card waits
+  too when the card is busy or memory is short (one of three writes of 55 MB took 3.6 s on the Plus
+  while another sync ran, against 0.13 to 0.17 s).
+- The thread gives the card 256 KiB at a time (`sync_file_range`) and waits for each. Without that a
+  read of the game's files waited up to 2.6 s behind the save. The syncs that make the state durable
+  are the `fsync`s after it, as before.
+- One save at a time. A request made while the thread writes waits for its end.
+- END, ExitProcess, a STOP and the app's stop wait for the thread, so a save that was begun is
+  finished. A SIGKILL or a power loss before the rename leaves the older state or none.
+- The save still waits at the pair for a commit of the game's own save that is being written
+  (`runtime/hle/ipc_fs.cpp`): the state holds those files as committed.
+- The memory is given back when the files are written: about 55 MB for the time of the save.
+
 ## In the app (round 186; `app/jni/app.cpp`, `app/jni/chord.h`)
 
 - **Keys** (the stick clicks of the RG DS and the RG DDS): L3+R3 saves the current moment into
@@ -241,8 +276,10 @@ a recording, `--load <file>` replays a recording made after a load from it.
   <why>`, `state: load refused: <why>` (the guest's own STATE line, or the renderer's reason) and
   `state: loading <dir>: ...`; the same text shows for 3 s over the lower panel. A refusal never
   ends the run.
-- **Save**: the app asks the guest (`app_state`); the guest writes its part into `<dir>.tmp`, asks
-  for the renderer's (the app's session writes `renderer.bin` there), and puts `<dir>` in place.
+- **Save**: the app asks the guest (`app_state`); both copy their parts and the game goes on while the
+  guest writes them ("Behind the game"). The panel says `Saving: <name>` after the copy and
+  `Saved` only when the state is on the disk. A save or a load asked for before that waits for it
+  (`Saving <name> first.`). At the game's end the app waits up to 30 s for an open save.
   The owner's play is recorded (`--record-input`) and can be saved; `--ei profile` runs
   (`--measure`) cannot.
 - **Load**: the guest ends (exit 7, its END line `ended: the player loaded the state quick`);
@@ -274,7 +311,10 @@ a recording, `--load <file>` replays a recording made after a load from it.
   `<dir>.old` alone, which the next save or load puts back (`guest: STATE <dir> put back from
   ...`). A `<dir>.old` without the marker is never removed: the save is refused by name.
   `OOT3D_STATE_NO_EXCHANGE=1` forces this way on the host (`tests/guest/state_fuse.sh`). A
-  quicksave there held the game 1.78-1.88 s on the RG DS, against 1.09 s in private storage.
+  quicksave there held the game 1.78-1.88 s on the RG DS, against 1.09 s in private storage. Both
+  were measured before the save went behind the game: in private storage the RG DS now stands for
+  0.29 to 0.38 s and the RG DDS for 0.09 to 0.13 s (2026-12-20, three saves each on the title
+  screen).
 
 Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.okarina.app`):
 
@@ -321,8 +361,10 @@ service, split at their frames, with the save directory and a mixer's sound comp
 `tests/guest/state_hostile.sh` (one hostile state per field) and `tests/guest/state_frames.sh`
 (round 185: a drawing program split with `--capture` and with `--boundary` under `pica-live`, the
 app's save and load requests, a damaged `renderer.bin`) and `tests/guest/state_live.sh` (round
-186: `--state-saves live` leaves the player's save files byte for byte) run in
-`tests/guest/run.sh`; `tests/pica/t_state` checks the processor's part; the app's half is
+186: `--state-saves live` leaves the player's save files byte for byte) and
+`tests/guest/state_behind.sh` (a save written behind the game: the pictures after its load, the run's
+end, the order of the syncs from strace's trace, a SIGKILL at every call that changes the directory)
+run in `tests/guest/run.sh`; `tests/pica/t_state` checks the processor's part; the app's half is
 `tests/app/t_app`'s `state-*` cases and `t_chord` (`tests/app/run.sh`). The
 real program: `sh tools/state-same.sh <route> <N> <M>` saves a run at frame N, loads it and runs
 on to M, and compares the GX fingerprints and the filtered log with the uninterrupted run's
@@ -355,8 +397,8 @@ Then on the host, per program and k, the comparison of `tests/guest/state.sh`: t
 ## Checked on the RG DDS
 
 On 2026-12-19, Android 16 with SELinux enforcing, the 64-bit guest, 60 pictures a second on, the
-100 % save (USA Rev 1), keys sent over adb. No save or load was refused, and no run ended with a
-STOP or FAIL line.
+100 % save (USA Rev 1), keys sent over adb, before the save went behind the game. No save or load
+was refused, and no run ended with a STOP or FAIL line.
 
 | What | Developer app, private storage | Built game, shared storage |
 | --- | --- | --- |

@@ -598,6 +598,39 @@ sequence for 100 s under the same load, with nothing of it in memory: 1080 files
 Not removed: a place whose game files are not in memory yet is read from the card, and the game waits
 for that read. The loaded run with nothing in memory read 48 MB and was locked.
 
+### A savestate on the RG DS Plus
+
+A savestate held the game for seconds, with the sound gone. The cause is the card: 55 MB written to
+its page cache took 0.13 to 0.15 s, the sync after it 4.22, 6.04, 4.24 and 4.41 s, and the same
+write to memory 0.13 s (2026-12-19, without the game). So the card takes 9 to 13 MB/s. The picture
+of the menu's slot is not the cause.
+
+The state is now copied into memory while the game stands, and a thread of the guest writes it while
+the game goes on ([Savestates](../savestate.md), "Behind the game"). Measured from outside, by
+reading the boundary's frame counter every millisecond, in the Gohma fight, four saves by the chord
+and then four from the menu:
+
+| Build | The game stands | Asked to on the disk |
+| --- | --- | --- |
+| before (`v0.0.2-56-gd2f7d4a`) | 6.42, 4.79, 4.64, 4.43; 4.31, 5.69, 4.77, 4.96 s | the same |
+| after | 0.42, 0.36, 0.40, 0.38; 0.39, 0.39, 0.38, 0.39 s | 4.8 to 6.3 s |
+
+Nearly all that is left is the renderer's part, which the render thread reads back from the GPU and
+copies (0.35 to 0.39 s).
+
+A first version gave the card whole files. A read of the game then waited behind them: `hyrule`
+replayed with 20 saves in 180 s and the page cache dropped before each had the guest in `pread64` of
+the game file for 2.5 s. So the thread writes 256 KiB at a time and waits for each:
+
+| `hyrule`, page cache dropped every 9 s | Longest gap between two frames, the copies left out |
+| --- | --- |
+| no save | 159 ms |
+| saves, whole files | 2623 ms |
+| saves, 256 KiB at a time | 182 ms |
+
+Ended 2 s after the chord, the game closed 3.2 s later with the new state in place. With the guest
+killed at the same moment, the older state was still there, whole.
+
 ### The ending in sepia
 
 The game's last picture, the castle courtyard with Zelda at the window, turns sepia and fades. On the
@@ -641,8 +674,12 @@ The RG DDS drew the ending with the change on 2026-12-19, at 60 pictures, from a
 maintainer watched it and found nothing wrong. How many pictures were on time was not measured, and
 neither was the ending there before the change.
 
-ASSUMPTION: the RG DS gains as well, since the code is shared. It has not drawn the ending with it. A
-wrong picture or a slow second there would prove it wrong.
+The RG DS drew it the same evening, in the same way, once at 60 and once at 30 pictures. In the 15 whole
+seconds of the stretch it kept real time, with no read-back and no silence; 2 pictures were late on each
+panel at 60 and 1 at 30. The maintainer watched it there too and found nothing wrong. Right after the
+stretch, where the credits start, 0.17 s of sound were missing at 60. A shader was built there for the
+first time (171 ms). The run at 30 came second, had it in the cache and missed 0.02 s. The ending was not
+measured on the RG DS before the change.
 
 ### Vertex data kept
 

@@ -5,6 +5,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# `cmake --build build` without a number: Ninja would start more compilers than the host has
+# threads. tools/jobs.sh has the number; it is read when CMake configures. (Ninja only: make
+# starts one at a time by itself.)
+execute_process(COMMAND sh "${CMAKE_SOURCE_DIR}/tools/jobs.sh" OUTPUT_VARIABLE OKARINA_JOBS
+                OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+set_property(GLOBAL PROPERTY JOB_POOLS compile=${OKARINA_JOBS})
+set(CMAKE_JOB_POOL_COMPILE compile)
+set(CMAKE_JOB_POOL_LINK compile)
+
 add_executable(romtool romtool/src/romtool.cpp)
 target_compile_options(romtool PRIVATE -Wall -Wextra -Werror)
 set_target_properties(romtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
