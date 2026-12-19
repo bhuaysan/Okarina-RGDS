@@ -15,7 +15,8 @@ without SDK, adb, Java or a terminal: open the builder, pick the ROM, choose a f
 from the same code (PyInstaller), a later queue item.
 
 Owner's choices (2026-12-04): Python + Qt (PySide6), `cryptography` for signing; the game data goes
-into the APK; the RG DS is the only target device.
+into the APK; the RG DS was the only target device then. The same APK runs on the RG DDS since
+2026-12-17 (`docs/architecture/04-native-execution.md`, "The 64-bit guest").
 
 ## What the builder does
 
@@ -36,7 +37,7 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
    | Setting | Values (default first) | App key |
    |---|---|---|
-   | Resolution | 2x, native, 1x (the window says 2x, Panel, 3DS) | `native` = 2 / 1 / 0 |
+   | Resolution | 2x, native, 1x (the window says 2x/3x, Panel, 3DS) | `native` = 2 / 1 / 0 |
    | 4:3 aspect ratio (the top picture on the whole panel, the HUD at 1:1 with it) | on, off | `lever` 24 / 0 |
    | Aim by motion | on, off; sensitivity; inverted | `gyro`, `gyrosens`, `gyroinvert` |
    | Frame counter on R3 | off, on | `counter` |
@@ -45,6 +46,11 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
    `native` 2 and `lever` 24 mean the device's default to the app (`Settings.java`, `forStart`): 2x
    with 4:3 on the RG DS, 3x in the 3DS's shape on the RG DDS, whose top panel is 5:3. So 2x and 4:3
    cannot be had on the RG DDS by a setting; Panel is 3x there too, and 3DS is 1x.
+
+   The window does not know the device the APK is for, so its words name both. The settings screen
+   runs on the device and knows it by its panels (`Settings.rgDds`): on the RG DDS it offers 3x and
+   3DS, and no 4:3, which would change nothing there. The values behind the choices are the same on
+   both devices, and a `native` 1 or a `lever` the file has stays as it is until the player changes it.
 
    Pacing, placement and debug values (`interval`, `skip`, `place`, `profile`, …) are not offered.
    The defaults are D46/D47's.
@@ -118,6 +124,9 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   private `states/quick` (42.6 MB, 7 files) moved over at the update, two quicksaves in a row
   (the second replacing the first through `quick.old`) and a load from frame 1603 ran, no
   `quick.old` left.
+- **On the RG DDS (Android 16, 2026-12-19).** A game built with the default settings starts without a
+  prompt there too (`appops`: default mode allow) and found a save that was in the folder. Its
+  savestates: `docs/savestate.md`, "Checked on the RG DDS".
 
 ## The second way: the import on the RG DS (ROADMAP D51, item 144)
 

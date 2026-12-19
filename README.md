@@ -28,7 +28,7 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 - The top screen uses the full panel. On the RG DS and the RG DS Plus the view is widened to 4:3; the RG DDS's top panel has the 3DS screen's own shape.
 - Aim by motion (gyro) on the RG DS and the RG DDS. The RG DS Plus has no motion sensor.
 - Item slots I and II on L2 and R2, and the Iron and Hover Boots on the D-pad. You can change these buttons in the in-game menu.
-- Save states on the RG DS and the RG DS Plus.
+- Save states. A state loads only on the kind of device that saved it: the RG DS and the RG DDS cannot load each other's.
 - On Android, saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game. On the RG DS Plus, saves are in `/data/okarina`.
 
 ## What you need
@@ -88,16 +88,14 @@ To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbe
 
 On the RG DS and the RG DDS, open **Okarina RGDS Settings** in the app list. You can change these settings:
 
-- Resolution. A larger size can cost speed; the menu says so.
-- Top screen: full panel, or the 3DS shape.
+- Resolution. The RG DS has 2×, the panel's size and the 3DS size; the RG DDS has 3×, which is its panels' size, and the 3DS size.
+- Top screen, on the RG DS only: full panel (4:3), or the 3DS shape. The RG DDS's top panel has the 3DS shape (5:3).
 - Aim by motion: on or off, sensitivity, direction.
 - Frame counter at start.
 
 A change applies at the next start of the game.
 
 You can also set these in the builder and build again. The game installs as an update. Your saves stay.
-
-On the RG DDS the settings screen still says 2× and 4:3 for what is 3× and the panel's own shape there.
 
 ## Problems
 

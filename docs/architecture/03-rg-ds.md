@@ -285,6 +285,38 @@ measurement runs use a wall charger, with `adb` over WLAN.
 The maintainer tested the axes on 2026-12-04, with the device held like a 3DS. Yaw is the integral of
 the z rate, pitch of the x rate, and roll of the y rate.
 
+## The RG DDS
+
+The port also supports the Anbernic RG DDS. It takes the same APK. Read from the maintainer's unit
+over `adb` on 2026-12-19:
+
+| Property | RG DDS | RG DS |
+| --- | --- | --- |
+| `ro.product.model` | `RG DDS` | `RG DS` |
+| System chip | Qualcomm SG6275P (`pineapple`) | Rockchip RK3568 |
+| CPU | 8 cores: 3 up to 1.90 GHz, 4 up to 2.61 GHz, 1 up to 2.80 GHz | 4 cores up to 2.0 GHz |
+| 32-bit programs | none: `execve` fails with `ENOEXEC` | the kernel runs them |
+| GPU | Adreno (`GL_RENDERER` says `Adreno (TM) 22`), OpenGL ES 3.2 | Mali-G52 2EE, OpenGL ES 3.2 |
+| RAM | 7 508 240 kB | 3 027 716 kB |
+| Android | 16, SDK 36, SELinux enforcing | 14, SDK 34 |
+| Kernel | 6.1.162, pages of 4096 bytes | 6.1.141 |
+| Display 0, the activity's | 1200x720, the upper panel: the 3DS top screen | 640x480, the lower panel: the bottom screen |
+| Display 2, the presentation's | 960x720, the lower panel: the bottom screen | 640x480, the upper panel: the top screen |
+
+What the port does differently there:
+
+| Subject | On the RG DDS | Chapter |
+| --- | --- | --- |
+| Game code | translated by the 64-bit guest | [Native execution](04-native-execution.md) |
+| Resolution | 3x, the panels' own size; the top panel is 5:3 like the 3DS's, so the view is not widened | [Graphics](06-graphics.md) |
+| Vertex streams | rings, because the Adreno driver does not keep unsynchronised writes cheap | [Graphics](06-graphics.md) |
+| Pictures a second | 60 by default | [Native execution](04-native-execution.md#picture-in-between-lever) |
+| Motion sensor | the panels are upright by nature, so the axes are turned | [Boundary and app](08-boundary-and-app.md) |
+| Settings screen | 3x and 3DS, no 4:3 switch | [Boundary and app](08-boundary-and-app.md#settings) |
+
+Android 16 halves the composition rate for content at 30 pictures a second. The app asks for 60 Hz
+with `Surface.setFrameRate` (`Main.java`).
+
 ## Constraints to design around
 
 | Constraint | Consequence for the port |

@@ -12,6 +12,10 @@ game code is 32-bit ARM machine code. The CPU of the RG DS can execute 32-bit AR
 kernel can start 32-bit programs, although its Android user space is 64-bit only. So the game code
 runs on the CPU of the device without translation.
 
+Two more devices run the port. The RG DS Plus has the same CPU and runs the same guest under Linux.
+The CPU of the RG DDS has no 32-bit state, so there a second guest process translates the game code
+([Native execution](04-native-execution.md), "The 64-bit guest"); all other layers are the same.
+
 Everything else that the game expects from a 3DS is our code. That includes the kernel, the
 services, the PICA200 GPU, the DSP, the buttons and the clock. We write this code from public
 hardware documentation, from the game's own call sites and from black-box observation of the

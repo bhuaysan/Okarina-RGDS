@@ -15,8 +15,10 @@
 package dev.okarina.app;
 
 import android.app.Activity;
+import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -284,6 +286,17 @@ public final class SettingsScreen extends Activity {
         return why;
     }
 
+    // Whether this device is the RG DDS, by its panels.
+    private boolean rgDds() {
+        final Display[] d = getSystemService(DisplayManager.class).getDisplays();
+        final int[][] panels = new int[d.length][];
+        for (int i = 0; i < d.length; ++i) {
+            final Display.Mode m = d[i].getMode();
+            panels[i] = new int[] {m.getPhysicalWidth(), m.getPhysicalHeight()};
+        }
+        return Settings.rgDds(panels);
+    }
+
     // The whole file (built: the override file) through its .tmp, synced, renamed (never half written); not
     // again while the values are those it last wrote (left on a switch already off, the end of
     // the segments). null after each load: the first change writes, also over a file whose values
@@ -365,16 +378,19 @@ public final class SettingsScreen extends Activity {
         scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1f));
 
-        // Resolution: three segments, 2x, Panel, 3DS.
-        new Row(list, SettingsText.get("resolution", de), SettingsText.get("resolution_help", de), false) {
-            private final TextView[] seg = new TextView[Settings.RESOLUTIONS.length];
+        // Resolution: the segments 2x, Panel, 3DS; on the RG DDS 3x, 3DS.
+        final boolean dds = rgDds();
+        final int[] resolutions = Settings.resolutions(dds);
+        new Row(list, SettingsText.get("resolution", de),
+                SettingsText.get(dds ? "resolution_help_dds" : "resolution_help", de), false) {
+            private final TextView[] seg = new TextView[resolutions.length];
 
             {
                 final LinearLayout segs = new LinearLayout(SettingsScreen.this);
                 segs.setOrientation(LinearLayout.HORIZONTAL);
                 for (int i = 0; i < seg.length; ++i) {
-                    final int value = Settings.RESOLUTIONS[i];
-                    seg[i] = Ui.segmentView(SettingsScreen.this, SettingsText.resolutionLabel(value));
+                    final int value = resolutions[i];
+                    seg[i] = Ui.segmentView(SettingsScreen.this, SettingsText.resolutionLabel(value, dds));
                     seg[i].setOnClickListener(x -> {
                         resolution = value;
                         changed();
@@ -388,22 +404,24 @@ public final class SettingsScreen extends Activity {
             }
 
             @Override void step(int dir) {
-                resolution = Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(resolution),
+                resolution = resolutions[Settings.step(Settings.resolutionIndex(resolution, dds),
                                                                 seg.length, dir, false)];
             }
 
             @Override void press() {
-                resolution = Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(resolution),
+                resolution = resolutions[Settings.step(Settings.resolutionIndex(resolution, dds),
                                                                 seg.length, 1, true)];
             }
 
             @Override void update() {
                 for (int i = 0; i < seg.length; ++i) {
-                    Ui.segment(SettingsScreen.this, seg[i], Settings.RESOLUTIONS[i] == resolution, false);
+                    Ui.segment(SettingsScreen.this, seg[i], i == Settings.resolutionIndex(resolution, dds), false);
                 }
             }
         };
-        new SwitchRow(list, "aspect", () -> aspect, v -> aspect = v);
+        // 4:3 widens the view for a 4:3 top panel. The RG DDS's is 5:3, the 3DS's own shape, and on
+        // and off give the same picture there (Settings.forStart): no row, the value is kept.
+        if (!dds) new SwitchRow(list, "aspect", () -> aspect, v -> aspect = v);
         new SwitchRow(list, "gyro", () -> gyro, v -> gyro = v);
 
         // Sensitivity: the bar and its value; a sub-row of aim by motion.
