@@ -86,6 +86,12 @@ linear heap after applying every MEMORY record in order, then the last line.
   textured-texcopy
              the same as textured, with frame 3's texture overwritten by a TextureCopy with gaps
              instead of a DisplayTransfer: the texture cache drops it as well
+  textured-copy
+             quads of one 256x512 RGBA8 texture (COPY_QUADS) drawn into the buffer that a
+             TextureCopy then copies into the middle of that texture, twice: the ending's still
+             picture in the castle courtyard. Each list shows the texture inside the copy and at
+             its edges, from before the first copy, after it and after the second; the memory line
+             and DIR/want-bottom.png from this file's own byte-by-byte copy and quads
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
   after-invalidate, after-read
              the same as triangle with a FLUSH after the first triangle (round 086): the second is
@@ -353,6 +359,9 @@ def texel_bytes(fmt, w, h, seed):
 def texel(data, fmt, w, x, y):
     """Texel (x, y) of `data` (y the row in memory) as R, G, B, A, decoded here apart from
     runtime/pica: gbatek's formats and tiles, the Khronos ETC1 block (A145-A147)."""
+    if fmt == 0:  # the bytes A, B, G, R
+        o = 4 * tiled_index(x, y, w)
+        return (data[o + 3], data[o + 2], data[o + 1], data[o])
     if fmt in (12, 13):
         bsize = 8 if fmt == 12 else 16
         tile = (y // 8) * (w // 8) + x // 8
@@ -612,6 +621,44 @@ def tex_frames(kind):
            gx(0x01000104, V + 0x30000, target, 0x3C0, 1 << 16 | 3, 4 << 16 | 4, 0xC)), (FBINFO, info),
           gx(0x01000105, L + 0x2000, len(b)), ranged(MEMORY, L + 0x2000, b),
           gx(0x01000101, L + 0x2000, len(b)), ranged(LIST, L + 0x2000, b),
+          gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
+# 'textured-copy': a 256x512 RGBA8 texture, and the 240x320 bottom buffer copied into it 8 pixels
+# from its left edge and 48 rows from its first in memory, with 16 pixels between the lines: GL's
+# columns 8-247 and rows 144-463. The quads' lists: 2 before the first copy, 3 after it, 4 after
+# the second, which shows what list 3 drew. Texels one to one; the rectangles in texels.
+COPY_TEX = VRAM + 0x280000
+
+
+def copy_quad(n, x, y, size, u, v):
+    return (n, 'image', 0, x, y, size, size, (u / 256, v / 512, (u + size) / 256, (v + size) / 512), 0, 0, False)
+
+
+COPY_QUADS = [copy_quad(2, 8, 8, 32, 0, 136), copy_quad(2, 48, 8, 64, 100, 200),
+              copy_quad(3, 8, 88, 32, 0, 136), copy_quad(3, 48, 88, 64, 192, 416),
+              copy_quad(3, 120, 88, 96, 0, 136),
+              copy_quad(4, 8, 200, 32, 0, 136), copy_quad(4, 48, 200, 112, 112, 216)]
+
+
+def copy_frames():
+    """Frames 2 and 3 of 'textured-copy'."""
+    L, V = LINEAR, VRAM
+    verts, idx = tex_vertices()
+    a, b, c = tex_list(2), tex_list(3), tex_list(4)
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    copy = [gx(0x01000104, BOTTOM_IN, COPY_TEX + (6 * 32 + 1) * 256, 240 * 320 * 4, 0x1E0,
+               0x20 << 16 | 0x1E0, 0xC), (FBINFO, info)]
+    run = lambda at, l: [gx(0x01000105, at, len(l)), ranged(MEMORY, at, l), gx(0x01000101, at, len(l)),
+                         ranged(LIST, at, l)]
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (x, y & 0xFF, 0x30))),
+          ranged(MEMORY, COPY_TEX, bytes((i * 29 + (i >> 8) * 7) & 0xFF for i in range(256 * 512 * 4))),
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx), *run(L + 0x600, a),
+          (FBINFO, info)]
+    f3 = [*copy, *run(L + 0x2000, b), *copy, *run(L + 0x3000, c),
           gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
           (FBINFO, info), (FBINFO, info)]
     return f2, f3
@@ -953,6 +1000,8 @@ def frames(kind):
                   (FBINFO, info)]
     if kind in ('textured', 'textured-texcopy'):
         f2, f3 = tex_frames(kind)
+    if kind == 'textured-copy':
+        f2, f3 = copy_frames()
     if kind == 'orient':
         f2, f3 = orient_frames()
     return [f0, f1, f2, f3]
@@ -1038,6 +1087,7 @@ def expected(fr, kind, directory):
     vram, linear = bytearray(VRAM_SIZE), bytearray(LINEAR_SIZE)
     mem = lambda a: (vram, a - VRAM) if VRAM <= a < VRAM + VRAM_SIZE else (linear, a - LINEAR)
     last, shots, pending = 'pica: END after %d frames' % len(fr), '', False
+    lists = 0
     for k, records in enumerate(fr):
         for t, p in records:
             if t == MEMORY:
@@ -1093,13 +1143,16 @@ def expected(fr, kind, directory):
                 fog_pixels(vram)
             elif t == LIST and kind in ('textured', 'textured-texcopy'):
                 tex_rasterize(vram, mem, k)
+            elif t == LIST and kind == 'textured-copy' and k >= 2:
+                tex_rasterize(vram, mem, 2 + lists)
+                lists += 1
             elif t == LIST and kind == 'orient':
                 orient_rasterize(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('textured-copy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
                 if kind == 'orient' and name == 'bottom':
@@ -1117,13 +1170,15 @@ def expected(fr, kind, directory):
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
-             'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
+             'texcopy-into-drawn', 'textured-texcopy', 'textured-copy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
     kind = argv[2]
-    global FRAG_DRAWS, FRAG_SETUP
+    global FRAG_DRAWS, FRAG_SETUP, QUADS, TEXTURES
+    if kind == 'textured-copy':  # the textured recording's lists with other quads
+        QUADS, TEXTURES = COPY_QUADS, {'image': (0, 256, 512, 1, COPY_TEX)}
     if kind == 'mask':  # the fragment recording with other draws
         FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'
     if kind == 'repeats':  # the fragment recording with draws that differ only in c20, c21

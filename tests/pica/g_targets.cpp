@@ -133,8 +133,8 @@ int main() {
   for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[gl(n)] == (((n * 0x10101u) & 0xFFFFFF) << 8 | n));
 
   // A "draw" (a clear, then one pixel at GL's x 9, y 2: memory row 13) and FLUSH, then a reader
-  // of one colour byte:
-  // both buffers are written back in tiles at the reader, not at the flush (A126).
+  // of one colour byte and one of a depth byte: each buffer is written back in tiles at its
+  // reader, not at the flush (A126) and not at the other's reader (2026-12-19).
   glClearColor(0x33 / 255.0f, 0x66 / 255.0f, 0x99 / 255.0f, 0xCC / 255.0f);
   glClearDepthf(1.0f);
   glClearStencil(0x5A);
@@ -154,6 +154,8 @@ int main() {
   CHECK(t.sync(after, 4, false));  // a reader next to the buffers: nothing is written
   CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kDepth, 0, 0)) == 0x00000000u);
   CHECK(t.sync(kColour + kBytes - 1, 1, false));
+  CHECK(word(at(kColour, 0, 0)) == 0x336699CCu && word(at(kDepth, 0, 0)) == 0x00000000u);
+  CHECK(t.sync(kDepth, 1, false));
   for (uint32_t y = 0; y < kH; ++y)
     for (uint32_t x = 0; x < kW; ++x) {
       const bool one = x == 9 && y == kH - 1 - 2;

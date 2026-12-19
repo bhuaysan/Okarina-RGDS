@@ -399,6 +399,8 @@ framebuffer object, the size that `FRAMEBUFFER_DIM` gives. They are a cache of V
 - The bytes go back to VRAM, in the PICA200's tiled layout, only when something reads or writes
   that memory: a texture, a transfer on the CPU, a buffer pair that shares bytes, the end of a
   replay.
+- A reader gets only the buffer it reads. A texture over the colour buffer leaves the depth buffer's
+  bytes owed (2026-12-19; before, both went back).
 
 So VRAM stays the one truth for every reader, but the common path never reads pixels back from
 the GPU. The first plan never read a framebuffer back at all. That is not enough: some readers
@@ -415,6 +417,25 @@ DisplayTransfer supports what the game uses: tiled RGBA8 in, linear RGB8 out, wi
 and the 2x1 box-filter downscale. TextureCopy is a raw copy line by line, with a gap after each
 input line and each output line. Both have CPU code in `transfer.cpp` for the cases where the
 source is not held in GL.
+
+A TextureCopy of a whole held colour buffer runs in GL as well (2026-12-19, `targets.h`,
+`texture_copy`). The game's ending needs it: the last picture, in the castle courtyard, turns sepia.
+For each step the game draws the scene, copies the top screen's colour buffer (480x400, RGBA8)
+into a 512x512 RGBA8 texture and draws that texture over the same buffer. On the CPU every step
+waited for the GPU, read the buffer back and decoded a megabyte of texture
+([Performance](09-performance.md), "The ending in sepia").
+
+- The copy is a GL texture of the buffer's 1x pixels, the ones a write-back gives, also where the
+  buffer is held at 2x. So the picture is the same as on the CPU path.
+- A draw whose texture holds the copy as a rectangle of its tiles gets those pixels from GL, laid
+  over the texture made from memory (`sync_texture`, `textures::Cache::bind`). Such a texture has
+  plain `GL_RGBA8` storage on Panfrost too: Mesa's `glCopyTexSubImage2D` into a view of
+  `GL_RGBA8UI` storage ("Textures: decoded on the CPU") writes wrong values. The first version did
+  that and drew a flat orange picture on the Plus, with perfect timing (2026-12-19).
+- Any other reader of that memory gets the bytes first, like an owed framebuffer. The gaps between
+  the copy's lines keep what they held.
+- Any other form (a part of the buffer, a gap that is not whole tiles, a buffer drawn into since its
+  flush) takes the CPU path or its STOP, as before.
 
 ## Shader programs on the Mali
 
