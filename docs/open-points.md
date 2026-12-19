@@ -203,7 +203,7 @@ here.
     something else up too.
     Open: what that is, what holds the guest at frame 19678, and P1 with the ring
     (`accept.sh rate`).
-17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
+17. Closed on 2026-12-19: the RG DDS (Android 16, no 32-bit CPU state) is supported. Its guest
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
     0.5 MB larger. The RG DS takes the 32-bit guest and runs as before (`boss` 99.37 %, `hyrule`
@@ -229,8 +229,13 @@ here.
     The RG DDS renders at 3x without options since 2026-12-17 (`docs/architecture/06-graphics.md`,
     "Internal resolution"), and its instanced effects no longer stall the render thread (there,
     "Vertex fetch and draws"). The maintainer played that for six minutes and found it smooth.
-    Open: savestates in the app there (checked on the host only), its documentation, and the
-    words of the builders and the settings screen, which say 2x and 4:3 for what is 3x and 5:3 there.
+    Savestates work in the app there since 2026-12-19 without a change to the code: the developer app
+    and a built game, with the stick clicks and the menu's slots (`docs/savestate.md`, "Checked on the
+    RG DDS"). The settings screen offers 3x and 3DS there and no 4:3, and the builder's window names
+    both devices. The device's facts are in `docs/architecture/03-rg-ds.md`, "The RG DDS".
+    The keys of that check came over adb; the maintainer played the developer app there the same day
+    and found nothing wrong. Not checked: the words of the builder APK on the device (it shares the
+    settings screen), and a state from an RG DS on the device.
 18. Closed on 2026-12-17: the first page flip after a panel's mode set can be refused on the Plus,
     "Device or resource busy" on DSI-1. It ended the uncounted `kokiri` of 2026-12-16 22:04 with
     `END FAIL`, the only one of 268 kept runs. Such a flip is now tried again every 2 ms for up to

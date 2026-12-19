@@ -2,7 +2,7 @@
 
 This chapter lists where the port behaves differently from a 3DS, what is not built yet, and
 what could stop the port from working. It is a snapshot of 2026-12-09. The port plays the game
-on the RG DS with picture, sound, saves and savestates, but nobody has played it from start to
+on the RG DS and the RG DDS with picture, sound, saves and savestates, but nobody has played it from start to
 end yet. Read this chapter before you trust a result in a place of the game that no run has
 visited.
 

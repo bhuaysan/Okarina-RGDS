@@ -1,10 +1,11 @@
 # Okarina RGDS
 
 Clean-room native port of **The Legend of Zelda: Ocarina of Time 3D**
-(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** (Android) and **RG DS Plus**
+(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** and **RG DDS** (Android) and **RG DS Plus**
 (BananaOS, Linux). Both screens, no
-emulator and no recompiler: the device's CPU executes the game's own 32-bit ARM
-code directly.
+emulator: the CPU of the RG DS and the RG DS Plus executes the game's own 32-bit ARM
+code directly. The RG DDS's CPU cannot, so our own translator turns that code into 64-bit ARM code
+there.
 
 Our own stack: a loader that maps the game's program where the 3DS maps it, a
 hand-written HLE layer for the 3DS kernel and services, and a PICA200 command-stream
@@ -27,6 +28,9 @@ and hands on only notes in its own words (`docs/architecture/10-method.md`).
 - **Two ways onto the RG DS** (`docs/builder.md`): a builder on the player's computer packages
   their own dump into an APK (command line only for now), or the shell APK imports the dump on
   the device.
+- **The RG DDS plays the same APK** at 3x and, by default, 60 pictures a second, with savestates
+  (checked on the device on 2026-12-19, `docs/savestate.md`). Its CPU has no 32-bit state: the app
+  picks the 64-bit guest there (`docs/architecture/04-native-execution.md`).
 - **The RG DS Plus runs the game, but not yet well enough.** One file, `Okarina.sh`, installs
   it from BananaOS's menu. Until 2026-12-13 the app ran out of memory within minutes in heavy
   scenes; separable shader programs fixed that (`docs/architecture/06-graphics.md`). Still open:
@@ -185,6 +189,10 @@ GLES 3.2, 2.9 GiB RAM, and two 640×480@60 Hz panels exposed as separate Android
 displays. By default the top screen is rendered at 2x with the game's view widened to
 fill its 640×480 panel (letterboxed 400×240 → 1.6×, 640×384, by a setting); the bottom
 screen is 320×240 → 2.0× (640×480, fullscreen, and it is the touch surface).
+
+Anbernic RG DDS (`pineapple`, Android 16): Snapdragon SG6275P with 8 cores, Adreno 22, GLES 3.2,
+7.2 GiB RAM, a 1200×720 upper and a 960×720 lower panel at 60 Hz. Both screens are drawn at 3x and
+fill their panels (`docs/architecture/03-rg-ds.md`, "The RG DDS").
 
 Anbernic RG DS Plus (BananaOS 0.7.0, kernel 7.2.7, read on 2026-12-13): the same RK3568, Mesa
 25.0.7 Panfrost with GLES 3.1, 981 MB RAM without swap, and two 1024×768@60 Hz panels. The

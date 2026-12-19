@@ -229,7 +229,7 @@ a recording, `--load <file>` replays a recording made after a load from it.
 
 ## In the app (round 186; `app/jni/app.cpp`, `app/jni/chord.h`)
 
-- **Keys** (the RG DS's stick clicks): L3+R3 saves the current moment into
+- **Keys** (the stick clicks of the RG DS and the RG DDS): L3+R3 saves the current moment into
   `<files>/states/quick`; SELECT+L3+R3 (SELECT held first) loads it. A chord fires once, at the
   press that completes it; a held chord does not repeat. SELECT is kept from the game while a
   load's chord holds it. L3 alone (the mark) and R3 alone (the counter) act at their release.
@@ -347,3 +347,25 @@ done
 Then on the host, per program and k, the comparison of `tests/guest/state.sh`: the lines of
 `.full` after `guest: enter` must equal the lines of `.k.save` after `guest: enter` up to
 `guest: STATE saved`, followed by the lines of `.k.load` after `guest: STATE loaded`.
+
+## Checked on the RG DDS
+
+On 2026-12-19, Android 16 with SELinux enforcing, the 64-bit guest, 60 pictures a second on, the
+100 % save (USA Rev 1), keys sent over adb. No save or load was refused, and no run ended with a
+STOP or FAIL line.
+
+| What | Developer app, private storage | Built game, shared storage |
+| --- | --- | --- |
+| L3+R3 saves, SELECT+L3+R3 loads | 13 rounds, 12 of them right after a press of B (the sword); logcat kept 9 of them | 8 rounds: 6 on the title screen, 1 in the file select, 1 in play |
+| Press to saved | 0.23-0.38 s | 0.38-0.56 s |
+| Press to the first picture of a load | 0.41-0.47 s | 0.33-0.57 s |
+| Slots of the in-game menu | slot 1 saved and loaded | slot 1 saved; slot 2 saved, the app ended, slot 2 loaded after a new start |
+| Start with `--es state quick` | yes | - |
+| A save after standby and wake | - | yes |
+
+In the developer app Link stood with the sword sheathed at the save, drew it, and had it sheathed
+again after the load. The shared folder held no `.tmp` and no `.old` afterwards. A state is 43 to
+53 MB there.
+
+Not checked on the device: a state carried over from an RG DS. `tests/guest64` checks on the host
+that the 64-bit guest refuses one by name.

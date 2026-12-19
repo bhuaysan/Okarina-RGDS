@@ -250,6 +250,12 @@ The default picture:
 | top screen, letterboxed (`lever 0`) | 400×240 | 1.6x | 640×384, centred, 48 px bars above and below |
 | bottom screen | 320×240 | 2x | 640×480, the whole lower panel |
 
+On the RG DDS the panels are the other way round: the `Activity` on display 0 has the upper panel and
+the top screen, and the `Presentation` on display 2 the lower panel and the bottom screen
+([The RG DS](03-rg-ds.md#the-rg-dds)). The default picture there is 3x on both: 400×240 at 1200×720
+and 320×240 at 960×720, each on its whole panel. The top panel has the 3DS screen's own shape, so
+the view is not widened.
+
 Upscaling is nearest only. [Graphics](06-graphics.md) explains the widened view and the 2D
 layer.
 
@@ -258,7 +264,7 @@ layer.
 The split layout is the only layout. When the app finds no presentation display, it stops with
 the line `FAIL no presentation display: one screen has nowhere to go`.
 
-We chose this on purpose. The RG DS always has both panels, and it is the only target device. A
+We chose this on purpose. Every device we support has both panels. A
 single-display layout would need a second composition path, a focus switch between screens and
 its own tests. The settings are a separate activity, not an overlay, so no screen ever takes
 the key focus from the game.
@@ -527,7 +533,8 @@ A save:
 The rename makes the save atomic: a kill during a save leaves the old state or none, never a
 partial one. On Android's shared storage, `renameat2` with `RENAME_EXCHANGE` fails with
 `EINVAL`, so there the guest process renames through `<dir>.old`. A quicksave in shared storage
-held the game for 1.78-1.88 s on the RG DS, against 1.09 s in private storage.
+held the game for 1.78-1.88 s on the RG DS, against 1.09 s in private storage. On the RG DDS it was
+0.38-0.56 s, against 0.23-0.38 s (2026-12-19, `docs/savestate.md`).
 
 A load does not happen inside the running guest process. A guest's threads cannot be replaced
 in a running process. So:
@@ -538,7 +545,7 @@ in a running process. So:
 4. It starts a new guest process with `--state-load <dir> --state-saves live`.
 5. It opens its renderer session from `renderer.bin`.
 
-A load on the RG DS took 0.24 s. `--state-saves live` leaves the player's own save files as they
+A load on the RG DS took 0.24 s. On the RG DDS the first picture came 0.33-0.57 s after the key press. `--state-saves live` leaves the player's own save files as they
 are. A load on the host uses the state's copy of the save files instead.
 
 A run is deterministic, so a loaded state can be checked against the run that was never
@@ -600,6 +607,8 @@ one reinstall.
 
 A game APK carries its settings in `assets/settings.properties`: resolution (2x, panel size,
 1x), the 4:3 top screen, aiming by motion with sensitivity and inversion, and the fps counter.
+On the RG DDS the settings screen offers 3x and 1x, and no 4:3: its top panel is 5:3 and
+3x is its panels' size, so the other choices would change nothing (`Settings.java`, `forStart`).
 Sound is always on. Settings that the game's own settings screen changes go into
 `files/settings-override.properties`. At start the order is: intent extra, then the override,
 then the builder's value, then the built-in constant. A rebuild with a new builder value wins
@@ -608,18 +617,18 @@ over the player's older override of the same key.
 ### Where saves live
 
 A packaged or imported game keeps its saves in shared storage, in
-`/storage/emulated/0/OoT3D-Native/saves/savedata/`, and its savestates in
-`OoT3D-Native/states/`. An uninstall does not remove this folder. A new install, even one signed
+`/storage/emulated/0/Okarina-RGDS/saves/savedata/`, and its savestates in
+`Okarina-RGDS/states/`. An uninstall does not remove this folder. A new install, even one signed
 with another key, finds the saves there. The game needs "All files access" for it; on the RG DS
-this is granted by default.
+and the RG DDS this is granted by default.
 
 The price is weaker protection. Any app with all files access can change these files. The
 checks for a private directory (mode 0700, own uid) cannot hold on shared storage.
 
 Two things stay private and are lost with an uninstall: the recordings and the shader cache.
 
-The shared folder is still named `OoT3D-Native/`. A rename to `Okarina-RGDS/` is planned but not
-done.
+The folder was named `OoT3D-Native/` before; the app renames an old one at its start
+(`SharedFolder.java`).
 
 ## Play recordings
 

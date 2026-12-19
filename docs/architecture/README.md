@@ -14,7 +14,7 @@ Each chapter ends with a list of its sources in this repository. The terms have 
 | --- | --- |
 | [01 Overview](01-overview.md) | What the port is, what runs natively and what is rebuilt, and how it is different from an emulator. |
 | [02 The 3DS](02-3ds-hardware.md) | The parts of the 3DS that the game uses: CPU, memory, kernel, services, PICA200, DSP, screens and the ROM container. |
-| [03 The RG DS](03-rg-ds.md) | The device: CPU, GPU, the two panels, the Android system and the conditions that make native execution possible. |
+| [03 The RG DS](03-rg-ds.md) | The device: CPU, GPU, the two panels, the Android system and the conditions that make native execution possible. Also how the RG DDS differs. |
 | [04 Native execution](04-native-execution.md) | How the guest process loads the game code, which instructions it rewrites, and how the safety net works. |
 | [05 Kernel and services](05-hle-kernel-and-services.md) | How our HLE answers kernel calls and service requests, the thread model and the virtual clock. |
 | [06 Graphics](06-graphics.md) | How the renderer converts PICA200 command lists into GLES on the Mali GPU. |
