@@ -220,6 +220,12 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env
   return line == nullptr ? nullptr : env->NewStringUTF(line);
 }
 
+// Whether run `id` ended by the menu's "Quit game" (Main.java closes the app then).
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_okarina_app_Main_playerQuit(JNIEnv*, jclass,
+                                                                             jlong id) {
+  return core::player_quit(uint64_t(id)) ? 1 : 0;
+}
+
 // Round 107: the activity has left the screen (paused, or a surface destroyed: Main.java, on the
 // UI thread, before surfaceDestroyed returns). The window surfaces are destroyed and the windows
 // released under g_present_mu - the render thread presents only while it holds it, and is current

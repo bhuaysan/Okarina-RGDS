@@ -179,6 +179,9 @@ bool running(uint64_t id);
 // How run `id` ended, a line for the player (nullptr while it goes on, or another run). The
 // text stays valid until the next call.
 const char* ended(uint64_t id);
+// Whether run `id` has ended because the player chose "Quit game" in the menu: the platform then
+// closes the game instead of showing how the run ended.
+bool player_quit(uint64_t id);
 // The screens left: the surfaces are destroyed and the windows released; the run waits.
 void pause(uint64_t id);
 // The screens are back: on the present lock, once the run is found paused, attach(ctx) gives

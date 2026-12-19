@@ -4504,6 +4504,10 @@ const char* note(uint64_t id) {
 
 bool running(uint64_t id) { return id == g_run_id && g_running.load() && !g_ended.load(); }
 
+bool player_quit(uint64_t id) {
+  return id == g_run_id && !g_running.load() && strcmp(g_quit_why.load(), kMenuQuit) == 0;
+}
+
 const char* ended(uint64_t id) {
   if (id != g_run_id) return nullptr;
   static char line[sizeof g_end_text];  // the UI thread's only, as note()'s

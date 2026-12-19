@@ -425,7 +425,7 @@ so the A that chose "Resume" does not also act in the game.
 | Game language | Auto or one of the languages the version has (USA English, French, Spanish; Europe English, French, German, Italian, Spanish; Japan only Japanese); takes effect at the next start |
 | Screenshot | both screens without the menu, top above bottom, as a PNG in `screenshots/` |
 | Info | the build, the sizes the screens are rendered at, the run's folder |
-| Quit game | asks once, then ends the run as the held home key does |
+| Quit game | asks once, then ends the run as the held home key does. On Android the app closes and its task leaves the recents list, so the launcher is back; until 2026-12-19 it stayed, with the line of how the run ended over the frozen screens. That line is now only for a run that ended by itself |
 
 The finger chooses the row under it while it is down, so one that landed beside its row can slide
 onto it; lifting it does what the row does. On a value `< ... >` the left half steps back and the

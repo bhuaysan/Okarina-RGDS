@@ -251,6 +251,8 @@ public final class Main extends Activity {
     private static native void stop(long run);
     // Round 118: how the run ended, a line for the player; null while it goes on.
     private static native String ended(long run);
+    // Whether it ended by the in-game menu's "Quit game": the app closes then.
+    private static native boolean playerQuit(long run);
     // Item 131: the newest line about a savestate ("saved: ...", "load refused: ..."), once;
     // null when there is no new one. Shown over the lower panel for NOTE_MS.
     private static native String note(long run);
@@ -625,6 +627,13 @@ public final class Main extends Activity {
         @Override public void run() {
             if (!started) return;
             final String why = running(run) ? null : ended(run);
+            // The player's own end needs no line: the activity finishes (onDestroy: stop()) and its
+            // task goes from the recents list, so Android shows its launcher again.
+            if (why != null && playerQuit(run)) {
+                Log.i(TAG, "the player quit the game: the app closes");
+                finishAndRemoveTask();
+                return;
+            }
             if (statusTick++ % 40 == 0) menuStatus(batteryPercent());
             final String n = note(run);
             if (n != null) {
@@ -1331,8 +1340,9 @@ public final class Main extends Activity {
     // as BACK and finished the activity, so the game could not be resumed). Decision: BACK during
     // a run is HOME - the task moves to the back (moveTaskToBack), onPause sends HOME to the game
     // as for any other leaving, and the app comes back through the recents list or am start into
-    // the paused run. The run ends by the recents list's swipe (onDestroy: stop(), END ok) or when
-    // it has ended already (BACK then finishes as usual). API 33+ delivers BACK to an
+    // the paused run. The run ends by the menu's "Quit game" (the app closes: check), by the
+    // recents list's swipe (onDestroy: stop(), END ok) or when it has ended already (BACK then
+    // finishes as usual). API 33+ delivers BACK to an
     // OnBackInvokedCallback registered on the activity's dispatcher, and only when the manifest
     // opts in (android:enableOnBackInvokedCallback="true"; false makes the system ignore it,
     // docs/reference/Predictive back - Android Developers.txt); before 33 onBackPressed gets it.
