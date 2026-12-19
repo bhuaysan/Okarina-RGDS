@@ -314,6 +314,7 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool 
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
 int64_t queue_margin(int native);                         // app.cpp
+int64_t pause_refresh(int64_t due, int64_t earliest, int64_t period);
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 int64_t vblank_spacing(int64_t spacing, int64_t distance, int64_t gap);  // app.cpp, Start::pace 1
 int64_t queue_spacing(int pace, int64_t spacing, int64_t distance, int64_t gap);  // app.cpp
@@ -3054,6 +3055,12 @@ int main(int argc, char** argv) {
       check(got == E + P, "pace 1: a picture 3 guest VBlanks after the last, ready for 2, is not "
                           "queued 3 refreshes after it");
     }
+    // After a load pause: the cadence's refresh, between the first reachable one and the one after.
+    check(pause_refresh(E - 3 * P, E, P) == E && pause_refresh(E, E, P) == E &&
+              pause_refresh(E + P / 3, E, P) == E && pause_refresh(E + P - P / 3, E, P) == E + P &&
+              pause_refresh(E + P, E, P) == E + P && pause_refresh(E + 5 * P, E, P) == E + P,
+          "the first picture after a load pause is not at its cadence, at most one refresh past the "
+          "first it can reach");
     // A queued picture that misses its refresh moves the cadence once (ontime.h Slip). 60 pictures
     // two refreshes apart, each swapped 12 ms before the vblank of the refresh it is due at, so just
     // outside the 11 ms margin; every fifth needs 15 ms of GPU work, the others 8, and one whose work

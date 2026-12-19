@@ -11,6 +11,8 @@ here.
      draw, so frame 5108 would take about 6 ms longer there; that was locked in most runs, not all.
    - The moved cadence (`ontime.h` `Slip`) also runs on the RG DS and is not measured there. Nor is
      the new ETC1 decode, which is tested on arm64 only.
+   - The cadence kept over a load pause (`app/jni/app.cpp` `pause_refresh`, 2026-12-19) also runs on
+     the RG DS and the RG DDS and is measured on the Plus only.
 2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
    then played locked (P5 passes; it was about 50 s on 2026-12-13). On 2026-12-17 it was 12 s. The
    text still says "about half a minute". That is a replay's result; the maintainer has not played
