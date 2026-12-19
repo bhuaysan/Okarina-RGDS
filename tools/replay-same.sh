@@ -42,7 +42,7 @@ else
     git -C "$root" archive "$hash" | tar -x -C "$dir/src" || err "archive of $ref failed"
     log=$dir/build.log
     { cmake -S "$dir/src" -B "$dir/build" &&
-      cmake --build "$dir/build" --target pica-replay -j "${REPLAY_SAME_JOBS:-$(nproc)}"; } >"$log" 2>&1 ||
+      cmake --build "$dir/build" --target pica-replay -j "${REPLAY_SAME_JOBS:-$(sh "$here/jobs.sh")}"; } >"$log" 2>&1 ||
       { tail -n 5 "$log" >&2; mv "$log" "$root/build/replay-same/failed-$hash.log"; rm -rf "$dir"
         err "the build of $ref failed (log: build/replay-same/failed-$hash.log)"; }
     [ -x "$refbin" ] || { rm -rf "$dir"; err "the build of $ref made no pica-replay"; }

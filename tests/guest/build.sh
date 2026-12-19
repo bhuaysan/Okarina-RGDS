@@ -27,8 +27,8 @@ asm panel.s panel 0x4000        # --lever 8's three sites (runtime/guest/main.cp
 # The same at the EUR and JPN rows' sites (runtime/guest/title.cpp: USA's +32 and -40).
 asm panel.s panel-eur 0x4000 -Wa,-defsym,PANEL_SHIFT=32
 asm panel.s panel-jpn 0x4000 -Wa,-defsym,PANEL_SHIFT=-40
-# The C programs are independent of each other: one compile each, as many at once as there are
-# cores (one after the other they were ~30 s of the guest area, the fixture stage's floor).
+# The C programs are independent of each other: one compile each, as many at once as
+# tools/jobs.sh says (one after the other they were ~30 s of the guest area, the fixture stage's floor).
 # rt.s first: its _start must be the first bytes of .text, at the entry address.
 # -N puts code and data into one segment at 0x00100000: a C program has data, and the
 # loader accepts only page-aligned segments.
@@ -36,7 +36,7 @@ asm panel.s panel-jpn 0x4000 -Wa,-defsym,PANEL_SHIFT=-40
 export CC TARGET LINK OUT
 for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   [ -e "$src" ] && printf '%s\n' "$src"
-done | xargs -P "$(nproc)" -n 1 sh -c '
+done | xargs -P "$(sh ../../tools/jobs.sh)" -n 1 sh -c '
   src=$1
   extra=""; case $src in *poll_yield*) extra="-Wl,--section-start=.pollsite=0x4946d8" ;; esac
   # shellcheck disable=SC2086

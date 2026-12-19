@@ -92,7 +92,7 @@ if [ ! -f "$BUILD/CMakeCache.txt" ]; then
   cmake -B "$BUILD" -DCMAKE_BUILD_TYPE=RelWithDebInfo >"$log" 2>&1 ||
     { say "FAIL: cmake configure"; sed 's/^/      /' "$log"; exit 1; }
 fi
-if cmake --build "$BUILD" --parallel >"$log" 2>&1; then
+if cmake --build "$BUILD" --parallel "$(sh tools/jobs.sh)" >"$log" 2>&1; then
   say "ok:   build ($BUILD)"
 else
   say "FAIL: build"

@@ -796,9 +796,9 @@ if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -
   SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp"
   export SANFLAGS FIX
   set +e
-  ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
+  ls $SANSRC | xargs -P "$(sh tools/jobs.sh)" -I{} sh -c \
     'o=$FIX/asan/obj/$(basename {} .cpp); c++ $SANFLAGS -c {} -o "$o.o" >"$o.txt" 2>&1'
-  ls tests/pica/t_*.cpp | xargs -P "$(nproc)" -I{} sh -c \
+  ls tests/pica/t_*.cpp | xargs -P "$(sh tools/jobs.sh)" -I{} sh -c \
     't=$(basename {} .cpp); c++ $SANFLAGS {} "$FIX"/asan/obj/*.o -o "$FIX/asan/$t" >"$FIX/asan/$t.txt" 2>&1'
   set -e
   for src in $SANSRC; do
