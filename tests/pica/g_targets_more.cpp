@@ -6,8 +6,13 @@
 //   (3) a ninth transfer output takes the oldest slot and writes that output to memory first;
 //   (4) transfer() syncs its destination as a writer: an owed output that part of it covers
 //       reaches memory before the new output is made;
-//   (5) screen_texture() of memory that an owed output only partly covers syncs it first.
-// A sixth place, transfer()'s refusal of a source under an owed output, cannot be reached (see
+//   (5) screen_texture() of memory that an owed output only partly covers syncs it first;
+//   (7) a TextureCopy of a colour buffer held in GL (texture_copy()): what it takes and refuses,
+//       the texture it goes into (sync_texture(), textures::Cache::bind), and memory afterwards;
+//   (8) a TextureCopy's gaps keep what GL holds of them;
+//   (9) a reader of the colour buffer leaves the depth buffer owed;
+//   (10) the copy of a buffer held at 2x is the 1x pixels of its write-back.
+// A sixth place (6), transfer()'s refusal of a source under an owed output, cannot be reached (see
 // the end of this file).
 // Every block uses only the order bind, draws, FLUSH and then readers or writers of memory, and
 // never draws into a pair again after its FLUSH before the reader meets it, so it holds in the
@@ -18,6 +23,8 @@
 #include "egl.h"
 #include "pica_test.h"
 #include "targets.h"
+#include "texture.h"
+#include "textures.h"
 #include "transfer.h"
 
 namespace {
@@ -84,6 +91,45 @@ struct Source {
     CHECK(u.transfer(kPlain, kBig, in_bytes, kFcram + k * 0x2000 + extra, out_bytes, &done) && done);
   }
 };
+
+// A TextureCopy of Source's 128 x 16 buffer into a 256 x 32 RGBA8 texture at kTex, 16 pixels from
+// its left edge and one row of tiles from its first: lines of 128 x 8 pixels (0x100 units of 16
+// bytes), 128 pixels between them.
+constexpr uint32_t kTex = 0x18300000, kTexBytes = 256 * 32 * 4, kInto = kTex + (32 + 2) * 256;
+const pica::TextureCopy kGap = {128 * 16 * 4, 0x100, 0x100 << 16 | 0x100, 0xC};
+uint8_t* at(uint32_t pa) { return vram + (pa - pica::kVramPhysical); }
+
+bool copy_to(targets::Targets& u, const pica::TextureCopy& c, uint32_t src, uint32_t dst) {
+  uint32_t in = 0, out = 0;
+  bool done = false;
+  CHECK(pica::texture_copy_sizes(c, &in, &out));
+  CHECK(u.texture_copy(c, src, in, dst, out, &done) && u.gl_failure() == nullptr);
+  return done;
+}
+
+pica::TexUnit rgba8(uint32_t addr, uint32_t w, uint32_t h) {
+  pica::TexUnit t = {};
+  t.addr = addr, t.format = pica::kTexRGBA8, t.width = w, t.height = h, t.levels = 1;
+  t.bytes = w * h * 4;
+  return t;
+}
+
+// The texture bound to unit 0 holds what texture_decode() makes of `ref`.
+void same_texels(const uint8_t* ref, uint32_t w, uint32_t h) {
+  static uint8_t want[256 * 512 * 4], got[256 * 512 * 4];
+  CHECK(pica::texture_decode(pica::kTexRGBA8, w, h, ref, w * h * 4, want, true) ==
+        pica::TexResult::kOk);
+  GLint texture = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+  GLuint fbo = 0;
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, GLuint(texture), 0);
+  glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, got);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteFramebuffers(1, &fbo);
+  CHECK(memcmp(want, got, w * h * 4) == 0);
+}
 
 }  // namespace
 
@@ -221,6 +267,180 @@ int main() {
   // destination meets a held buffer, another loop of transfer()); a pair bound while an output
   // is owed over its bytes reads them in bind() (sync), which writes the output to memory and
   // ends its debt.
+
+  // (7) A TextureCopy of a whole held colour buffer, with the textures stored as GL_RGBA8 and
+  // through a view (textures.h, Storage; the RG DS Plus's way).
+  const textures::Storage ways[] = {textures::Storage::kRgba8, textures::Storage::kView};
+  for (const textures::Storage storage : ways) {
+    textures::storage = storage;
+    // The texture made from memory through a view is made anew, plain, for the first patch.
+    const uint32_t decodes = textures::through_view() ? 2 : 1;
+    Source s;
+    textures::Cache cache;
+    s.u.watch(&cache);
+    static uint8_t before[kTexBytes], ref[kTexBytes];
+    for (uint32_t i = 0; i < kTexBytes; ++i) before[i] = uint8_t(i * 7 + (i >> 8));
+    memcpy(at(kTex), before, kTexBytes);
+    const pica::TexUnit t = rgba8(kTex, 256, 32);
+    targets::Patch patch;
+    CHECK(s.u.sync_texture(t, &patch) && patch.fbo == 0);
+    CHECK(cache.bind(0, t, at(kTex), calls::direct(), &patch) == pica::kNumRegs);
+    same_texels(before, 256, 32);
+
+    memcpy(ref, before, kTexBytes);
+    pica::texture_copy(kGap, at(kBig), ref + (kInto - kTex));
+    CHECK(copy_to(s.u, kGap, kBig, kInto));
+    CHECK(memcmp(at(kTex), before, kTexBytes) == 0);  // in GL alone
+    CHECK(s.u.sync_texture(t, &patch) && patch.fbo != 0);
+    CHECK(patch.x == 16 && patch.y == 8 && patch.w == 128 && patch.h == 16);
+    CHECK(memcmp(at(kTex), before, kTexBytes) == 0);
+    CHECK(cache.bind(0, t, at(kTex), calls::direct(), &patch) == pica::kNumRegs);
+    CHECK(cache.decodes() == decodes);
+    same_texels(ref, 256, 32);
+
+    // Drawn into and copied again: another patch over the same texture, and none of the copy
+    // before in memory.
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    paint(0x12, 0x34, 0x56, 0x78);
+    CHECK(!copy_to(s.u, kGap, kBig, kInto));  // not flushed: the caller's, whose sync() stops it
+    put(s.gpu, 0x111, 1);
+    const uint64_t made = patch.made;
+    CHECK(copy_to(s.u, kGap, kBig, kInto));
+    CHECK(memcmp(at(kTex), before, kTexBytes) == 0);
+    CHECK(s.u.sync_texture(t, &patch) && patch.fbo != 0 && patch.made != made);
+    CHECK(cache.bind(0, t, at(kTex), calls::direct(), &patch) == pica::kNumRegs);
+    CHECK(cache.decodes() == decodes);  // the same texture object, its pixels from GL
+    static uint8_t flat[128 * 16 * 4];
+    for (uint32_t i = 0; i < sizeof flat; i += 4) flat[i] = 0x78, flat[i + 1] = 0x56, flat[i + 2] = 0x34, flat[i + 3] = 0x12;
+    memcpy(ref, before, kTexBytes);
+    pica::texture_copy(kGap, flat, ref + (kInto - kTex));
+    same_texels(ref, 256, 32);
+
+    // Textures that the copy is not a rectangle of - another format, another width, one that ends
+    // inside it - read memory: the copy is there, its gaps as they were, and the texture made from
+    // those bytes is dropped.
+    const uint32_t other[][3] = {{kTex, 128, 64}, {kTex, 512, 16}, {kTex, 256, 16}, {kInto + 256, 256, 8}};
+    for (const auto& o : other) {
+      memcpy(at(kTex), before, kTexBytes);
+      cache.written(kTex, kTexBytes);
+      CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+      put(s.gpu, 0x111, 1);
+      CHECK(copy_to(s.u, kGap, kBig, kInto));
+      CHECK(s.u.sync_texture(rgba8(o[0], o[1], o[2]), &patch) && patch.fbo == 0);
+      CHECK(memcmp(at(kTex), ref, kTexBytes) == 0);
+      CHECK(!cache.made_from(kTex, kTexBytes));
+    }
+    pica::TexUnit ia8 = rgba8(kTex, 256, 64);
+    ia8.format = pica::kTexIA8;
+    memcpy(at(kTex), before, kTexBytes);
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    put(s.gpu, 0x111, 1);
+    CHECK(copy_to(s.u, kGap, kBig, kInto));
+    CHECK(s.u.sync_texture(ia8, &patch) && patch.fbo == 0 && memcmp(at(kTex), ref, kTexBytes) == 0);
+
+    // A writer of part of it: the copy reaches memory first. Of all of it: it is nothing.
+    memcpy(at(kTex), before, kTexBytes);
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    put(s.gpu, 0x111, 1);
+    CHECK(copy_to(s.u, kGap, kBig, kInto));
+    CHECK(s.u.sync(kInto + 64, 16, true) && memcmp(at(kTex), ref, kTexBytes) == 0);
+    memcpy(at(kTex), before, kTexBytes);
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    put(s.gpu, 0x111, 1);
+    CHECK(copy_to(s.u, kGap, kBig, kInto));
+    CHECK(s.u.sync(kTex, kTexBytes, true) && memcmp(at(kTex), before, kTexBytes) == 0);
+    CHECK(s.u.finish() && memcmp(at(kTex), before, kTexBytes) == 0);
+
+    // What texture_copy() leaves to the caller: the colour buffer VRAM holds already (after
+    // finish()); lines that are not a row of tiles; a gap of half a tile; a part of the buffer;
+    // an output over a held buffer.
+    CHECK(!copy_to(s.u, kGap, kBig, kInto));
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    put(s.gpu, 0x111, 1);
+    CHECK(!copy_to(s.u, {kGap.size, 0x80, 0x100 << 16 | 0x80, 0xC}, kBig, kInto));
+    CHECK(!copy_to(s.u, {kGap.size, 0x100, 0x100 << 16 | 0x80, 0xC}, kBig, kInto));
+    CHECK(!copy_to(s.u, {kGap.size, 0x100, 8 << 16 | 0x100, 0xC}, kBig, kInto));
+    CHECK(!copy_to(s.u, {kGap.size / 2, 0x100, 0x100 << 16 | 0x100, 0xC}, kBig, kInto));
+    CHECK(!copy_to(s.u, {kGap.size, 0, 0, 0x8}, kBig, kBigDepth));
+    // Without gaps it is an image of the buffer's own width; finish() writes it.
+    memset(at(kTex), 0xA5, kTexBytes);
+    CHECK(copy_to(s.u, {kGap.size, 0, 0, 0x8}, kBig, kTex));
+    CHECK(s.u.sync_texture(rgba8(kTex, 128, 32), &patch) && patch.fbo != 0 && patch.x == 0 && patch.y == 16);
+    CHECK(at(kTex)[0] == 0xA5);
+    CHECK(s.u.finish() && memcmp(at(kTex), at(kBig), kGap.size) == 0 && at(kTex)[kGap.size] == 0xA5);
+    s.u.watch(nullptr);
+    textures::storage = textures::Storage::kAuto;
+  }
+
+  // (8) A second copy, whose gaps hold the first one's pixels: the first is in memory, not lost,
+  // although the second's span covers it.
+  {
+    const uint32_t small = 0x18030000, small_depth = 0x18031000, into = kTex + 20 * 256;
+    Source s;
+    put(s.gpu, 0x11E, 1u << 24 | 7u << 12 | 64);
+    put(s.gpu, 0x06E, 1u << 24 | 7u << 12 | 64);
+    put(s.gpu, 0x11D, small >> 3);
+    put(s.gpu, 0x11C, small_depth >> 3);
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    paint(1, 2, 3, 4);
+    put(s.gpu, 0x111, 1);
+    memset(at(kTex), 0xA5, kTexBytes);
+    CHECK(copy_to(s.u, {64 * 8 * 4, 0, 0, 0x8}, small, into) && at(into)[0] == 0xA5);
+    CHECK(copy_to(s.u, kGap, kBig, kTex));
+    CHECK(word(at(into)) == 0x01020304u && at(kTex)[0] == 0xA5);
+    CHECK(s.u.finish());
+    static uint8_t ref[kTexBytes];
+    memset(ref, 0xA5, kTexBytes);
+    for (uint32_t i = 0; i < 64 * 8; ++i) memcpy(ref + (into - kTex) + 4 * i, at(into), 4);
+    pica::texture_copy(kGap, at(kBig), ref);
+    CHECK(memcmp(at(kTex), ref, kTexBytes) == 0);
+  }
+
+  // (9) Drawn into both buffers: a read of the colour buffer writes colour alone; the depth
+  // buffer's bytes are there once something reads them.
+  {
+    Source s;
+    memset(at(kBigDepth), 0, s.in_bytes);
+    CHECK(s.u.bind(s.gpu) == pica::kNumRegs);
+    paint(9, 8, 7, 6);
+    glDepthMask(GL_TRUE);
+    glClearDepthf(1.0f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    put(s.gpu, 0x111, 1);
+    CHECK(s.u.sync(kBig, s.in_bytes, false));
+    CHECK(word(at(kBig)) == 0x09080706u && word(at(kBigDepth)) == 0);
+    CHECK(s.u.sync(kBigDepth, 4, false) && (word(at(kBigDepth)) & 0xFFFFFF) == 0xFFFFFF);
+  }
+
+  // (10) At 2x (native_screens, twice_screens): a 240 x 320 buffer of made-up bytes, held at 480 x
+  // 640, copied into a 256 x 512 texture.
+  {
+    targets::native_screens = targets::twice_screens = true;
+    const uint32_t src = 0x18100000, src_depth = 0x18180000, size = 240 * 320 * 4;
+    const pica::TextureCopy c = {size, 0x1E0, 0x20 << 16 | 0x1E0, 0xC};
+    pica::Gpu h;
+    targets::Targets u(vram, fcram);
+    h.set_renderer(&u);
+    setup_at(h, 240, 320, src, src_depth);
+    uint32_t seed = 99;
+    for (uint32_t i = 0; i < size; ++i) at(src)[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+    static uint8_t ref[256 * 512 * 4];
+    memset(at(kTex), 0x5A, sizeof ref);
+    memset(ref, 0x5A, sizeof ref);
+    pica::texture_copy(c, at(src), ref + 256);
+    CHECK(u.bind(h) == pica::kNumRegs && u.bound_gl_width() == 480);
+    put(h, 0x111, 1);
+    CHECK(copy_to(u, c, src, kTex + 256));
+    targets::Patch patch;
+    textures::Cache cache;
+    const pica::TexUnit t = rgba8(kTex, 256, 512);
+    CHECK(u.sync_texture(t, &patch) && patch.x == 8 && patch.y == 192 && patch.w == 240 && patch.h == 320);
+    CHECK(cache.bind(0, t, at(kTex), calls::direct(), &patch) == pica::kNumRegs);
+    same_texels(ref, 256, 512);
+    CHECK(u.finish() && memcmp(at(kTex), ref, sizeof ref) == 0);
+    targets::native_screens = targets::twice_screens = false;
+  }
+  CHECK(glGetError() == GL_NO_ERROR);
   glFinish();
   return pass("targets_more");
 }

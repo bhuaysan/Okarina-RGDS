@@ -21,11 +21,16 @@
 // GL (transfer()), its output a GL texture that the screens are presented from (screen_texture())
 // and that reaches memory, like the buffers, only when something reads or writes it there or at
 // the end. Each reader and writer still calls sync() first, so it sees what it saw before.
+//
+// 2026-12-19: a TextureCopy of a whole held colour buffer into a tiled image of its own width or
+// wider runs in GL too (texture_copy()), and a texture that holds that image gets its pixels from GL
+// (sync_texture()): the ending's last picture turns sepia this way, one copy and one draw a step.
 #pragma once
 
 #include <stdint.h>
 
 #include "pica.h"
+#include "texunit.h"
 #include "transfer.h"
 
 namespace targets {
@@ -88,6 +93,14 @@ class Watcher {
   ~Watcher() = default;
 };
 
+// The part of a texture whose pixels are a TextureCopy's, held in GL (Targets::sync_texture):
+// w x h texels from (x, y), GL's rows from t = 0, colour attachment 0 of the framebuffer object
+// `fbo`. `made` tells one copy from the next (from 1 on); fbo 0: no such part.
+struct Patch {
+  uint32_t fbo = 0, x = 0, y = 0, w = 0, h = 0;
+  uint64_t made = 0;
+};
+
 class Targets final : public pica::Renderer {
  public:
   // `vram`: the replay's image of VRAM, pica::kVramBytes bytes from physical pica::kVramPhysical;
@@ -120,9 +133,10 @@ class Targets final : public pica::Renderer {
 
   // Before anything else reads (`write` false) or writes (`write` true) the physical range
   // [addr, addr + size) of VRAM or the linear heap: a DisplayTransfer's source or destination,
-  // a MEMORY record of a recording, a texture, vertices, indices, a screen. Writes back what a
-  // flush left in each pair held that has a buffer in the range; before a write there, the pair
-  // is also no longer held, so that the next bind loads what was written. A transfer's output
+  // a MEMORY record of a recording, a texture, vertices, indices, a screen. Before a read, writes
+  // back what a flush left in each held buffer in the range, and leaves the pair's other buffer
+  // owed; before a write, what it left in both buffers of each pair that has one in the range, and
+  // the pair is no longer held, so that the next bind loads what was written. A transfer's output
   // held in GL in the range reaches memory first; a write that covers all of it drops it
   // instead. Returns false, changing nothing, when `write` meets a held buffer while draws are
   // not flushed (the game never does, A126); when a reader meets a pair whose buffer owes a
@@ -139,6 +153,21 @@ class Targets final : public pica::Renderer {
   // runs it on the CPU. False when GL fails (gl_failure()).
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                 uint32_t out_bytes, bool* done);
+
+  // A TextureCopy of `in_bytes` from physical `src` to `out_bytes` at `dst`, which do not overlap.
+  // When it reads exactly the whole colour buffer of a held pair, with no gap, under transfer()'s
+  // conditions, and writes it as a tiled image of the same width and height inside one at least
+  // as wide (no gap, or lines of one row of tiles with a gap of whole tiles after each), it runs
+  // in GL: the buffer's 1x pixels (kDownFragment, the ones a write-back gives) into a texture that
+  // holds them until sync() or finish() writes them to memory, the gaps untouched; *done is set.
+  // Otherwise as transfer(). The caller does not drop the textures made from the destination:
+  // sync_texture() has the new pixels for them.
+  bool texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in_bytes, uint32_t dst,
+                    uint32_t out_bytes, bool* done);
+  // sync() before a texture is read. A TextureCopy's output held in GL that lies in the RGBA8
+  // texture of one level as a rectangle of its tiles is not written to memory: it is named in
+  // *patch, to be copied over the texture made from memory (textures::Cache::bind).
+  bool sync_texture(const pica::TexUnit& t, Patch* patch);
 
   // The screen whose framebuffer is `rows` rows of 240 pixels B, G, R at physical `addr`
   // (replay.h, session_screen) as a GL texture 240 x `rows`: texel (p, r) pixel p of row r,
@@ -226,7 +255,7 @@ class Targets final : public pica::Renderer {
   // that buffer's alpha was left unknown; nothing here reads or writes it. Call after bind().
   void tag(uint32_t texture);
 
-  static constexpr int kSets = 4, kOutputs = 8;
+  static constexpr int kSets = 4, kOutputs = 8, kCopies = 2;
 
  private:
   // A pair of buffers (colour [0], depth and stencil [1]) as GL holds them.
@@ -250,13 +279,30 @@ class Targets final : public pica::Renderer {
     bool owed = false;
     uint64_t made = 0;
   };
+  // A TextureCopy's output in GL at 1x: w x h pixels of a tiled RGBA8 image `stride` pixels wide,
+  // its pixel (0, 0) at physical `addr`, `bytes` with the gaps between its rows of tiles. GL's
+  // rows as a colour buffer's (targets.cpp, copy()).
+  struct Copy {
+    uint32_t addr = 0, bytes = 0, w = 0, h = 0, stride = 0, texture = 0, fbo = 0;
+    bool owed = false;
+    uint64_t made = 0;
+  };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
+  // The held pair whose colour buffer is w x h at physical `src`, flushed, not yet in VRAM and not
+  // drawn into since, when nothing else held in GL shares a byte with it or a held buffer with
+  // [dst, dst + out_bytes); else -1 (transfer(), texture_copy()).
+  int source_of(uint32_t src, uint32_t in_bytes, uint32_t w, uint32_t h, uint32_t dst,
+                uint32_t out_bytes) const;
+  // sync(), but for the copy `but` (or nullptr), which stays in GL.
+  bool sync_but(uint32_t addr, uint32_t size, bool write, const Copy* but);
+  bool write_copy(Copy& o);
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
-  bool write_back(Set& s);
-  // A buffer of `s` owes VRAM a flush's bytes and was drawn into since (round 086).
-  static bool after_flush(const Set& s);
+  // Writes what a flush left in the buffers of `s` in `which` (bit 0 colour, 1 depth) to VRAM.
+  bool write_back(Set& s, uint32_t which = 3);
+  // A buffer of `s` in `which` owes VRAM a flush's bytes and was drawn into since (round 086).
+  static bool after_flush(const Set& s, uint32_t which = 3);
   bool write_output(Output& o);
   // `texture` holds w x h memory pixels at `scale`; `linear` gets w x h words, each the texel
   // that holds the 1x pixel's centre (targets.cpp, kPackFragment).
@@ -264,6 +310,8 @@ class Targets final : public pica::Renderer {
   // The same for the RGBA8 `texture`: its w x h pixels at 1x reduced on the GPU (kDownFragment),
   // then read, RGBA bytes per pixel, GL's rows from its first.
   bool read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear);
+  // Its pass: draws `texture` reduced to w x h into `fbo` and binds that for reading; under save().
+  bool reduce(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t fbo);
   // One of the kPacks RGBA8 targets at w x h, (re)allocated when none is; under save().
   int pack_target(uint32_t w, uint32_t h);
   // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().
@@ -305,6 +353,7 @@ class Targets final : public pica::Renderer {
   int current_ = -1;  // the pair bound last, -1 none
   uint64_t binds_ = 0, transfers_ = 0;
   Output output_[kOutputs];
+  Copy copy_[kCopies];
   Watcher* watcher_ = nullptr;
   void (*before_)(void*) = nullptr;  // before_gl()
   void* before_ctx_ = nullptr;

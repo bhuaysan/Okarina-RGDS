@@ -573,6 +573,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};
+  targets::Patch patch[3];
   float bias[3] = {0, 0, 0};
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
@@ -587,12 +588,12 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(t[n].addr, t[n].bytes))
       return refuse(pica::texunit_reg(n, 4), kReads, stop);
     *stop = 0x111;
-    if (!targets_.sync(t[n].addr, t[n].bytes, false)) return false;
+    if (!targets_.sync_texture(t[n], &patch[n])) return false;
     bias[n] = t[n].bias;
   }
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
-    *stop = textures_.bind(n, t[n], texels[n], gl_);
+    *stop = textures_.bind(n, t[n], texels[n], gl_, &patch[n]);
     if (*stop != pica::kNumRegs) return false;
   }
   *stop = 0x111;  // the text not fitting is ours

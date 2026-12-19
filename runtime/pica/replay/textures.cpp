@@ -70,8 +70,8 @@ Cache::Viewed make_viewed(uint32_t levels, uint32_t width, uint32_t height) {
 // refuses one, with *bad set, or when GL fails. With `gl_ns` (profile::tex_slow_ns), adds the GL
 // calls' time to *gl_ns (the texture's creation, glGenTextures to glTexStorage2D and its
 // parameters, also to *storage_ns) and the decode's to *decode_ns. `spare`: the texture to use
-// (Cache::take), or null.
-bool upload(const pica::TexUnit& t, const uint8_t* src, const Cache::Viewed* spare,
+// (Cache::take), or null. `plain`: GL_RGBA8 storage in any case (textures.h, bind).
+bool upload(const pica::TexUnit& t, const uint8_t* src, const Cache::Viewed* spare, bool plain,
             GLuint* texture, bool* bad,
             uint64_t* decode_ns = nullptr, uint64_t* gl_ns = nullptr,
             uint64_t* storage_ns = nullptr) {
@@ -88,7 +88,7 @@ bool upload(const pica::TexUnit& t, const uint8_t* src, const Cache::Viewed* spa
     if (rgba == nullptr) return false;
   }
   uint64_t t0 = now();
-  const bool viewed = spare != nullptr || through_view();
+  const bool viewed = spare != nullptr || (!plain && through_view());
   Cache::Viewed v = {};
   if (viewed) {
     v = spare != nullptr ? *spare : make_viewed(t.levels, t.width, t.height);
@@ -209,14 +209,25 @@ void Cache::idle(uint64_t budget_ns) {
   }
 }
 
-uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl) {
-  GLuint texture = 0;
-  for (uint32_t i = 0; i < n_ && texture == 0; ++i) {
-    const Entry& e = entries_[i];
+Cache::Entry* Cache::find(const pica::TexUnit& t) const {
+  for (uint32_t i = 0; i < n_; ++i) {
+    Entry& e = entries_[i];
     if (e.addr == t.addr && e.format == t.format && e.width == t.width && e.height == t.height &&
         e.levels == t.levels)
-      texture = e.texture;
+      return &e;
   }
+  return nullptr;
+}
+
+uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl,
+                     const targets::Patch* patch) {
+  Entry* entry = find(t);
+  const bool patched = patch != nullptr && patch->fbo != 0;
+  if (patched && entry != nullptr && entry->viewed) {  // made anew with plain storage (textures.h)
+    drop(uint32_t(entry - entries_));
+    entry = nullptr;
+  }
+  GLuint texture = entry != nullptr ? entry->texture : 0;
   if (texture == 0) {
     bool bad;
     profile::Scope scope(profile::kTexUpload);  // round 111: a miss's decode and upload
@@ -236,10 +247,10 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
     }
     glActiveTexture(GL_TEXTURE0 + n);
     Viewed spare;
-    const Viewed* const from = take(t, &spare) ? &spare : nullptr;
+    const Viewed* const from = !patched && take(t, &spare) ? &spare : nullptr;
     const bool uploaded =
-        watch ? upload(t, src, from, &texture, &bad, &m.decode_ns, &m.gl_ns, &m.storage_ns)
-              : upload(t, src, from, &texture, &bad);
+        watch ? upload(t, src, from, patched, &texture, &bad, &m.decode_ns, &m.gl_ns, &m.storage_ns)
+              : upload(t, src, from, patched, &texture, &bad);
     glActiveTexture(GL_TEXTURE0);
     if (watch) {
       m.total_ns = profile::now_ns() - start;
@@ -270,8 +281,26 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
       entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
       if (entries_ == nullptr) abort();
     }
-    entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture};
-    count_pages(entries_[n_ - 1], 1);
+    entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture, 0,
+                       !patched && through_view()};
+    entry = &entries_[n_ - 1];
+    count_pages(*entry, 1);
+  }
+  if (patched && entry->patch != patch->made) {
+    // The pixels go from one GL texture into the other, none through memory. Unit n gets this
+    // texture below anyway.
+    profile::Scope scope(profile::kTexUpload);
+    GLint read = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, patch->fbo);
+    glActiveTexture(GL_TEXTURE0 + n);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, GLint(patch->x), GLint(patch->y), 0, 0,
+                        GLsizei(patch->w), GLsizei(patch->h));
+    glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+    if (glGetError() != GL_NO_ERROR) return 0x111;
+    entry->patch = patch->made;
   }
   if (samplers_[0] == 0) glGenSamplers(3, samplers_);
   const GLuint s = samplers_[n];
@@ -332,15 +361,19 @@ bool Cache::made_from(uint32_t addr, uint32_t size) const {
   return false;
 }
 
+void Cache::drop(uint32_t i) {
+  glDeleteTextures(1, &entries_[i].texture);
+  count_pages(entries_[i], -1);
+  entries_[i] = entries_[--n_];
+}
+
 void Cache::written(uint32_t addr, uint32_t size) {
   if (!scan_all && no_texture_in(addr, size)) return;
   const uint64_t end = uint64_t(addr) + size;
   for (uint32_t i = 0; i < n_;) {
     const Entry& e = entries_[i];
     if (addr < uint64_t(e.addr) + e.bytes && e.addr < end) {
-      glDeleteTextures(1, &e.texture);
-      count_pages(e, -1);
-      entries_[i] = entries_[--n_];
+      drop(i);
     } else {
       ++i;
     }

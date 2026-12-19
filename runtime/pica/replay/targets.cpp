@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "profile.h"
+#include "texture.h"
 
 namespace targets {
 
@@ -30,10 +31,13 @@ uint32_t to_vram(uint32_t w, bool colour) { return colour ? __builtin_bswap32(w)
 // counted from the end as a texture's are (A151), so memory row 0 holds the window's top row
 // (card 077, ledger A162: the game's title reads unmirrored only so, A163; no page gives the
 // buffer's row order, and the same screens would come from a DisplayTransfer that reversed rows).
-void copy(uint8_t* tiled, uint32_t* linear, uint32_t w, uint32_t h, bool colour, bool to_tiled) {
+// `stride`: the width of the tiled image, 0 for w; a wider one holds the buffer from its pixel (0, 0).
+void copy(uint8_t* tiled, uint32_t* linear, uint32_t w, uint32_t h, bool colour, bool to_tiled,
+          uint32_t stride = 0) {
+  if (stride == 0) stride = w;
   for (uint32_t y = 0; y < h; ++y)
     for (uint32_t x = 0; x < w; ++x) {
-      uint8_t* p = tiled + 4 * size_t(pica::tiled_index(x, h - 1 - y, w));
+      uint8_t* p = tiled + 4 * size_t(pica::tiled_index(x, h - 1 - y, stride));
       uint32_t v;
       if (to_tiled) {
         v = to_vram(linear[size_t(y) * w + x], colour);
@@ -342,13 +346,9 @@ int Targets::pack_target(uint32_t w, uint32_t h) {
   return k;
 }
 
-bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear) {
-  if (!passes()) return false;
-  Saved saved;
-  save(&saved);  // leaves unit kPackUnit active
-  const int k = pack_target(w, h);
-  glBindFramebuffer(GL_FRAMEBUFFER, pack_fbo_[k]);
-  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+bool Targets::reduce(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t fbo) {
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
   glViewport(0, 0, GLsizei(w), GLsizei(h));
   pass_state(pack_vao_, texture);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -356,9 +356,19 @@ bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale,
   glUniform1i(glGetUniformLocation(down_program_, "down_in"), GLint(kPackUnit));
   glUniform4i(glGetUniformLocation(down_program_, "down_scale"), GLint(scale.xn), GLint(scale.xd),
               GLint(scale.yn), GLint(scale.yd));
+  // The pass writes every pixel, so what `fbo` held is cleared first, as in transfer().
+  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  glClearBufferfv(GL_COLOR, 0, none);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  return true;
+}
+
+bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear) {
+  if (!passes()) return false;
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  bool ok = reduce(texture, w, h, scale, pack_fbo_[pack_target(w, h)]);
   if (ok) {
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, pack_fbo_[k]);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
   }
@@ -491,6 +501,11 @@ Targets::~Targets() {
     glDeleteTextures(1, &s.depth);
   }
   for (Output& o : output_) {
+    if (o.texture == 0) continue;
+    glDeleteTextures(1, &o.texture);
+    glDeleteFramebuffers(1, &o.fbo);
+  }
+  for (Copy& o : copy_) {
     if (o.texture == 0) continue;
     glDeleteTextures(1, &o.texture);
     glDeleteFramebuffers(1, &o.fbo);
@@ -741,6 +756,30 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
 }
 
 bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
+  return sync_but(addr, size, write, nullptr);
+}
+
+bool Targets::sync_texture(const pica::TexUnit& t, Patch* patch) {
+  *patch = Patch();
+  const Copy* in = nullptr;
+  for (const Copy& o : copy_) {
+    if (!o.owed || in != nullptr || t.format != pica::kTexRGBA8 || t.levels != 1 ||
+        t.width != o.stride || o.addr < t.addr || (o.addr - t.addr) % 256 != 0)
+      continue;
+    // The copy's first tile in the texture's, 8x8 pixels of 4 bytes each; memory's rows from the
+    // first, which is the texture's last row in GL (textures.h), as the copy's own.
+    const uint32_t tile = (o.addr - t.addr) / 256, x = tile % (t.width / 8) * 8,
+                   y = tile / (t.width / 8) * 8;
+    if (x + o.w > t.width || uint64_t(y) + o.h > t.height) continue;
+    in = &o;
+    *patch = {o.fbo, x, t.height - y - o.h, o.w, o.h, o.made};
+  }
+  if (sync_but(t.addr, t.bytes, false, in)) return true;
+  *patch = Patch();
+  return false;
+}
+
+bool Targets::sync_but(uint32_t addr, uint32_t size, bool write, const Copy* but) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
@@ -757,14 +796,17 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
     const uint64_t bytes = uint64_t(s.width) * s.height * 4;
     const uint32_t at[2] = {s.fb.colour_addr, s.fb.depth_addr};
     bool hit = false, owed = false;
+    uint32_t which = 0;  // the buffers a reader reads
     for (int i = 0; i < 2; ++i) {
       const bool in = overlap(addr, size, at[i], bytes);
       hit |= in;
       owed |= in && s.unwritten[i];
+      which |= uint32_t(in) << i;
     }
+    if (write) which = 3;
     // A writer that meets a held buffer drops both (below), so everything a flush left is
     // written back first: nothing may stay unwritten once nothing is held (review 146).
-    if ((owed || (write && hit)) && after_flush(s)) {
+    if ((owed || (write && hit)) && after_flush(s, which)) {
       // A reader of a buffer flushed and drawn into since (a writer stops above): it would see
       // the flushed bytes, which are no longer held anywhere (round 086, D16).
       snprintf(stop_line_, sizeof stop_line_,
@@ -774,7 +816,7 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
     }
     if (owed || (write && hit)) {
       held();  // the pipeline's held draw first (before_gl)
-      if (!write_back(s)) return false;
+      if (!write_back(s, which)) return false;
     }
     if (write && hit) s.held = false;
   }
@@ -785,7 +827,42 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
     if (write && addr <= o.addr && uint64_t(o.addr) + o.bytes <= end) o.owed = false;
     else if (held(), !write_output(o)) return false;  // the held draw first, as above
   }
+  for (Copy& o : copy_) {  // a TextureCopy's output, the same
+    if (&o == but || !o.owed || !overlap(addr, size, o.addr, o.bytes)) continue;
+    if (write && addr <= o.addr && uint64_t(o.addr) + o.bytes <= end) o.owed = false;
+    else if (held(), !write_copy(o)) return false;
+  }
   return true;
+}
+
+int Targets::source_of(uint32_t src, uint32_t in_bytes, uint32_t w, uint32_t h, uint32_t dst,
+                       uint32_t out_bytes) const {
+  // Exactly the colour buffer of a held pair, flushed, not yet in VRAM and not drawn into since (so
+  // the buffer holds what VRAM should; once written back, VRAM is read as before; drawn into
+  // since, the caller's sync() stops, round 086).
+  int i = 0;
+  while (i < kSets && !(set_[i].held && set_[i].unwritten[0] && !set_[i].changed[0] &&
+                        set_[i].fb.colour_addr == src && set_[i].width == w && set_[i].height == h))
+    ++i;
+  if (i == kSets || uint64_t(w) * h * 4 != in_bytes) return -1;
+  // Nothing else held in GL shares a byte with the source, and no held buffer with the
+  // destination: then the source's bytes are the flushed ones, and the destination is memory
+  // or an output (the caller's sync()) alone. Otherwise the caller syncs and runs it from memory.
+  for (int j = 0; j < kSets; ++j) {
+    const Set& s = set_[j];
+    if (!s.held) continue;
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    const uint32_t at[2] = {s.fb.colour_addr, s.fb.depth_addr};
+    for (int b = 0; b < 2; ++b) {
+      if ((j != i || b != 0) && s.unwritten[b] && overlap(src, in_bytes, at[b], bytes)) return -1;
+      if (overlap(dst, out_bytes, at[b], bytes)) return -1;
+    }
+  }
+  for (const Output& o : output_)
+    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return -1;
+  for (const Copy& o : copy_)
+    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return -1;
+  return i;
 }
 
 bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
@@ -796,17 +873,8 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   const bool half = (t.flags >> 24 & 3) == 1;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   uint8_t* to = memory(dst, out_bytes);
-  // The source: exactly the colour buffer of a held pair, flushed, not yet in VRAM and not drawn
-  // into since (so the buffer holds what VRAM should; once written back, VRAM is read as before;
-  // drawn into since, the caller's sync() stops, round 086).
-  int i = 0;
-  while (i < kSets && !(set_[i].held && set_[i].unwritten[0] && !set_[i].changed[0] &&
-                        set_[i].fb.colour_addr == src && set_[i].width == t.in_w &&
-                        set_[i].height == t.in_h))
-    ++i;
-  if (i == kSets || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
-      uint64_t(out_w) * t.out_h * 3 != out_bytes)
-    return true;
+  const int i = source_of(src, in_bytes, t.in_w, t.in_h, dst, out_bytes);
+  if (i < 0 || to == nullptr || uint64_t(out_w) * t.out_h * 3 != out_bytes) return true;
   // The output is held at the source's scale. With the 2x1 downscale from a source held at
   // another scale along x than along y (a pair twice a screen's width, e.g. the top's 480x400 at
   // 4/5 x 8/5), the output is held at twice the source's x scale instead (8/5 x 8/5), each output
@@ -820,21 +888,6 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     gl_half = false;
   }
   const uint32_t gw = uint32_t(scaled_x(int32_t(out_w), scale)), gh = uint32_t(scaled_y(int32_t(t.out_h), scale));
-  // Nothing else held in GL shares a byte with the source, and no held buffer with the
-  // destination: then the source's bytes are the flushed ones, and the destination is memory
-  // or an output (sync() below) alone. Otherwise the caller syncs and runs it from memory.
-  for (int j = 0; j < kSets; ++j) {
-    const Set& s = set_[j];
-    if (!s.held) continue;
-    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
-    const uint32_t at[2] = {s.fb.colour_addr, s.fb.depth_addr};
-    for (int b = 0; b < 2; ++b) {
-      if ((j != i || b != 0) && s.unwritten[b] && overlap(src, in_bytes, at[b], bytes)) return true;
-      if (overlap(dst, out_bytes, at[b], bytes)) return true;
-    }
-  }
-  for (const Output& o : output_)
-    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
   if (!passes() || !sync(dst, out_bytes, true)) return false;
   profile::Scope scope(profile::kTransfer);
   // The output's texture: the one this destination had, else one not owed, else the one made
@@ -947,6 +1000,105 @@ bool Targets::write_output(Output& o) {
   return true;
 }
 
+bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in_bytes,
+                           uint32_t dst, uint32_t out_bytes, bool* done) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = stop_case_ = nullptr;
+  *done = false;
+  // The source's size: the held pair's whose colour buffer starts there.
+  uint32_t w = 0, h = 0;
+  for (const Set& s : set_)
+    if (s.held && s.fb.colour_addr == src && uint64_t(s.width) * s.height * 4 == c.size)
+      w = s.width, h = s.height;
+  if (w == 0) return true;
+  // With gaps (transfer.h; units of 16 bytes): lines of one row of tiles, w * 8 pixels of 4
+  // bytes, no gap in the source, whole tiles of 256 bytes after each line in the output, whose
+  // image is then that much wider: a gap of 256 bytes is 8 pixels.
+  uint32_t stride = w;
+  if ((c.flags & 4) != 0) {
+    const uint32_t line = w * 2, gap = c.out_dim >> 16;
+    if (c.in_dim != line || (c.out_dim & 0xFFFF) != line || gap % 16 != 0) return true;
+    stride = w + gap / 2;
+  }
+  const int i = source_of(src, in_bytes, w, h, dst, out_bytes);
+  if (i < 0 || memory(dst, out_bytes) == nullptr) return true;
+  if (!passes()) return false;
+  // The gaps keep what memory holds, so what GL holds of them reaches memory first, all but the
+  // copy before of the same image, which this one covers pixel for pixel.
+  const Copy* same = nullptr;
+  for (const Copy& o : copy_)
+    if (o.owed && o.addr == dst && o.w == w && o.h == h && o.stride == stride) same = &o;
+  if ((stride != w && !sync_but(dst, out_bytes, false, same)) || !sync(dst, out_bytes, true))
+    return false;
+  profile::Scope scope(profile::kTransfer);
+  // One of its size, else any, not owed if there is one, else the one made longest ago, written to
+  // memory first.
+  int k = -1;
+  for (int j = 0; j < kCopies; ++j)
+    if (!copy_[j].owed && (k < 0 || (copy_[j].w == w && copy_[j].h == h))) k = j;
+  if (k < 0) {
+    k = 0;
+    for (int j = 1; j < kCopies; ++j)
+      if (copy_[j].made < copy_[k].made) k = j;
+    if (!write_copy(copy_[k])) return false;
+  }
+  Copy& o = copy_[k];
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  if (o.texture == 0) {
+    glGenTextures(1, &o.texture);
+    glGenFramebuffers(1, &o.fbo);
+  }
+  if (o.w != w || o.h != h) {
+    colour_target(o.texture, o.fbo, w, h);
+    o.w = w, o.h = h;
+  }
+  bool ok = reduce(set_[i].colour, w, h, set_[i].scale, o.fbo);
+  ok = gl_ok() && ok;
+  restore(saved);
+  ++restores_;  // round 152 (state_restores())
+  if (!ok) {
+    gl_failure_ = "the TextureCopy's pass failed in GL";
+    return false;
+  }
+  o.addr = dst, o.bytes = out_bytes, o.stride = stride;
+  o.owed = true;
+  o.made = ++transfers_;
+  *done = true;
+  return true;
+}
+
+// The copy's pixels to memory, in the tiles of its image; the gaps stay as they are.
+bool Targets::write_copy(Copy& o) {
+  uint8_t* to = memory(o.addr, o.bytes);
+  uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(o.w) * o.h * 4));
+  if (to == nullptr || linear == nullptr) {
+    free(linear);
+    gl_failure_ = "out of memory for the TextureCopy's read-back";
+    return false;
+  }
+  profile::gpu_wait();
+  GLint read = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, o.fbo);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  {
+    profile::Scope scope(profile::kReadColour);
+    glReadPixels(0, 0, GLsizei(o.w), GLsizei(o.h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+  }
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+  const bool ok = gl_ok();
+  if (ok) copy(to, linear, o.w, o.h, true, true, o.stride);
+  free(linear);
+  if (watcher_ != nullptr && ok) watcher_->written(o.addr, o.bytes);
+  if (!ok) {
+    gl_failure_ = "glReadPixels of the TextureCopy's output failed";
+    return false;
+  }
+  o.owed = false;
+  return true;
+}
+
 uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen, uint32_t* gl_w,
                                  uint32_t* gl_h) {
   held();  // the pipeline's held draw first (before_gl)
@@ -1015,6 +1167,8 @@ bool Targets::finish() {
   }
   for (Output& o : output_)
     if (o.owed && !write_output(o)) return false;
+  for (Copy& o : copy_)
+    if (o.owed && !write_copy(o)) return false;
   if (after) stop_case_ = "the end of the replay after draws that follow a FLUSH";
   return !after;
 }
@@ -1027,17 +1181,19 @@ const char* Targets::save_refusal() const {
   return nullptr;
 }
 
-bool Targets::after_flush(const Set& s) {
-  return (s.unwritten[0] && s.changed[0]) || (s.unwritten[1] && s.changed[1]);
+bool Targets::after_flush(const Set& s, uint32_t which) {
+  return ((which & 1) != 0 && s.unwritten[0] && s.changed[0]) ||
+         ((which & 2) != 0 && s.unwritten[1] && s.changed[1]);
 }
 
 // Reads the buffers that owe VRAM bytes back and writes them in tiles (colour by glReadPixels;
 // depth and stencil through read_depth_stencil(), the same on host and device). Since round 086
 // the buffers themselves are read: every caller has made sure that no draw followed the flush in
 // a buffer that owes bytes (after_flush()), so they hold what the flush left.
-bool Targets::write_back(Set& s) {
-  if (!s.unwritten[0] && !s.unwritten[1]) return true;
-  if (after_flush(s)) {  // a caller's mistake, not the game's
+bool Targets::write_back(Set& s, uint32_t which) {
+  const bool colour = (which & 1) != 0 && s.unwritten[0], depth = (which & 2) != 0 && s.unwritten[1];
+  if (!colour && !depth) return true;
+  if (after_flush(s, which)) {  // a caller's mistake, not the game's
     gl_failure_ = "a write-back met draws after a FLUSH (targets.cpp)";
     return false;
   }
@@ -1052,7 +1208,7 @@ bool Targets::write_back(Set& s) {
   glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   bool ok = true;
-  if (s.unwritten[0]) {
+  if (colour) {
     {
       profile::Scope read(profile::kReadColour);
       // At a scale the buffer is reduced to 1x on the GPU first (read_colour()).
@@ -1068,13 +1224,13 @@ bool Targets::write_back(Set& s) {
     profile::Scope detile(profile::kDetileColour);
     if (ok) copy(vram_ + (s.fb.colour_addr - pica::kVramPhysical), linear, s.width, s.height, true, true);
   }
-  if (ok && s.unwritten[1] && depth_model_ < 0) {
+  if (ok && depth && depth_model_ < 0) {
     // Once, before the first depth read-back: the conversion that gives a sample back exactly
     // (ledger A167). The values: every 257th depth, so that each low byte occurs.
     ok = depth_model();
     glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   }
-  if (ok && s.unwritten[1]) {
+  if (ok && depth) {
     {
       profile::Scope pass(profile::kDepthPass);
       ok = read_depth_stencil(s.depth, s.width, s.height, s.scale, linear);
@@ -1087,9 +1243,10 @@ bool Targets::write_back(Set& s) {
   glBindFramebuffer(GL_FRAMEBUFFER, GLuint(draw));
   // What was written is what the watcher must forget, also when GL failed half way (card 074-b).
   const uint32_t bytes = s.width * s.height * 4;
-  if (watcher_ != nullptr && s.unwritten[0]) watcher_->written(s.fb.colour_addr, bytes);
-  if (watcher_ != nullptr && s.unwritten[1]) watcher_->written(s.fb.depth_addr, bytes);
-  if (ok) s.unwritten[0] = s.unwritten[1] = false;
+  if (watcher_ != nullptr && colour) watcher_->written(s.fb.colour_addr, bytes);
+  if (watcher_ != nullptr && depth) watcher_->written(s.fb.depth_addr, bytes);
+  if (ok && colour) s.unwritten[0] = false;
+  if (ok && depth) s.unwritten[1] = false;
   return ok;
 }
 

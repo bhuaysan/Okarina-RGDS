@@ -6,7 +6,8 @@
 // therefore tells the cache (written()): the MEMORY records and DisplayTransfer destinations
 // (replay.cpp, through Pipeline::written) and the render targets' write-back to VRAM
 // (targets::Watcher). A texture whose bytes a writer touched is dropped and decoded again at its
-// next use (ledger A153).
+// next use (ledger A153). A TextureCopy whose output stays in GL (Targets::texture_copy) writes no
+// memory: the textures made from its destination stay, and bind() copies its pixels over them.
 #pragma once
 
 #include <stdint.h>
@@ -50,9 +51,16 @@ class Cache final : public targets::Watcher {
   // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
   // when GL fails. Needs a current GLES context.
   // The sampler's parameters and the binds go through `gl` (calls.h: listed under the pipeline's
-  // kLeverDirect); a miss's decode and upload into a new texture object are made at once.
+  // kLeverDirect); a miss's decode and upload into a new texture object are made at once. So is the
+  // copy of `patch`'s pixels (Targets::sync_texture; nullptr none) over the texture, when it does
+  // not hold them yet. No listed draw samples the texture then: the TextureCopy that made the
+  // patch had the list made first (Targets::before_gl), and this is the first use after it.
+  // Such a texture has plain GL_RGBA8 storage, never a view (Storage): Mesa's glCopyTexSubImage2D
+  // into the GL_RGBA8 view of GL_RGBA8UI storage writes wrong values, 255 for 87 on radeonsi (Mesa
+  // on the host, tests/pica/run.sh textured-copy) and a flat bright picture on Panfrost (the RG DS
+  // Plus, the ending at frame 91000), both 2026-12-19. One held as a view is made anew.
   uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
-                calls::Log& gl = calls::direct());
+                calls::Log& gl = calls::direct(), const targets::Patch* patch = nullptr);
 
   // Spares: GL textures with their storage made and written once, for the next textures of their
   // size, so that a burst of new ones pays neither glTexStorage2D nor the kernel's fresh pages.
@@ -103,7 +111,10 @@ class Cache final : public targets::Watcher {
 
   struct Entry {
     uint32_t addr, bytes, format, width, height, levels, texture;
+    uint64_t patch;  // Patch::made of the pixels copied over it last, 0 none
+    bool viewed;     // made through a view (Storage)
   };
+  Entry* find(const pica::TexUnit& t) const;
   Entry* entries_ = nullptr;
   // How many textures held were made from each page of 4 KiB of physical memory, by the page
   // number's low 16 bits (VRAM and FCRAM do not meet there; two pages that did would only be
@@ -112,6 +123,7 @@ class Cache final : public targets::Watcher {
   static constexpr uint32_t kPageBits = 12, kPages = 1u << 16;
   uint16_t* pages_ = nullptr;
   void count_pages(const Entry& e, int by);
+  void drop(uint32_t i);
   bool no_texture_in(uint32_t addr, uint32_t size) const;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
   uint32_t samplers_[3] = {}, bound_[3] = {}, sampler_calls_ = 0;

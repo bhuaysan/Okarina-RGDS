@@ -384,12 +384,34 @@ else
   echo "FAIL: pica-replay textured-texcopy (exit $rc, compare $cb):"
   cat "$FIX/rec-textured-tc.got" "$FIX/rec-tex-tc-b.txt" | sed 's/^/      /'; fail=1
 fi
+exit "$fail" ) >"$J/textured-tc.out" 2>&1 && echo 0 >"$J/textured-tc.rc.tmp" || echo $? >"$J/textured-tc.rc.tmp"; mv "$J/textured-tc.rc.tmp" "$J/textured-tc.rc"; } &
+# A texture that a TextureCopy of the bottom buffer lies in, drawn into that buffer before the
+# copy, after it and after a second one (the ending's sepia picture; Targets::texture_copy keeps
+# the copy in GL): the picture and the memory at the end are make-capture.py's own. Once with
+# GL_RGBA8 textures and once with them stored through a view, the RG DS Plus's way: only there did
+# the first version draw a wrong picture (2026-12-19, textures.h bind()).
+{ ( fail=0  # job textured-copy
+rm -rf "$FIX/rec-textured-copy"
+genfix "$FIX/rec-textured-copy" python3 tests/pica/make-capture.py "$FIX/rec-textured-copy" textured-copy >"$FIX/rec-textured-copy.want"
+set +e
+for view in 0 1; do
+  PICA_REPLAY_TEXVIEW=$view "$PR" replay "$FIX/rec-textured-copy" 3 "$FIX/rec-textured-copy/top.png" "$FIX/rec-textured-copy/bottom.png" \
+    >"$FIX/rec-textured-copy.got" 2>&1; rc=$?
+  "$PR" compare "$FIX/rec-textured-copy/bottom.png" "$FIX/rec-textured-copy/want-bottom.png" 0 >"$FIX/rec-tex-copy-b.txt" 2>&1; cb=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-textured-copy.want" "$FIX/rec-textured-copy.got" && [ "$cb" -eq 0 ]; then
+    echo "ok:   pica-replay draws a texture a render target was copied into, and memory holds the copy at the end (texture view $view)"
+  else
+    echo "FAIL: pica-replay textured-copy (texture view $view, exit $rc, compare $cb):"
+    cat "$FIX/rec-textured-copy.want" "$FIX/rec-textured-copy.got" "$FIX/rec-tex-copy-b.txt" | sed 's/^/      /'; fail=1
+  fi
+done
+set -e
 # The fragment operations (card 075, D14): seven overlapping triangles with the depth test and
 # write, four kinds of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding
 # another (whose depth would hide a later one), and the colour write mask; the bottom screen at
 # the end of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on
 # its own (llvmpipe measured 0).
-exit "$fail" ) >"$J/textured-tc.out" 2>&1 && echo 0 >"$J/textured-tc.rc.tmp" || echo $? >"$J/textured-tc.rc.tmp"; mv "$J/textured-tc.rc.tmp" "$J/textured-tc.rc"; } &
+exit "$fail" ) >"$J/textured-copy.out" 2>&1 && echo 0 >"$J/textured-copy.rc.tmp" || echo $? >"$J/textured-copy.rc.tmp"; mv "$J/textured-copy.rc.tmp" "$J/textured-copy.rc"; } &
 { ( fail=0  # job fragment
 rm -rf "$FIX/rec-fragment"
 genfix "$FIX/rec-fragment" python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
@@ -661,16 +683,16 @@ fi
 # the digests of each frame are equal, on the deferral and on the direct path (listed calls and
 # GL's at once), on the synthetic recordings.
 exit "$fail" ) >"$J/glcompat.out" 2>&1 && echo 0 >"$J/glcompat.rc.tmp" || echo $? >"$J/glcompat.rc.tmp"; mv "$J/glcompat.rc.tmp" "$J/glcompat.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle texcopy-alpha  # job digest-es31
+{ ( fail=0; pj_need fragment equation mask textured textured-copy orient triangle texcopy-alpha  # job digest-es31
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-textured-copy rec-orient rec-triangle rec-texcopy-alpha; do
   for lever in 0 1; do
     d0=$(PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     d1=$(OKARINA_GL_ES31=1 PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between ES 3.2 and OKARINA_GL_ES31=1 (PICA_REPLAY_DIRECT=$lever)"; same=0; fail=1; fi
   done
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (7 synthetic recordings, deferral and direct)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (8 synthetic recordings, deferral and direct)"
 exit "$fail" ) >"$J/digest-es31.out" 2>&1 && echo 0 >"$J/digest-es31.rc.tmp" || echo $? >"$J/digest-es31.rc.tmp"; mv "$J/digest-es31.rc.tmp" "$J/digest-es31.rc"; } &
 { ( fail=0; pj_need replays  # job capture-check
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
@@ -892,6 +914,7 @@ pj_join triangle
 pj_join cull
 pj_join textured
 pj_join textured-tc
+pj_join textured-copy
 pj_join fragment
 pj_join repeats
 pj_join equation
