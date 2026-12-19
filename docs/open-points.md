@@ -329,8 +329,8 @@ here.
     stays in GL, and the same replay keeps real time there at 30 and at 60 without silence
     (`docs/architecture/09-performance.md`, "The ending in sepia").
     Open:
-    - The RG DS has not drawn the ending with it. The RG DDS has (2026-12-19): the maintainer watched it
-      and found nothing wrong.
+    - The maintainer has not seen it on the Plus. On the RG DS and the RG DDS they watched it
+      (2026-12-19) and found nothing wrong.
     - The replay at 60 still has four short places with silence elsewhere, as before the change: seconds
       143 to 146, 168 to 170, 208 to 211 and 230 to 232, 0.35 s together (0.5 s before). At 30 there
       is none. Their cause is not known.
