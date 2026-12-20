@@ -286,6 +286,9 @@ here.
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now
       counts there too (`app/jni/app.cpp`, `queue_spacing`). The same replay: 83.2 % of the bottom's
       pictures on time before, 99.47 and 99.53 % after; the top's 99.59 and 99.79 % (twice).
+    - The RG DS does not hold it either (played and replayed on 2026-12-20, [Performance](architecture/09-performance.md),
+      "The RG DS at 60"): 2.2 and 3.6 s of silence in 5 minutes, 0.05 s at 30. The rule's 90 % is out of reach there;
+      70 to 75 % is the first thing to try, with two replays or more a setting. Recording `20261220-013112`.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
@@ -342,7 +345,8 @@ here.
     has 12 to 16 % less to do in three replays at 30 pictures, on the RG DS 5 to 7 % in two.
     Open:
     - The maintainer played it on the RG DDS for 6 minutes (2026-12-20, 60 pictures) and found nothing
-      wrong. On the Plus and the RG DS it has only run in replays.
+      wrong, and on the RG DS for 5 minutes at 60: no picture error, but sound and picture stutter, as without
+      it (point 19, "The RG DS does not hold it either"). On the Plus it has only run in replays.
     - The gain on the RG DDS is not measured. The first 90 s of `hyrule` at 60 pictures (2026-12-20) ran
       there at 59.3 pictures a second without silence.
     - The RG DS at 60 pictures loses sound in the lightning of `boss`: 0.39 and 0.31 s with it, 0.15 to
