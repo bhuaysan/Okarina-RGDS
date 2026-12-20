@@ -257,6 +257,9 @@ inline Action key_controls(State& s, Key k) {
 
 // One key. The menu is open; kKeyToggle and B close it.
 inline Action key(State& s, Key k) {
+  // A button takes over even if later keys return to the same row, page or slot.
+  // A tap dispatches its own key only after the finger is up.
+  s.finger = false;
   if (k == kKeyToggle) return kClose;
   if (s.page == 1) {
     if (k == kKeyAccept || k == kKeyBack) {
@@ -580,7 +583,7 @@ inline Action touch(State& s, const View& v, Finger what, int x, int y, const Ca
     if (!controls) s.confirm = false, s.message[0] = '\0';
     return kRedraw;
   }
-  if (item < 0) return kNone;
+  if (item < 0 || item != chosen) return kNone;
   char val[48];
   if (controls) control_value(s, v, item, val, sizeof val);
   else value(s, v, item, val, sizeof val);

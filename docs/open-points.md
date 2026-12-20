@@ -83,6 +83,8 @@ here.
    Since 2026-12-20 the state is copied into memory and written while the game goes on, and the game
    stands 0.36 to 0.42 s (`docs/architecture/09-performance.md`, "A savestate on the RG DS Plus").
    Checked with injected keys: on the Plus; on the RG DS saves and a load, on the RG DDS saves.
+   The shared menu cancels a held touch on a key press (issue #2). The host test checks changes
+   of row, page and slot with a finger down on all three canvas sizes.
    Open: a built game, which saves into Android's shared storage, and the maintainer at the device.
 8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS

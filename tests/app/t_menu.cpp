@@ -349,6 +349,36 @@ int main(int argc, char** argv) {
         return touch(s, v, kFingerUp, 0, 0, c);  // Android gives no point with the lift
       };
       const int label_x = 20, right = c.w - 8 * scale_of(c);
+      // A button takes over until the next finger down, even if it returns to the same target.
+      auto lift = [&] { return touch(s, v, kFingerUp, 0, 0, c); };
+      EXPECT(touch(s, v, kFingerDown, label_x, row_y(kResume), c) == kNone);
+      EXPECT(key(s, kKeyDown) == kRedraw && s.sel == kSaveState);
+      EXPECT(lift() == kNone);
+      for (int item : {kSaveState, kLoadState}) {
+        s.sel = item;
+        EXPECT(touch(s, v, kFingerDown, label_x, row_y(item), c) == kNone);
+        EXPECT(key(s, kKeyRight) == kRedraw && s.slot == 2);
+        EXPECT(lift() == kNone);
+        EXPECT(touch(s, v, kFingerDown, right, row_y(item), c) == kNone);
+        EXPECT(key(s, kKeyLeft) == kRedraw && s.slot == 1);
+        EXPECT(lift() == kNone && s.slot == 1);
+        EXPECT(touch(s, v, kFingerDown, label_x, row_y(item), c) == kNone);
+        EXPECT(key(s, kKeyDown) == kRedraw);
+        EXPECT(touch(s, v, kFingerMove, label_x, row_y(item), c) == kNone);
+        EXPECT(key(s, kKeyUp) == kRedraw && s.sel == item);
+        EXPECT(lift() == kNone);
+      }
+      EXPECT(touch(s, v, kFingerDown, label_x, row_y(kInfo), c) == kRedraw);
+      EXPECT(key(s, kKeyAccept) == kRedraw && s.page == 1);
+      EXPECT(lift() == kNone && s.page == 1);
+      EXPECT(key(s, kKeyBack) == kRedraw && s.page == 0);
+      EXPECT(tap(label_x, row_y(kControls)) == kRedraw && s.page == 2);
+      EXPECT(touch(s, v, kFingerDown, label_x, row_y(kL2), c) == kNone);
+      EXPECT(key(s, kKeyDown) == kRedraw && s.control == kR2);
+      EXPECT(lift() == kNone);
+      EXPECT(touch(s, v, kFingerDown, label_x, row_y(kR2), c) == kNone);
+      EXPECT(key(s, kKeyBack) == kRedraw && s.page == 0);
+      EXPECT(lift() == kNone && s.page == 0);
       EXPECT(tap(label_x, row_y(kResume)) == kClose);
       EXPECT(tap(label_x, row_y(kScreenshot)) == kShot && s.sel == kScreenshot);
       // A value: its right half one on, its left half one back, its label what A does.

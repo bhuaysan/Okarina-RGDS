@@ -80,7 +80,7 @@ The buttons, the stick and the touch screen work as on the 3DS. The port adds th
 | SELECT + L3 + R3 (hold SELECT first) | Load the state |
 | R3 | Show or hide the frame counter |
 
-L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. You can use the menu with the buttons or by touch.
+L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. You can use the menu with the buttons or by touch. If you press a menu button while touching a row, the button takes over. Lift your finger and tap again to use touch.
 
 The game goes on while a state is saved. Leave the device on until the bottom screen says "Saved". On the RG DS Plus that takes a few seconds, because its memory card is slow.
 
