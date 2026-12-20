@@ -1,4 +1,4 @@
-// import_cache.h: the BananaOS import of the player's dump (ROADMAP item 147 slice 5, D64).
+// import_cache.h: the BananaOS import of the player's dump.
 #include "import_cache.h"
 
 #include <errno.h>
@@ -10,16 +10,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "sha256.h"
+
 namespace import_cache {
 
 namespace {
 
 // The stamp's first line; a stamp of another version is an import to redo.
-constexpr const char kStampHead[] = "okarina-import 1";
+constexpr const char kStampHead[] = "okarina-import 2";
 
 // One line for the player: what is wrong in words, then romcore's detail. A detail that quotes
 // hashes read from the dump ("expected <hex> got <hex>") is cut there, as app/jni/import.cpp
-// cuts it (no ROM-derived bytes in logs, AGENTS.md section 1).
+// cuts it (no ROM-derived bytes in logs).
 std::string words(const romcore::Check& c) {
   using romcore::Kind;
   const char* w = "";
@@ -58,9 +60,37 @@ bool stat_of(const char* path, Stat* s) {
   return true;
 }
 
-bool regular(const std::string& path) {
+// Hash only the ELF on a hit. Reject a size mismatch before reading file data.
+bool elf_digest(const std::string& path, uint64_t* size, std::string* digest) {
   struct stat st;
-  return lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  if (lstat(path.c_str(), &st) != 0) return false;
+  if (!S_ISREG(st.st_mode) || st.st_size <= 0 || (*size && *size != uint64_t(st.st_size))) {
+    errno = EINVAL;
+    return false;
+  }
+  FILE* f = fopen(path.c_str(), "re");
+  if (!f) return false;
+  Sha256 hash;
+  uint8_t buf[65536];
+  uint64_t total = 0;
+  while (const size_t n = fread(buf, 1, sizeof buf, f)) {
+    hash.update(buf, n);
+    total += n;
+  }
+  const bool ok = !ferror(f) && total == uint64_t(st.st_size);
+  fclose(f);
+  if (!ok) {
+    errno = EIO;
+    return false;
+  }
+  *size = total;
+  constexpr char hex[] = "0123456789abcdef";
+  digest->clear();
+  for (uint8_t b : hash.digest()) {
+    *digest += hex[b >> 4];
+    *digest += hex[b & 15];
+  }
+  return true;
 }
 
 bool sync_fd_path(const std::string& path, int flags) {
@@ -72,20 +102,26 @@ bool sync_fd_path(const std::string& path, int flags) {
 }
 
 // The stamp's fields; false when it is missing, of another version or malformed.
-bool read_stamp(const std::string& path, Stat* s, uint64_t* off, uint64_t* size) {
+bool matches(const std::string& path, const Stat& dump, const std::string& elf,
+             uint64_t* off, uint64_t* size) {
   FILE* f = fopen(path.c_str(), "re");
   if (f == nullptr) return false;
-  char head[64] = "";
-  unsigned long long sz = 0, o = 0, n = 0;
+  char head[64] = "", expected[65] = "";
+  unsigned long long sz = 0, o = 0, n = 0, bytes = 0;
   long long sec = 0, nsec = 0;
   const bool ok = fgets(head, sizeof head, f) != nullptr &&
                   strncmp(head, kStampHead, sizeof kStampHead - 1) == 0 &&
                   head[sizeof kStampHead - 1] == '\n' &&
-                  fscanf(f, "size %llu\nmtime %lld %lld\nromfs %llu %llu\n", &sz, &sec, &nsec, &o,
-                         &n) == 5 && n > 0;
+                  fscanf(f, "size %llu\nmtime %lld %lld\nromfs %llu %llu\n"
+                            "elf %llu %64[0-9a-f]", &sz, &sec, &nsec, &o, &n, &bytes, expected) == 7 &&
+                  n > 0 && bytes > 0 && strlen(expected) == 64 && fgetc(f) == '\n';
   fclose(f);
-  if (!ok) return false;
-  s->size = sz, s->sec = sec, s->nsec = nsec, *off = o, *size = n;
+  if (!ok || !(Stat{sz, sec, nsec} == dump) || o > sz || n > sz - o) return false;
+  uint64_t length = bytes;
+  std::string digest;
+  if (!elf_digest(elf, &length, &digest) || digest != expected) return false;
+  *off = o;
+  *size = n;
   return true;
 }
 
@@ -133,9 +169,8 @@ Result prepare(const char* rom_in, const char* root, romcore::ProgressFn progres
   r.region = id.region;
   r.dir = std::string(root) + "/" + r.build;
   const std::string stamp = r.dir + "/rom.txt", elf = r.dir + "/code.elf";
-  Stat was;
   uint64_t off = 0, size = 0;
-  if (read_stamp(stamp, &was, &off, &size) && was == before && regular(elf)) {
+  if (matches(stamp, before, elf, &off, &size)) {
     r.ok = r.reused = true;
     r.romfs = spec(rom, off, size);
     return r;
@@ -160,11 +195,17 @@ Result prepare(const char* rom_in, const char* root, romcore::ProgressFn progres
   }
   // code.elf: written into a directory of its own, then renamed over the old one.
   const std::string part = r.dir + "/import.part";
-  std::string err;
+  std::string err, digest;
+  uint64_t length = 0;
   unlink((part + "/code.elf").c_str());
   rmdir(part.c_str());
-  if (mkdir(part.c_str(), 0755) != 0 || !romcore::write_code_elf(rom.c_str(), part.c_str(), &err) ||
+  if (mkdir(part.c_str(), 0755) != 0) {
+    r.why = "the import could not be written (" + part + ": " + strerror(errno) + ")";
+    return r;
+  }
+  if (!romcore::write_code_elf(rom.c_str(), part.c_str(), &err) ||
       !sync_fd_path(part + "/code.elf", O_RDONLY) ||
+      !elf_digest(part + "/code.elf", &length, &digest) ||
       rename((part + "/code.elf").c_str(), elf.c_str()) != 0) {
     if (err.empty()) err = strerror(errno);
     unlink((part + "/code.elf").c_str());
@@ -181,10 +222,12 @@ Result prepare(const char* rom_in, const char* root, romcore::ProgressFn progres
   const std::string stamp_part = stamp + ".part";
   FILE* f = fopen(stamp_part.c_str(), "we");
   bool wrote = f != nullptr &&
-               fprintf(f, "%s\nsize %llu\nmtime %lld %lld\nromfs %llu %llu\nregion %s\n", kStampHead,
+               fprintf(f, "%s\nsize %llu\nmtime %lld %lld\nromfs %llu %llu\n"
+                          "elf %llu %s\nregion %s\n", kStampHead,
                        (unsigned long long)before.size, (long long)before.sec,
                        (long long)before.nsec, (unsigned long long)c.romfs_offset,
-                       (unsigned long long)c.romfs_size, c.region.c_str()) > 0;
+                       (unsigned long long)c.romfs_size, (unsigned long long)length, digest.c_str(),
+                       c.region.c_str()) > 0;
   if (f != nullptr) {
     wrote = fflush(f) == 0 && fsync(fileno(f)) == 0 && wrote;
     wrote = fclose(f) == 0 && wrote;

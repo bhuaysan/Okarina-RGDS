@@ -1,5 +1,5 @@
 #!/bin/sh
-# BananaOS launch (ROADMAP item 147 slices 5-6, D64; item 167, D65): okarina-import (host build),
+# BananaOS launch: okarina-import (host build),
 # pick.sh, run.sh, install.sh's merge, package.sh's Okarina.sh and its starts on a card, on synthetic
 # dumps and systems.conf files only.
 # Run by tests/app/run.sh: sh tests/app/check-banana.sh <okarina-import> <scratch dir>
@@ -44,6 +44,43 @@ want=$(python3 -c 'import sys; f, o, s = sys.argv[1].rsplit(":", 2); print("%s:%
   && ok "prepare imports: code.elf as romtool elf writes it, the stamp, the dump's own RomFS range in decimal" || no "prepare: rc $r1 romfs '$romfs' want '$want' $(cat "$T/e1")"
 "$IMP" prepare "$ROM" "$T/root" >"$T/p2" 2>"$T/e2"
 grep -q "^import: reused" "$T/e2" && cmp -s "$T/p1" "$T/p2" && ok "a second prepare reuses the import" || no "second prepare: $(cat "$T/e2")"
+# Damage only the cached output. Each repair must restore romtool's exact bytes once.
+case "$dir" in "$T/root/"?*) ;; *) no "unexpected import directory"; exit 1 ;; esac
+mkdir -p "$dir/save"
+echo keep >"$dir/save/system.dat"
+repair() {
+  "$IMP" prepare "$ROM" "$T/root" >"$T/result" 2>"$T/log" &&
+    grep -q '^import: imported' "$T/log" && cmp -s "$T/p1" "$T/result" &&
+    cmp -s "$dir/code.elf" "$T/elf/code.elf" &&
+    "$IMP" prepare "$ROM" "$T/root" >/dev/null 2>"$T/log" &&
+    grep -q '^import: reused' "$T/log" && echo keep | cmp -s - "$dir/save/system.dat" &&
+    ok "$1 repaired once, save kept" || no "$1 repair: $(cat "$T/log")"
+}
+truncate -s 17 "$dir/code.elf"
+repair "short code.elf"
+: >"$dir/code.elf"
+repair "empty code.elf"
+printf X | dd of="$dir/code.elf" conv=notrunc status=none
+repair "same-size corruption"
+sed -i '1cokarina-import 1
+/^elf /d' "$dir/rom.txt"
+repair "version 1 stamp"
+sed -i '/^elf /s/.$//' "$dir/rom.txt"
+repair "incomplete ELF digest"
+mv "$dir/rom.txt" "$dir/rom.txt.part"
+mkdir "$dir/import.part"
+echo partial >"$dir/import.part/code.elf"
+repair "interrupted import"
+# A file blocking the staging directory forces a write error even as root.
+: >"$dir/code.elf"
+echo obstacle >"$dir/import.part"
+timeout 10 "$IMP" prepare "$ROM" "$T/root" >"$T/result" 2>"$T/log"; rc=$?
+[ "$rc" = 1 ] && [ ! -s "$T/result" ] && [ ! -e "$dir/rom.txt" ] &&
+  grep -q '^okarina: .*the import could not be written (.*import[.]part:' "$T/log" &&
+  echo keep | cmp -s - "$dir/save/system.dat" &&
+  ok "blocked repair fails once, names import.part and keeps the save" || no "blocked repair: rc $rc $(cat "$T/log")"
+rm "$dir/import.part"
+repair "previously blocked import"
 touch -d '2020-01-02 03:04:05' "$ROM"
 "$IMP" prepare "$ROM" "$T/root" >/dev/null 2>"$T/e3"
 grep -q "^import: imported" "$T/e3" && ok "a dump with a new mtime is imported again" || no "changed mtime: $(cat "$T/e3")"
@@ -184,7 +221,7 @@ start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && [ ! -e "$O/.okarina-part" ] && [ ! -e "$O/Install Okarina.sh" ] && grep -q "^pick = $O/pick.sh %ROM%" "$WC" &&
   grep -q "Okarina ${VA%% *} is installed" "$W/said" && [ "$(nres)" = 1 ] && grep -q "kill .*pidof banana-ui" "$W/restart" && keep | cmp -s - "$T/keep0" &&
   tail -n 1 "$O/logs/install.log" | grep -q "Okarina.sh $VA: installed: install: \\[3ds\\]" \
-  && ok "a first start unpacks the programs (a stale part dir and round 317's shelf script gone), puts Okarina on the shelf, says so, restarts the menu once; saves, caches and logs untouched" || no "first start: rc $rc $(cat "$W/out") restart $(nres)"
+  && ok "a first start unpacks the programs (a stale part dir and the old shelf script gone), puts Okarina on the shelf, says so, restarts the menu once; saves, caches and logs untouched" || no "first start: rc $rc $(cat "$W/out") restart $(nres)"
 cp "$WC" "$T/conf1"; cp "$WC.okarina-state" "$T/state1"; touch -d '2001-02-03 04:05:06' "$O"/okarina-linux "$O"/VERSION "$O"/pick.sh
 STUB_KEY=a start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && cmp -s "$WC" "$T/conf1" && cmp -s "$WC.okarina-state" "$T/state1" && [ "$(nres)" = 0 ] && grep -q "^A: back to the menu" "$W/said" &&
@@ -220,7 +257,7 @@ gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install
   && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc restart $(nres) $(cat "$W/out") $(tr '\n' '|' <"$WC")"
 start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc"
-# Falsify round 319: the uninstall question answered by no key, the home key or a failing
+# Check the uninstall question answered by no key, the home key or a failing
 # uninstall; a program missing beside a right VERSION; a head whose VERSION is not its payload's.
 cp "$WC" "$T/conf3"
 for k in none home; do
@@ -250,7 +287,7 @@ open(sys.argv[2], "wb").write(d)' "$T/B.sh" "$T/Bver.sh"
 start "$T/Bver.sh"; rc=$?
 [ "$rc" = 1 ] && is relA "$VA" && [ ! -e "$O/.okarina-part" ] && tail -n 1 "$O/logs/install.log" | grep -q "version does not match" \
   && ok "a head whose VERSION is not its payload's changes nothing" || no "version mismatch: rc $rc $(cat "$W/out")"
-# Falsify round 315: the cache's other keys, pick's extension filter, install's section bounds,
+# Check the cache's other keys, pick's extension filter, install's section bounds,
 # and no hash read from the dump in a refusal.
 "$IMP" prepare "$ROM" "$T/root" >"$T/f1" 2>"$T/fe1"; dir=$(sed -n 's/^dir=//p' "$T/f1")
 rm -f "$dir/code.elf"
@@ -308,7 +345,7 @@ cp "$ROM" "$T/real.cia"; rm -f "$B/args"
 sh "$B/run.sh" "$T/real.cia"; rc=$?
 [ "$rc" = 1 ] && sed -n 5p "$B/args" | grep -q "^A .cia file is an install package" && ! grep -q -- --files "$B/args" \
   && ok "run.sh on a .cia (even one holding a good dump) says a .cia is not a card dump and starts nothing" || no "run.sh .cia: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' '|')"
-# Falsify round 317: install.sh --uninstall's section bounds, an ext equal to the default's, a word
+# Check install.sh --uninstall's section bounds, an ext equal to the default's, a word
 # the player took out, and no temporary file left beside the card's file.
 U="$K/f1"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
 printf '[3ds]\next = sh\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/f1b"
@@ -327,7 +364,7 @@ sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh 
 printf '[3ds]\nname = A\next = sh\n' >"$T/f3want"
 cmp -s "$U/systems.conf" "$T/f3want" && ok "uninstall keeps an ext from which the player took one of the default's words" || no "uninstall player's removal: $(tr '\n' '|' <"$U/systems.conf")"
 # Two install/uninstall cycles with the player's edits between them give back the card of the
-# second install (the falsifier's cycle case of round 317); a backup left from a card file that is
+# second install; a backup left from a card file that is
 # gone is not used for a new one.
 Y="$K/cycle"; mkdir -p "$Y"; printf '[3ds]\next = sh\n' >"$Y/systems.conf.default"
 printf '[3ds]\npick = /old %%ROM%%\next = sh zip\n' >"$Y/systems.conf"
@@ -345,9 +382,9 @@ rm "$Y/systems.conf" "$Y/systems.conf.okarina-state" 2>/dev/null
 sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
 [ ! -e "$Y/systems.conf.okarina-state" ] && printf '[3ds]\n' | cmp -s - "$Y/systems.conf" \
   && ok "an install that makes the card file uninstalls to [3ds] without keys, and the state file goes" || no "made card: $(tr '\n' '|' <"$Y/systems.conf")"
-# The re-review of round 317: install from two folders (Okarina moved), a second uninstall after
+# Install from two folders (Okarina moved), a second uninstall after
 # the player's edit, a repeated install onto a made card; and a card installed before the state
-# file existed (round 315's install.sh: Okarina's pick, no state).
+# file existed (old install.sh: Okarina's pick, no state).
 B2="$K/moved/okarina"; mkdir -p "$B2"; cp "$B/install.sh" "$B2/"
 Z="$K/rr"; zcard() { rm -rf "$Z"; mkdir -p "$Z"; printf '[3ds]\next = sh\n' >"$Z/systems.conf.default"; }
 zcard; printf '[3ds]\npick = /old %%ROM%%\next = sh zip\n' >"$Z/systems.conf"; cp "$Z/systems.conf" "$T/zw"
@@ -365,6 +402,6 @@ sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sh "$B/install.sh" --uninstall 
 zcard; printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$Z/systems.conf"
 sh "$B/install.sh" "$Z/systems.conf" >"$T/zo" && cp "$Z/systems.conf" "$T/zi" && sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
 printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds cia cxi\n' "$B" | cmp -s - "$T/zi" && printf '[3ds]\n' | cmp -s - "$Z/systems.conf" \
-  && ok "a card installed before the state file (round 315: Okarina's pick, sh cci 3ds, no state): install adds cia cxi and records them, uninstall then takes all of Okarina's out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
+  && ok "a card installed before the state file (Okarina's pick, sh cci 3ds, no state): install adds cia cxi and records them, uninstall then takes all of Okarina's out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
 verdict=1
 exit $fail
