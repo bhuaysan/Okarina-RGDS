@@ -1,10 +1,10 @@
 # Savestates — format version 4, the guest's part and the renderer's
 
-ROADMAP item 131, decision D43; spike S21 (`docs/spikes/S21-state-resume.md`). The guest process
+The guest process
 writes its state at a frame boundary into a directory, and a new process starts from it. The
 code is `runtime/hle/state.cpp` (format, module table, save, load), `state_memory.cpp` (which
 memory is stored, how a load maps it), the scheduler's part in `threads.cpp` and
-`guest_resume` in `runtime/guest/entry.s`. The renderer's part (D43, round 185) is
+`guest_resume` in `runtime/guest/entry.s`. The renderer's part (D43) is
 `renderer.bin`, written by whoever renders (the app, `pica-live`, `pica-replay digest`): see "The
 renderer's part" and "Over the boundary" below.
 
@@ -23,11 +23,15 @@ renderer's part" and "Over the boundary" below.
   `--state-saves live` (the app's load on the device, D43) leaves `--save-dir` as it is instead:
   the player's save files are not emptied, overwritten or joined by the state's copy (only a
   missing `savedata/` directory is made); every save file the state has open is reopened there by
-  name, one open for reading must be there, a name that is not a regular file is refused.
+  name. Before restoring memory, the new guest checks every open file, including write handles.
+  It refuses a missing or non-regular file or one shorter than its copy in the state. The copy
+  gives the extent that was accessible when saved, even between SetSize and the next write.
+  Larger files keep their extra bytes. Reopening never creates a file and checks the size again
+  on the descriptor. This uses the existing savedata directory in both formats 3 and 4.
   `--state-saves copy` is the default. `--record-input` is refused with `--state-load` (a
   recording replays from the start); a save while it records goes on recording. A state that does not fit ends the process
   with `guest: FAIL state-load: <reason>` (exit 2) before any guest instruction runs.
-- Both go with `--capture` and `--boundary` (round 185, "Frame records" below): a loaded run's
+- Both go with `--capture` and `--boundary` ("Frame records" below): a loaded run's
   recording and its frames published to the app start at the state's frame. With `--boundary` a
   save asks the app for the renderer's part before it puts `<dir>` in place, and the app may ask
   for a save or a load at any VBlank pair ("Over the boundary").
@@ -40,9 +44,9 @@ renderer's part" and "Over the boundary" below.
 One place: `idle_vblank` in `threads.cpp`, for a VBlank pair, right after `++g_frames` and
 `capture_frame`, before the frame's input (`hid_input_frame`). No thread holds the guest lock
 then. Every thread is parked in WaitSynchronizationN, ArbitrateAddress, SleepThread with time
-left or a poll yield (round 200: `StateThread`'s last u32 before the `GuestCpu`, `polling`, is 1;
+left or a poll yield (`StateThread`'s last u32 before the `GuestCpu`, `polling`, is 1;
 0 in older files), or was just woken by the pair with its results already written into its
-`GuestCpu` (round 181); a thread that never ran or was preempted is ready, and a ready thread always gets the
+`GuestCpu`; a thread that never ran or was preempted is ready, and a ready thread always gets the
 lock before the clock moves, so neither occurs (both are refused by name if they ever do).
 The rest of `idle_vblank` is `idle_vblank_rest(pair, timeout)`, and `hand_over`'s loop is
 `hand_over_rest()`: a load enters both, so the loaded run takes frame `<n>`'s input itself
@@ -76,7 +80,7 @@ little-endian:
 | Offset | Type | Value |
 | --- | --- | --- |
 | `0x0` | 8 bytes | `"OOT3DSST"` |
-| `0x8` | u32 | format version: `4` (`1`: round 182, without the services; `2`: round 184, without frame records and the net's sites, both refused by name; `3`: HID's record without the gyroscope's fields, 88 bytes, still loaded, as the gyroscope enabled (the game enables it at init) with no ring entry written and nothing carried) |
+| `0x8` | u32 | format version: `4` (`1`: without the services; `2`: without frame records and the net's sites, both refused by name; `3`: HID's record without the gyroscope's fields, 88 bytes, still loaded, as the gyroscope enabled (the game enables it at init) with no ring entry written and nothing carried) |
 | `0xC` | u32 | the frame |
 | `0x10` | u64 | FNV-1a 64 of the image as loaded and patched: entry, then each segment's address, size and bytes |
 
@@ -106,7 +110,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 19 | CAPTURE | `StateCapture` (8): the frame being recorded, the shadow's size (whole pages) | once while `--capture` or `--boundary` was on, else none |
 | 20 | SHADOW | u32 address, then whole pages: the capture's shadow where it differs from the heap | runs of such pages, only with CAPTURE |
 | 21 | NET | `StateNet` (260): the number of sites the seccomp net reported, the sites | once |
-| 22 | Y2RCONV | `StateY2rConv` (104): y2r:u's transfer-end flag and event (an object index or none), then the conversion's settings (`StateY2rSettings`: input and output format, rotation, block alignment, line width, lines, standard coefficient, alpha, then the Y, U, V and output transfers as address, size, unit, gap; 0xFFFFFFFF where no command has set it) | once; none in a file of a guest before round 200 (then: no event, flag off, nothing set) |
+| 22 | Y2RCONV | `StateY2rConv` (104): y2r:u's transfer-end flag and event (an object index or none), then the conversion's settings (`StateY2rSettings`: input and output format, rotation, block alignment, line width, lines, standard coefficient, alpha, then the Y, U, V and output transfers as address, size, unit, gap; 0xFFFFFFFF where no command has set it) | once; optional in older states (then: no event, flag off, nothing set) |
 
 A load reads and checks everything before it touches guest memory: the magic, the version, the
 image's hash, every record's type and size, the file's end, every index and kind, that every
@@ -177,7 +181,7 @@ A save is refused by name, at that frame, while anything the state does not hold
 
 A refusal never ends the run and never leaves a directory.
 
-## Frame records (`--capture`, `--boundary`; round 185)
+## Frame records (`--capture`, `--boundary`)
 
 What a frame record holds of the frames before it is the linear heap's delta: before each GX
 command the recorder writes the bytes that differ from its shadow, the heap as a replay has it
@@ -191,7 +195,7 @@ byte (`tools/state-same.sh <route> N M capture` compares them). Its recording st
 without frame records is refused by a load with `--capture` or `--boundary` (no CAPTURE
 record); a load without them ignores CAPTURE and SHADOW.
 
-## The renderer's part (D43; round 185)
+## The renderer's part (D43)
 
 The next frame's picture depends on what the renderer holds from the frames before: the PICA's
 register file and shader memory (the game writes registers only when they change), VRAM and the
@@ -216,7 +220,7 @@ size, one with a stop or a partial word count no list leaves, a screen or a page
 memory, bytes after END. `pica-replay digest <capture-dir> --save <frame> <file>` writes it from
 a recording, `--load <file>` replays a recording made after a load from it.
 
-## Over the boundary (round 185; `runtime/shared/boundary.h`, "Savestates", in the layout since version 8)
+## Over the boundary (`runtime/shared/boundary.h`, "Savestates", in the layout since version 8)
 
 - A save with `--boundary` (`--state-save-at` or the app's request) asks the app for the
   renderer's part: the guest writes its files into `<dir>.tmp`, names its absolute path in
@@ -266,7 +270,7 @@ for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with
   (`runtime/hle/ipc_fs.cpp`): the state holds those files as committed.
 - The memory is given back when the files are written: about 55 MB for the time of the save.
 
-## In the app (round 186; `app/jni/app.cpp`, `app/jni/chord.h`)
+## In the app (`app/jni/app.cpp`, `app/jni/chord.h`)
 
 - **Keys** (the stick clicks of the RG DS and the RG DDS): L3+R3 saves the current moment into
   `<files>/states/quick`; SELECT+L3+R3 (SELECT held first) loads it. A chord fires once, at the
@@ -302,7 +306,7 @@ for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with
   an introduction the save has seen can be shorter. On 2026-12-15 all eight ran on the Plus to
   their `--frames` (3200, Gohma 3500) with `END ok`, and a load of slot 1 started the fight again.
 - A state survives the app's end: it is a directory of files in the app's private storage. A
-  packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
+  packaged game (the builder's APK) keeps its states in shared storage instead,
   `Okarina-RGDS/states/` beside `Okarina-RGDS/saves/`, so they also survive an uninstall; states in
   `files/states` are moved over once (`docs/builder.md`, "Saves").
 - **Without RENAME_EXCHANGE** (item 140): Android's shared storage (FUSE) answers `renameat2`'s
@@ -316,7 +320,7 @@ for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with
   0.29 to 0.38 s and the RG DDS for 0.09 to 0.13 s (2026-12-20, three saves each on the title
   screen).
 
-Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.okarina.app`):
+Commands (set `ANDROID_SERIAL` to the target device; `$APP` = `dev.okarina.app`):
 
 ```
 # play from the owner's save; L3+R3 in the village saves states/quick
@@ -359,9 +363,9 @@ another size by name); the guest's part does not depend on it.
 `tests/guest/state.sh` (the kernel's side), `tests/guest/state_services.sh` (programs using every
 service, split at their frames, with the save directory and a mixer's sound compared) and
 `tests/guest/state_hostile.sh` (one hostile state per field) and `tests/guest/state_frames.sh`
-(round 185: a drawing program split with `--capture` and with `--boundary` under `pica-live`, the
-app's save and load requests, a damaged `renderer.bin`) and `tests/guest/state_live.sh` (round
-186: `--state-saves live` leaves the player's save files byte for byte) and
+(a drawing program split with `--capture` and with `--boundary` under `pica-live`, the
+app's save and load requests, a damaged `renderer.bin`) and `tests/guest/state_live.sh` (live loads preserve
+unrelated bytes, resume writes and refuse missing, short or non-regular files before loading) and
 `tests/guest/state_behind.sh` (a save written behind the game: the pictures after its load, the run's
 end, the order of the syncs from strace's trace, a SIGKILL at every call that changes the directory)
 run in `tests/guest/run.sh`; `tests/pica/t_state` checks the processor's part; the app's half is
@@ -378,7 +382,7 @@ The host runs under qemu-user, which refuses the seccomp filter; on the RG DS th
 The net's part of a state (NET, and the refusal while a thread is inside a call it answers) is
 exercised only there.
 With the guest from `tools/build-guest.sh` and the programs from `tests/guest/build.sh`, in a
-directory under `/data/local/tmp/oot3ds/` (adb as in `AGENTS.md` §1):
+directory under `/data/local/tmp/oot3ds/`:
 
 ```
 for p in t_state_kinds t_state_memory; do

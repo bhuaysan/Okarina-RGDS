@@ -1,4 +1,4 @@
-// Savestates (ROADMAP item 131, D43; docs/savestate.md): the guest written at a frame boundary
+// Savestates (D43; docs/savestate.md): the guest written at a frame boundary
 // into a directory, and a new process started from it. state.cpp owns the file format and the
 // table of modules; each module that stores something gives its part as one of the records
 // below, with kernel objects as indices into the save's object list (handles.h: KObject::index).
@@ -49,7 +49,7 @@ struct StateHid {   // ipc_hid.cpp: block, events, pad, counters, the script's c
   uint32_t shared, events[5], pad, cpad, entry_pad, pad_updates, accel_on, accel_updates;
   uint32_t script_lines, script_next, anchors, anchor_next, frame_now, touch_xy, touch_down, pad2;
   uint64_t script_hash;   // of the --input-script (ipc_hid.cpp script_hash); one HIDANCHOR each
-  uint32_t gyro_on, gyro_entries;   // round 210: the gyroscope enabled, its ring entries so far
+  uint32_t gyro_on, gyro_entries;   // the gyroscope enabled, its ring entries so far
   int32_t gyro_turn[3], pad3;       // the frame's turn (yaw, pitch, roll)
   double gyro_residual[3];          // per ring word, the degrees not yet given (ipc_hid.cpp)
 };
@@ -210,8 +210,8 @@ uint32_t fs_state_files(StateFsFile* out, uint32_t max);   // the open save file
 const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
                            const StateObject* objects, uint32_t n);
 // After the save files are in --save-dir: every open one reopened with its flags.
-const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
-                          KObject* const* objects, uint32_t n);
+const char* fs_state_load(const StateFs& s, const StateFsFile* files, const uint64_t* sizes,
+                          uint32_t files_n, KObject* const* objects, uint32_t n);
 void y2r_state_account();                                           // ipc_y2r.cpp
 void y2r_state_save(StateY2r* s, StateY2rConv* e);
 const char* y2r_state_check(const StateY2r& s, const StateY2rConv& e, const StateObject* objects,

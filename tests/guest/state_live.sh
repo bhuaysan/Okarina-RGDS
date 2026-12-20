@@ -1,19 +1,7 @@
 #!/bin/sh
-# Savestates and the player's own saves (ROADMAP D43, docs/savestate.md "--state-saves"): a load
-# on the device (--state-saves live, the app's) leaves --save-dir's save files as they are; a load
-# on the host (copy, the default) refuses a --save-dir that holds any.
-# t_state_services keeps /st.bin open for writing across its frames and writes 4 bytes at 4 * f in
-# frame f; it is saved at frame 3. The live save directory holds /keep.bin (4096 bytes the game
-# never opens) and its own /st.bin (0x40 bytes of 0xEE).
-#   live      the load runs; keep.bin is byte-identical; st.bin's slot of frame 1 (written before
-#             the save, so in the state's copy) is still 0xEE: nothing of the state's copy came
-#             in; its slot of frame 8 is the game's write after the load (the file was reopened)
-#   copy      the same live directory is refused by name ("holds files"), keep.bin untouched
-#   default   no --state-saves: the same refusal (copy is the default)
-#   no-file   live, without st.bin in --save-dir: the write-opened file is reopened (made, as
-#             Write|Create makes it) and keep.bin is byte-identical
-#   not-file  live, st.bin a directory: refused by name before the guest runs
-#   usage     --state-saves without --state-load, and a mode that is not live or copy: exit 2
+# Live loads keep the player's files (docs/savestate.md). t_state_services writes a word
+# at 4 * frame and checks all eight words at the end. Frame 3 resumes before its write.
+# Match the first two words but use distinct live bytes everywhere else.
 # Usage: sh tests/guest/state_live.sh [guest-binary] [fixture-dir]
 # Prints "STATE-LIVE: PASS <n> checks" or what failed and "STATE-LIVE: FAIL".
 set -u
@@ -43,27 +31,38 @@ open(sys.argv[1], 'wb').write(bytes(r.randrange(256) for _ in range(4096)))" "$T
   esac
   cp "$T/$1/savedata/keep.bin" "$T/$1.keep"
 }
-word() {  # word <file> <offset>: the 4 bytes there as 8 hex digits
-  python3 -c "import sys; print(open(sys.argv[1], 'rb').read()[int(sys.argv[2]):][:4].hex())" "$1" "$2"
+completed() {
+  [ "$1" -eq 0 ] && grep -aqx 'debug: PASS state_services' "$2" &&
+    grep -aqx 'guest: EXIT ExitProcess' "$2" && ! grep -aEq 'guest: (STOP|FAIL)|debug: FAIL' "$2"
 }
 
 mkdir -p "$T/a.sd"
 guest --save-dir "$T/a.sd" --state-save-at 3 "$T/s3" >"$T/a.log" 2>&1
-grep -aq '^guest: STATE saved at frame 3 ' "$T/a.log" && [ -f "$T/s3/savedata/st.bin" ] && ok ||
+completed "$?" "$T/a.log" && grep -aq '^guest: STATE saved at frame 3 ' "$T/a.log" && [ -f "$T/s3/savedata/st.bin" ] && ok ||
   { bad "no state at frame 3: $(grep -a '^guest: STATE\|^guest: STOP' "$T/a.log")"; echo "STATE-LIVE: FAIL"; exit 1; }
-[ "$(word "$T/s3/savedata/st.bin" 4)" = 01010101 ] && ok || bad "the state's st.bin lacks frame 1's write: the check below would prove nothing"
-
-# --- live --------------------------------------------------------------------------------------
-live_dir live
-guest --save-dir "$T/live" --state-load "$T/s3" --state-saves live >"$T/live.log" 2>&1
-rc=$?
-grep -aq '^guest: STATE loaded from ' "$T/live.log" && ok || bad "live: not loaded (exit $rc): $(grep -a 'FAIL\|STOP' "$T/live.log" | head -n 2)"
-cmp -s "$T/live.keep" "$T/live/savedata/keep.bin" && ok || bad "live: keep.bin changed"
-[ "$(word "$T/live/savedata/st.bin" 4)" = eeeeeeee ] && ok ||
-  bad "live: st.bin's frame-1 slot is $(word "$T/live/savedata/st.bin" 4), not the live file's eeeeeeee: the state's copy came in"
-[ "$(word "$T/live/savedata/st.bin" 32)" = 08080808 ] && ok ||
-  bad "live: st.bin's frame-8 slot is $(word "$T/live/savedata/st.bin" 32): the reopened file was not written by the game"
-[ "$(ls "$T/live/savedata" | tr '\n' ' ')" = "keep.bin st.bin " ] && ok || bad "live: savedata/ holds $(ls "$T/live/savedata" | tr '\n' ' ')"
+# Check the entire file, including the untouched bytes on either side of the writes.
+for size in 64 80; do
+  name=live
+  [ "$size" = 64 ] || name=larger
+  live_dir "$name"
+  python3 - "$T" "$name" "$size" <<'PYTHON'
+import pathlib, sys
+root, name, size = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+data = bytearray(b'\xee' * size)
+for frame in range(1, 9):
+    data[4*frame:4*frame+4] = bytes([frame]) * 4
+    if frame == 2:
+        (root / name / 'savedata/st.bin').write_bytes(data)
+(root / (name + '.expected')).write_bytes(data)
+PYTHON
+  guest --save-dir "$T/$name" --state-load "$T/s3" --state-saves live >"$T/$name.log" 2>&1
+  rc=$?
+  completed "$rc" "$T/$name.log" && grep -aq '^guest: STATE loaded from ' "$T/$name.log" && ok ||
+    bad "$name: did not finish (exit $rc): $(grep -a 'FAIL\|STOP' "$T/$name.log" | head -n 2)"
+  cmp -s "$T/$name.keep" "$T/$name/savedata/keep.bin" && ok || bad "$name: keep.bin changed"
+  cmp -s "$T/$name.expected" "$T/$name/savedata/st.bin" && ok || bad "$name: wrong live bytes or writes"
+  [ "$(ls "$T/$name/savedata" | tr '\n' ' ')" = "keep.bin st.bin " ] && ok || bad "$name: unexpected files"
+done
 
 # --- copy and the default -------------------------------------------------------------------------
 for mode in copy default; do
@@ -76,19 +75,27 @@ for mode in copy default; do
   cmp -s "$T/$mode.keep" "$T/$mode/savedata/keep.bin" && ok || bad "$mode: keep.bin changed"
 done
 
-# --- no-file, not-file ------------------------------------------------------------------------------
-live_dir nofile no-st
-guest --save-dir "$T/nofile" --state-load "$T/s3" --state-saves live >"$T/nofile.log" 2>&1
-rc=$?
-grep -aq '^guest: STATE loaded from ' "$T/nofile.log" && [ -f "$T/nofile/savedata/st.bin" ] &&
-  cmp -s "$T/nofile.keep" "$T/nofile/savedata/keep.bin" && ok ||
-  bad "no-file: (exit $rc) $(grep -a 'FAIL\|STOP' "$T/nofile.log" | head -n 1)"
-live_dir notfile st-dir
-guest --save-dir "$T/notfile" --state-load "$T/s3" --state-saves live >"$T/notfile.log" 2>&1
-rc=$?
-[ "$rc" -eq 2 ] && grep -aq "^guest: FAIL state-load: --state-saves live: an open save file's name in --save-dir's savedata/ is not a regular file" "$T/notfile.log" &&
-  cmp -s "$T/notfile.keep" "$T/notfile/savedata/keep.bin" && ok ||
-  bad "not-file: not refused (exit $rc): $(grep -a 'FAIL\|STATE' "$T/notfile.log" | head -n 1)"
+# A one-byte shortage matters even if this particular continuation only writes up to byte 36.
+for name in nofile empty short notfile; do
+  case "$name" in
+    nofile) live_dir "$name" no-st; why="missing or inaccessible" ;;
+    notfile) live_dir "$name" st-dir; why="not a regular file" ;;
+    empty|short)
+      live_dir "$name"
+      size=63
+      [ "$name" = short ] || size=0
+      truncate -s "$size" "$T/$name/savedata/st.bin"
+      why="too short ($size bytes, need 64)"
+      ;;
+  esac
+  cp -R "$T/$name/savedata" "$T/$name.before"
+  guest --save-dir "$T/$name" --state-load "$T/s3" --state-saves live >"$T/$name.log" 2>&1
+  rc=$?
+  [ "$rc" -eq 2 ] && grep -aFxq "guest: FAIL state-load: --state-saves live: /st.bin: $why" "$T/$name.log" &&
+    ! grep -aEq 'STATE loaded|guest: STOP|debug: FAIL' "$T/$name.log" && ok ||
+    bad "$name: expected early refusal (exit $rc): $(grep -aE 'FAIL|STATE|STOP' "$T/$name.log" | head -n 2)"
+  diff -r "$T/$name.before" "$T/$name/savedata" && ok || bad "$name: live files changed"
+done
 
 # --- usage ------------------------------------------------------------------------------------------
 guest --save-dir "$T/a.sd" --state-saves live >"$T/u1.log" 2>&1

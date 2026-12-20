@@ -1,4 +1,4 @@
-// Savestates (ROADMAP item 131, D43): the format of <dir>/guest.bin, the table of modules, the
+// Savestates (D43): the format of <dir>/guest.bin, the table of modules, the
 // save at a VBlank pair and the load into a new process (docs/savestate.md).
 //
 // guest.bin, after the model of the capture file (docs/pica-capture.md): a header (magic, format
@@ -36,8 +36,8 @@
 namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
-// 1: round 182, no service state but GSP's and APT's lock; 2: round 184, the services;
-// 3: CAPTURE and SHADOW, the frame records' part; 4: round 210, the gyroscope in StateHid.
+// 1: no service state but GSP's and APT's lock; 2: the services;
+// 3: CAPTURE and SHADOW, the frame records' part; 4: the gyroscope in StateHid.
 constexpr uint32_t kVersion = 4;
 // Format 3 still loads (the owner's states on the device): it differs from 4 only in HID's
 // record, which ends before the gyroscope's fields; they load as the gyroscope enabled, no ring
@@ -729,7 +729,7 @@ bool sync_dir(const char* dir) {
   return ok;
 }
 
-// ROADMAP item 140: where renameat2 has no RENAME_EXCHANGE - Android's shared storage, a FUSE
+// Where renameat2 has no RENAME_EXCHANGE - Android's shared storage, a FUSE
 // file system, answers EINVAL (measured on the RG DS, 2026-12-05) - the old state is renamed to
 // <dir>.old before the new one goes in place, then removed. A kill between those two renames
 // leaves <dir>.old and no <dir>; recover_old() puts it back before the next save or load, so the
@@ -925,7 +925,7 @@ struct Pages {
 Pages* g_pages = nullptr;
 uint32_t g_page_count = 0, g_page_cap = 0;
 
-char g_load_why[256];
+char g_load_why[512];
 const char* fail(const char* format, uint32_t a = 0, uint32_t b = 0) {
   snprintf(g_load_why, sizeof g_load_why, format, unsigned(a), unsigned(b));
   return g_load_why;
@@ -1155,8 +1155,8 @@ bool g_live_saves = false;
 // save file (FSFILE) among them; this run's <save-dir>/savedata/ is missing or empty, so that the
 // game finds exactly the files it had (a load never mixes them with others, nor overwrites one).
 // Live (--state-saves live): --save-dir's files stay; every open save file is reopened there by
-// name (fs_state_load), so one opened for reading must be there, and none may be anything but a
-// regular file.
+// name (fs_state_load) and must cover the extent the guest could access at save time.
+uint64_t g_save_sizes[kHandleSlots];   // from the state's files, indexed like g_fs_files
 const char* save_in_check(const char* dir) {
   char from[4300];
   snprintf(from, sizeof from, "%s/savedata", dir);
@@ -1177,25 +1177,27 @@ const char* save_in_check(const char* dir) {
   if (!ok) return "the state's savedata/ holds something OpenFile could not have made";
   for (uint32_t k = 0; k < g_fs_file_count; ++k) {
     char a[4600];
-    struct stat st;
-    snprintf(a, sizeof a, "%s%.*s", from, int(sizeof g_fs_files[k].name), g_fs_files[k].name);
-    if (!any_state || lstat(a, &st) != 0 || !S_ISREG(st.st_mode))
+    struct stat64 st;
+    const char* name = g_fs_files[k].name;
+    snprintf(a, sizeof a, "%s%s", from, name);
+    if (!any_state || lstat64(a, &st) != 0 || !S_ISREG(st.st_mode))
       return "an open save file (FSFILE) is not in the state's savedata/";
+    g_save_sizes[k] = uint64_t(st.st_size);
+    if (!g_live_saves) continue;
+
+    snprintf(a, sizeof a, "%s%s", fs_savedata_dir(), name);
+    if (lstat64(a, &st) != 0)
+      snprintf(g_load_why, sizeof g_load_why, "--state-saves live: %s: missing or inaccessible", name);
+    else if (!S_ISREG(st.st_mode))
+      snprintf(g_load_why, sizeof g_load_why, "--state-saves live: %s: not a regular file", name);
+    else if (uint64_t(st.st_size) < g_save_sizes[k])
+      snprintf(g_load_why, sizeof g_load_why, "--state-saves live: %s: too short (%llu bytes, need %llu)",
+               name, (unsigned long long)st.st_size, (unsigned long long)g_save_sizes[k]);
+    else
+      continue;
+    return g_load_why;
   }
-  if (g_live_saves) {
-    for (uint32_t k = 0; k < g_fs_file_count; ++k) {
-      char a[4600];
-      struct stat st;
-      snprintf(a, sizeof a, "%s%.*s", fs_savedata_dir(), int(sizeof g_fs_files[k].name), g_fs_files[k].name);
-      const bool there = lstat(a, &st) == 0;
-      if (there && !S_ISREG(st.st_mode))
-        return "--state-saves live: an open save file's name in --save-dir's savedata/ is not a regular file";
-      // The object's b is the session's flags << 1 (ipc_fs.cpp): 1 Read, 6 Write|Create.
-      if (!there && (g_objects[g_fs_files[k].object].b >> 1) == 1)
-        return "--state-saves live: a save file the state has open for reading is not in --save-dir's savedata/";
-    }
-    return nullptr;
-  }
+  if (g_live_saves) return nullptr;
   if (DIR* t = opendir(fs_savedata_dir())) {
     bool empty = true;
     while (const dirent* e = readdir(t))
@@ -1555,7 +1557,7 @@ bool state_load(const char* dir, bool frames, const char** why) {
   dsp_state_load(g_dsp, g_dsp_inputs, g_made);
   y2r_state_load(g_y2r, g_y2r_conv, g_made);
   svc_net_sites_set(g_net.sites, g_net.count);
-  if (const char* why2 = fs_state_load(g_fs, g_fs_files, g_fs_file_count, g_made, g_object_count)) {
+  if (const char* why2 = fs_state_load(g_fs, g_fs_files, g_save_sizes, g_fs_file_count, g_made, g_object_count)) {
     *why = why2;
     return false;
   }
