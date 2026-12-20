@@ -129,7 +129,7 @@ Tests read these lines (`tests/guest/run.sh`, run by `tests/run.sh` and `tools/p
 change their wording without changing the tests in the same commit.
 
 Options added since this table was written, each with lines of its own: `--lever <mask>` (4 the
-frame divider, 8 the panel, 1024 the picture in between (bits 0 and 4 to 9 are the renderer's); `guest: lever …`), `--state-save-at <frame> <dir>`, `--state-load <dir>`
+frame divider, 8 the panel, 1024 the picture in between (bits 0, 4 to 9, 11 and 12 are the renderer's); `guest: lever …`), `--state-save-at <frame> <dir>`, `--state-load <dir>`
 and `--state-saves live|copy` (`guest: STATE saved|loaded|refused …`; `docs/savestate.md`), and
 `--svc-trace <file>`. A value any of them refuses ends the run with `guest: FAIL <option>: …`.
 

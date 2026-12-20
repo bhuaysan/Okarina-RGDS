@@ -15,6 +15,7 @@
 #include "calls.h"
 #include "fshader.h"
 #include "hud.h"
+#include "kept.h"
 #include "persist.h"
 #include "pica.h"
 #include "targets.h"
@@ -90,15 +91,20 @@ constexpr uint32_t kLeverNoRing = 1u << 9;
 // clear (every default): runs of them taken whole, and only pages textures came from compared.
 // The app sets both from it; pica-replay with PICA_REPLAY_WORDS=1. (Bit 10 is the guest's.)
 constexpr uint32_t kLeverWords = 1u << 11;
+// Bit 12 set: each draw's indices and vertex arrays copied into the streams anew, the path before
+// 2026-12-19, for A/B; clear (every default): those the streams still hold drawn from there
+// (Pipeline::keep_arrays). pica-replay sets it with PICA_REPLAY_NO_KEEP=1.
+constexpr uint32_t kLeverNoKeep = 1u << 12;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle |
-                                     kLeverTexRgba8 | kLeverNoHold | kLeverNoRing | kLeverWords;
-// The renderer's levers of the app's mask `lever`: bits 0, 5 to 9 and 11 as given, bit 4 only when the
-// top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
-// the app's top_fills_panel() reads it).
+                                     kLeverTexRgba8 | kLeverNoHold | kLeverNoRing | kLeverWords |
+                                     kLeverNoKeep;
+// The renderer's levers of the app's mask `lever`: bits 0, 5 to 9, 11 and 12 as given, bit 4 only
+// when the top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel,
+// as the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
   return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoHold |
-                   kLeverNoRing | kLeverWords)) |
+                   kLeverNoRing | kLeverWords | kLeverNoKeep)) |
          (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
@@ -108,10 +114,10 @@ class Pipeline final : public pica::Renderer {
   // `vram`: pica::kVramBytes bytes from physical pica::kVramPhysical; `fcram`: kFcramBytes from
   // physical kFcramPhysical (the replay's linear heap). Needs a current GLES 3.2 context.
   static constexpr uint32_t kFcramPhysical = targets::kFcramPhysical, kFcramBytes = targets::kFcramBytes;
-  // The targets tell the texture cache of their writes to VRAM (textures.h).
+  // The targets tell the texture cache and the kept arrays of their writes to memory.
   Pipeline(targets::Targets& targets, const uint8_t* vram, const uint8_t* fcram)
       : targets_(targets), vram_(vram), fcram_(fcram) {
-    targets_.watch(&textures_);
+    targets_.watch(&told_);
     targets_.before_gl(&Pipeline::before_gl, this);
     gl_.set_hole(&Pipeline::hole, this);
   }
@@ -169,14 +175,15 @@ class Pipeline final : public pica::Renderer {
   const textures::Cache& textures() const { return textures_; }
 
   // Physical [addr, addr + size) of VRAM or FCRAM was written by something other than the
-  // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped.
+  // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped, and the
+  // arrays kept from it copied again by the next draw that names them.
   // A held draw (draw_held()) is drawn first; a GL failure there stops the next draw. Under
   // kLeverDirect the listed calls are made first only when a texture goes: a listed draw has its
   // indices and arrays in the streams already, but may bind that texture.
   void written(uint32_t addr, uint32_t size) {
     issue_held();
     if (textures_.made_from(addr, size)) run_calls();
-    textures_.written(addr, size);
+    told_.written(addr, size);
   }
   // Physical [addr, addr + size) shares a byte with a colour buffer whose alpha was left unknown
   // (stop_case() below): a reader that copies its bytes as they are (a TextureCopy) would copy
@@ -264,6 +271,13 @@ class Pipeline final : public pica::Renderer {
   // each frame (replay.cpp one_frame). Without it every draw is drawn when it comes: a caller
   // that reads the buffers with GL itself (the GL tests, tests/pica/g_*.cpp) sees each draw.
   void hold_repeats() { holds_ = true; }
+  // Kept arrays (kept.h): a draw whose indices and vertex arrays the streams still hold, unchanged
+  // in memory since they were copied there, is drawn from where they are. Only after this call, by
+  // an owner that tells every write to memory (written()) - replay.cpp does; without it, or with
+  // kLeverNoKeep, every draw copies its own.
+  void keep_arrays() { keeps_ = true; }
+  // The draws that copied nothing, since the start.
+  uint64_t arrays_kept() const { return arrays_kept_; }
   // Draws added to a held draw as instances, and the instanced draw calls made, since the start.
   uint64_t instanced_draws() const { return joined_; }
   uint64_t instanced_calls() const { return instanced_calls_; }
@@ -478,6 +492,11 @@ class Pipeline final : public pica::Renderer {
   TextFrom text_from_ = {};
   bool text_made_ = false;
   char text_[1024] = {};
+  // Draw `d`'s indices and vertex arrays in the streams, kept there or copied now: index_at_ and
+  // vertex_at_, and the smallest and the largest index. False with the register in *stop, as
+  // draw() gives it. vao_ is bound, with the index stream.
+  bool fetch(const pica::Draw& d, uint32_t* lo, uint32_t* hi, uint32_t* stop);
+  bool still_held(const kept::Arrays& a) const;
   // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
   // in a new one; false when they are more than kStreamBytes.
   bool reserve(int w, uint32_t target, uint64_t bytes);
@@ -488,6 +507,18 @@ class Pipeline final : public pica::Renderer {
   vshader::Cache shaders_;
   fshader::Cache programs_;
   textures::Cache textures_;
+  kept::Cache kept_;
+  bool keeps_ = false;
+  uint64_t arrays_kept_ = 0;
+  // Everything made from memory's bytes, told of a write to them.
+  struct Told final : targets::Watcher {
+    explicit Told(Pipeline& p) : p_(p) {}
+    void written(uint32_t addr, uint32_t size) override {
+      p_.textures_.written(addr, size);
+      p_.kept_.written(addr, size);
+    }
+    Pipeline& p_;
+  } told_{*this};
   // The streams' rings where the driver wants them (persist.h): 0 and 1 are stream_'s, 2 is the
   // instances' uniforms (ubo_). stream_[w] and ubo_ name the ring's present buffer then.
   persist::Ring ring_[3];

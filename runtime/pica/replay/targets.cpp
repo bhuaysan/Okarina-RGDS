@@ -779,6 +779,21 @@ bool Targets::sync_texture(const pica::TexUnit& t, Patch* patch) {
   return false;
 }
 
+bool Targets::owes(uint32_t addr, uint32_t size) const {
+  for (const Set& s : set_) {
+    if (!s.held) continue;
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    if ((s.unwritten[0] && overlap(addr, size, s.fb.colour_addr, bytes)) ||
+        (s.unwritten[1] && overlap(addr, size, s.fb.depth_addr, bytes)))
+      return true;
+  }
+  for (const Output& o : output_)
+    if (o.owed && overlap(addr, size, o.addr, o.bytes)) return true;
+  for (const Copy& o : copy_)
+    if (o.owed && overlap(addr, size, o.addr, o.bytes)) return true;
+  return false;
+}
+
 bool Targets::sync_but(uint32_t addr, uint32_t size, bool write, const Copy* but) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");

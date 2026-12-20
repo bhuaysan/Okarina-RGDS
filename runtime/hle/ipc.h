@@ -191,7 +191,7 @@ constexpr uint32_t kLeverDivider1 = 1u << 2;
 constexpr uint32_t kLeverPanel = 1u << 3;
 // Bit 10, kLeverInterp: each step of the game's logic is drawn twice, first half way between the last
 // step and this one (interp.cpp): 60 pictures a second, the game at its own speed. A prototype.
-// Bits 0, 4 to 9 and 11 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
+// Bits 0, 4 to 9, 11 and 12 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
 // has one mask for both.
 constexpr uint32_t kLeverInterp = 1u << 10;
 // The guest's --interp-offer 1 places the same hooks, offered rather than asked for: when the title

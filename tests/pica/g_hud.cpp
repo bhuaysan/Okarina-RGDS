@@ -106,6 +106,10 @@ void cpu() {
   CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverSingle) == 0);
   CHECK(pipeline::renderer_levers(512, false) == pipeline::kLeverNoRing && pipeline::renderer_levers(536, true) == 528);
   CHECK(pipeline::renderer_levers(88, true) == 80 && pipeline::renderer_levers(64, false) == 64);
+  // Bits 11 and 12 (kLeverWords, kLeverNoKeep) as given; bit 10 is the guest's.
+  CHECK(pipeline::renderer_levers(4120, true) == (16 | pipeline::kLeverNoKeep));
+  CHECK(pipeline::renderer_levers(0x1C00, false) == (pipeline::kLeverWords | pipeline::kLeverNoKeep));
+  CHECK((pipeline::kRendererLevers & 1024u) == 0);
   // top_2d: 240 or 480 x 400 with c3 (0, 0, 0, 1).
   pica::VshConfig t = {};
   t.c[3][3] = 1;
@@ -376,6 +380,43 @@ int main() {
     span(240, 200, &got0, &got1);
     covered(0.8f * 0.2f + 0.2f, 0.8f * 0.71f + 0.2f, 240, &want0, &want1);
     CHECK(got0 == want0 && got1 == want1);
+  }
+
+  // The same with the arrays kept (pipeline.h keep_arrays()): the second draw copies nothing, is
+  // classified from memory all the same, and after a write, into the lower half, as what it is now.
+  // The index list names the last three of six quads: the classifier reads from vertex 12 on.
+  {
+    pipeline::levers = pipeline::kLeverHud;
+    targets::Targets tg(vram);
+    pipeline::Pipeline p(tg, vram, fcram);
+    p.keep_arrays();
+    // Of each six the last three are drawn, the first three lie in the other half.
+    const float x0[6] = {-0.5f, -0.71f, -0.3f, 0.31f, 0.4f, 0.2f};
+    const float x1[6] = {-0.31f, -0.4f, -0.2f, 0.5f, 0.71f, 0.3f};
+    const float y0[6] = {0.31f, 0.4f, 0.2f, -0.5f, -0.71f, -0.3f};
+    const float y1[6] = {0.5f, 0.71f, 0.3f, -0.31f, -0.4f, -0.2f};
+    pica::Gpu g;
+    setup(g, p, 240, 400, 3, ortho);
+    put(g, 0x227, 0x80000100 + 36);
+    quads(6, x0, x1);
+    uint32_t got[3][2], want0, want1;
+    for (int k = 0; k < 3; ++k) {
+      if (k == 2) {
+        quads(6, y0, y1);
+        p.written(0x18010100, 72);
+        p.written(0x18010200, 768);
+      }
+      const hud::Stats s = hud::stats;
+      put(g, 0x25F, 1);
+      put(g, 0x22F, 1);
+      CHECK(g.status().stop == pica::Stop::kNone && hud::stats.fitted == s.fitted + 1);
+      span(240, 200, &got[k][0], &got[k][1]);
+      CHECK(p.arrays_kept() == (k == 0 ? 0u : 1u));
+    }
+    covered(0.8f * 0.2f + 0.2f, 0.8f * 0.71f + 0.2f, 240, &want0, &want1);
+    CHECK(got[0][0] == want0 && got[0][1] == want1 && got[1][0] == want0 && got[1][1] == want1);
+    covered(0.8f * -0.71f - 0.2f, 0.8f * -0.2f - 0.2f, 240, &want0, &want1);
+    CHECK(got[2][0] == want0 && got[2][1] == want1);
   }
 
   // Untouched with the lever: a perspective draw (c3 (0, 0, -1, 0)) into the top, and an

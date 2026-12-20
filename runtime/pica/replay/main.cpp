@@ -29,7 +29,7 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_SINGLE=1 one held draw at a time (pipeline.h kLeverSingle; the default holds several); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
+//   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_SINGLE=1 one held draw at a time (pipeline.h kLeverSingle; the default holds several); PICA_REPLAY_NO_KEEP=1 each draw's arrays copied anew (pipeline.h kLeverNoKeep; the default draws those the streams still hold); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
 //   shaders as two separable programs in a pipeline object (pipeline.h kLeverSeparable; the default
 //   is one linked program each); PICA_REPLAY_LINK_LOG=1 a line "pica-replay: link ..." on stderr
 //   per program linked from source; PICA_REPLAY_PAIR_LOG=<file> one line appended to <file> per
@@ -428,6 +428,9 @@ int main(int argc, char** argv) {
   // --ei lever bit 11.
   if (const char* l = getenv("PICA_REPLAY_WORDS"); l != nullptr && strcmp(l, "1") == 0)
     pica::word_by_word = textures::scan_all = true;
+  // Each draw's arrays copied anew (pipeline.h kLeverNoKeep), as the app's --ei lever bit 12.
+  if (const char* l = getenv("PICA_REPLAY_NO_KEEP"); l != nullptr && strcmp(l, "1") == 0)
+    pipeline::levers |= pipeline::kLeverNoKeep;
   // The streams as persistent rings (persist.h), as on the RG DDS.
   if (const char* r = getenv("PICA_REPLAY_RING"); r != nullptr && strcmp(r, "1") == 0)
     persist::mode = persist::Mode::kOn;

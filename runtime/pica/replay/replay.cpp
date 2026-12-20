@@ -657,6 +657,7 @@ int replay(const char* dir, const Shot* shot) {
   targets::Targets targets(s.vram, s.linear);
   pipeline::Pipeline pipeline(targets, s.vram, s.linear);
   pipeline.hold_repeats();  // one_frame draws what is held
+  pipeline.keep_arrays();   // act() tells every write
   s.targets = &targets;
   s.pipeline = &pipeline;
   s.gpu.set_renderer(&pipeline);
@@ -716,6 +717,7 @@ struct Session {
     s.pipeline = &pipeline;
     s.gpu.set_renderer(&pipeline);
     pipeline.hold_repeats();  // one_frame draws what is held
+    pipeline.keep_arrays();   // act() tells every write
   }
 };
 

@@ -190,8 +190,9 @@ void format_changes(char* buf, unsigned long size) {
     at += snprintf(buf + at, size - size_t(at), " %s %llu", kUniform[u],
                    (unsigned long long)c.sends[u]);
   if (at > 0 && size_t(at) < size)
-    snprintf(buf + at, size - size_t(at), "; instances %llu in %llu calls",
-             (unsigned long long)c.joined, (unsigned long long)c.instanced);
+    snprintf(buf + at, size - size_t(at), "; instances %llu in %llu calls; arrays kept %llu",
+             (unsigned long long)c.joined, (unsigned long long)c.instanced,
+             (unsigned long long)c.kept);
 }
 
 void gpu_wait() {
