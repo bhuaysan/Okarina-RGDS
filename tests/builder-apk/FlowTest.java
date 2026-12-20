@@ -1,4 +1,4 @@
-// The builder screens' state logic (Flow, ROADMAP item 155 step 4) and their words on the host:
+// The builder screens' state logic (Flow) and their words on the host:
 // which screen follows which, the refusals (no storage, no dump, a refused dump, too little free
 // space, no install permission, a failed build, a cancelled dialog, another signer), the held
 // build that goes on when the player comes back with the permission, and the settings file as a
@@ -133,6 +133,20 @@ final class FlowTest {
               && f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.START_BUILD,
               "the engine finds the permission off: its screen, and the build goes on once it is on");
 
+        // A refusal or a cancelled offer cannot authorize a reinstall.
+        f = ready(true, ROOM);
+        f.refresh(env(true, ONE, true, ROOM, true));
+        f.build();
+        f.report("CHECKING", "");
+        f.report("REFUSED", "encrypted dump");
+        check(f.reinstall() == Flow.Action.NONE, "a refused dump cannot start a reinstall");
+        f.back();
+        f.build();
+        f.report("CHECKED", "");
+        f.report("REINSTALL_NEEDED", "");
+        check(f.back() == Flow.Action.NONE && f.screen() == Flow.Screen.READY && f.gameSettings()
+              && f.reinstall() == Flow.Action.NONE, "Cancel keeps the installed game and drops the offer");
+
         // Another signer: the reinstall.
         f = ready(true, ROOM);
         f.build();
@@ -140,11 +154,11 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.REINSTALL, "another signer: the reinstall screen");
         check(f.build() == Flow.Action.NONE, "Build there does nothing; Reinstall does");
         check(f.reinstall() == Flow.Action.START_REINSTALL && f.screen() == Flow.Screen.BUILDING, "Reinstall starts the reinstall");
+        f.report("CHECKED", "");
+        f.report("SESSION", "");
         f.report("UNINSTALLING", "dev.okarina.game");
         f.report("WAITING_FOR_USER", "uninstall");
         check(f.screen() == Flow.Screen.UNINSTALLING, "Android's uninstall dialog: the uninstall screen");
-        f.report("KEY", "reused");
-        f.report("DECISION", "install");
         f.report("WAITING_FOR_USER", "install");
         check(f.screen() == Flow.Screen.WAITING, "after the uninstall: the first install's dialog");
         f.report("INSTALLED", "");

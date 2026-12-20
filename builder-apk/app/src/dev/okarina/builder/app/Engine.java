@@ -1,4 +1,4 @@
-// The builder's work behind both of its faces (ROADMAP item 155 steps 3-4): the screens
+// The builder's work behind both of its faces: the screens
 // (dev.okarina.app.BuilderScreen) and the adb driver (Drive) make the same BuildRequest and
 // hand it here. One build at a time in the process; it builds the game from the player's dump with
 // the core and streams it straight into a PackageInstaller session (spike S36: no intermediate
@@ -13,9 +13,9 @@
 //   NEEDS-INSTALL-PERMISSION   "install unknown apps" is off: the system's switch is opened, and
 //                              nothing is written - S36: a session committed without the grant
 //                              ends "User rejected permissions" even after the switch is turned on
-//   REINSTALL-NEEDED en=... de=...   (cmd build) the installed game has another signer; nothing done
-//   UNINSTALLING               (cmd reinstall) the game is uninstalled first, Android asks
-//   CHECKING rom=<path>        (a request without elf/romfs) the dump's check runs (Dump)
+//   REINSTALL-NEEDED en=... de=...   (cmd build) the installed game has another signer; dump checked
+//   UNINSTALLING               (cmd reinstall) replacement staged, Android asks
+//   CHECKING rom=<path>        the dump's check runs (Dump)
 //   CHECKED romfs=<offset>:<size> icon=dump|placeholder ms=<ms>
 //   REFUSED <kind> <detail>    the dump failed its check (romcore's kind); nothing was built
 //   BUILDING / SESSION written=<bytes> ms=<ms>
@@ -29,6 +29,7 @@ import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -47,6 +48,7 @@ import dev.okarina.builder.Flow;
 import dev.okarina.builder.GameApk;
 import dev.okarina.builder.GameTarget;
 import dev.okarina.builder.InstallDecision;
+import dev.okarina.builder.Installer;
 import dev.okarina.builder.PlayerKey;
 import dev.okarina.builder.V2Signer;
 
@@ -62,6 +64,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 
 public final class Engine {
     static final String TAG = "OoT3DBuilder";
@@ -83,10 +86,10 @@ public final class Engine {
 
     private Engine() {}
 
-    // One build at a time in this process; a reinstall's request waits here across the uninstall.
+    // One build at a time in this process; a reinstall's staged APK waits here across the uninstall.
     static final Object LOCK = new Object();
     static boolean busy;
-    static BuildRequest afterUninstall;
+    static Installer.Pending afterUninstall;
     static boolean awaitingDeleteDialog;
     private static Sink sink;
     // The last state, for a screen attached after it was sent.
@@ -185,7 +188,7 @@ public final class Engine {
             }
             busy = true;
         }
-        work(a, () -> run(a, r, false));
+        work(a, () -> run(a, r));
         return true;
     }
 
@@ -198,16 +201,25 @@ public final class Engine {
             try {
                 job.run();
             } catch (Throwable t) {
-                Log.e(TAG, "builder: FAILED", t);
-                state(a, Ev.FAILED, t.getClass().getSimpleName() + ": " + t.getMessage());
-                done();
+                failed(a, t);
             }
         }, "builder").start();
     }
 
+    private static void failed(Activity a, Throwable t) {
+        Log.e(TAG, "builder: FAILED", t);
+        state(a, Ev.FAILED, t.getClass().getSimpleName() + ": " + t.getMessage());
+        done();
+    }
+
     private static void done() {
-        synchronized (LOCK) {
-            busy = false;
+        final Installer.Pending pending = takeSession();
+        try {
+            if (pending != null) pending.cancel();
+        } finally {
+            synchronized (LOCK) {
+                busy = false;
+            }
         }
     }
 
@@ -220,14 +232,13 @@ public final class Engine {
         return GameTarget.gamePackage(debuggable(c));
     }
 
-    /** The build: key, dump, decision, space, permission, then the session. uninstalled: a reinstall's second half. */
-    private static void run(Activity a, BuildRequest r, boolean uninstalled) throws Exception {
+    private static void run(Activity a, BuildRequest r) throws Exception {
         final String game = game(a);
         final PlayerKey key = PlayerKey.loadOrMake(new PlayerKey.FileStorage(a.getNoBackupFilesDir().toPath()),
                 System.currentTimeMillis(), new SecureRandom());
         state(a, Ev.KEY, (key.made ? "made" : "reused") + " sha256=" + hex(MessageDigest.getInstance("SHA-256").digest(key.cert)));
 
-        // The dump first: without all files access nothing else is worth starting.
+        // Probe for the storage switch only. Installer validates the dump before either dialog.
         try (InputStream in = new FileInputStream(r.rom)) {
             in.read();
         } catch (IOException e) {
@@ -242,13 +253,9 @@ public final class Engine {
             throw e;
         }
 
-        final InstallDecision.Action d = InstallDecision.decide(key.cert, signers(a, game));
+        final byte[][] installed = signers(a, game);
+        final InstallDecision.Action d = InstallDecision.decide(key.cert, installed);
         state(a, Ev.DECISION, d.name().toLowerCase().replace('_', '-') + " game=" + game);
-        if (d == InstallDecision.Action.REINSTALL_NEEDED && (r.command == BuildRequest.Command.BUILD || uninstalled)) {
-            state(a, Ev.REINSTALL_NEEDED, "en=" + InstallDecision.REINSTALL_EN + " de=" + InstallDecision.REINSTALL_DE);
-            done();
-            return;
-        }
         final long free = a.getFilesDir().getUsableSpace();
         if (free < Flow.NEED_BYTES) {
             state(a, Ev.NO_SPACE, "free=" + free + " need=" + Flow.NEED_BYTES);
@@ -261,15 +268,48 @@ public final class Engine {
             done();
             return;
         }
-        if (d == InstallDecision.Action.REINSTALL_NEEDED) {
-            uninstall(a, game, r);
-            return;
+        final long t0 = System.nanoTime();
+        if (r.elf == null || d == InstallDecision.Action.REINSTALL_NEEDED) {
+            phase = "checking";
+            state(a, Ev.CHECKING, "rom=" + r.rom);
         }
-        build(a, r, game, key);
+        new Installer() {
+            @Override
+            protected void checked(Dump.Prepared p) {
+                state(a, Ev.CHECKED, "romfs=" + p.result.romfsOffset + ":" + p.result.romfsSize + " icon="
+                        + (p.iconPng != null ? "dump" : "placeholder") + " ms=" + ms(t0));
+            }
+
+            @Override
+            protected void refused(Dump.Result result) {
+                state(a, Ev.REFUSED, result.kind + " " + result.detail);
+                done();
+            }
+
+            @Override
+            protected void ask() {
+                state(a, Ev.REINSTALL_NEEDED, "en=" + InstallDecision.REINSTALL_EN + " de=" + InstallDecision.REINSTALL_DE);
+                done();
+            }
+
+            @Override
+            protected Session stage(Dump.Prepared dump) throws Exception {
+                return build(a, r, game, key, dump, t0);
+            }
+
+            @Override
+            protected void uninstall(Pending session) throws Exception {
+                if (!a.getPackageManager().canRequestPackageInstalls() ||
+                        !Arrays.deepEquals(installed, signers(a, game))) {
+                    throw new IOException("install permission or installed game changed; try again");
+                }
+                Engine.uninstall(a, game, session);
+            }
+        }.run(r, d, new File(a.getCacheDir(), "dump"));
     }
 
-    private static void build(Activity a, BuildRequest r, String game, PlayerKey key) throws Exception {
-        final long t0 = System.nanoTime();
+    private static Installer.Session build(Activity a, BuildRequest r, String game, PlayerKey key,
+                                           Dump.Prepared p, long t0) throws Exception {
         written = 0;
         size = 0;
         final byte[] template;
@@ -278,27 +318,14 @@ public final class Engine {
         }
         final GameApk apk;
         final long crcMs, planMs;
-        if (r.elf == null) {
-            // The request without elf/romfs (the screens' request): the dump checked and read here.
-            phase = "checking";
-            state(a, Ev.CHECKING, "rom=" + r.rom);
-            final Dump.Prepared p = Dump.prepare(r.rom, new File(a.getCacheDir(), "dump"), r.id);
-            if (!p.result.ok()) {
-                state(a, Ev.REFUSED, p.result.kind + " " + p.result.detail);
-                done();
-                return;
-            }
-            state(a, Ev.CHECKED, "romfs=" + p.result.romfsOffset + ":" + p.result.romfsSize + " icon="
-                    + (p.iconPng != null ? "dump" : "placeholder") + " ms=" + ms(t0));
-            phase = "building";
-            state(a, Ev.BUILDING, "game=" + game + " rom=" + r.rom);
+        phase = "building";
+        state(a, Ev.BUILDING, "game=" + game + " rom=" + r.rom);
+        if (p != null) {
             final long c0 = System.nanoTime();
             apk = Dump.plan(template, game, r.settings, r.rom, p, new V2Signer(key.key, key.cert));
             crcMs = ms(c0);
             planMs = 0;
         } else {
-            phase = "building";
-            state(a, Ev.BUILDING, "game=" + game + " rom=" + r.rom);
             final byte[] elf = Files.readAllBytes(Paths.get(r.elf));
             final GameApk.Source romfs = new GameApk.FileRange(r.rom, r.romfsOffset, r.romfsSize);
             final long crc = GameApk.crc32(romfs);
@@ -314,10 +341,9 @@ public final class Engine {
         // An update by this builder (the update owner) goes through without a dialog; a first
         // install still asks once (S36, docs/reference/PackageInstaller.SessionParams - developer.android.com.txt).
         sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        final IntentSender receiver;
         final int id = pi.createSession(sp);
-        final PackageInstaller.Session s = pi.openSession(id);
-        boolean committed = false;
-        try {
+        try (PackageInstaller.Session s = pi.openSession(id)) {
             phase = "writing";
             size = apk.size();
             final long w0 = System.nanoTime();
@@ -333,14 +359,27 @@ public final class Engine {
                 b.flush();
                 s.fsync(o);
             }
+            receiver = status(a, ACTION_INSTALLED, id).getIntentSender();
             state(a, Ev.SESSION, "written=" + apk.size() + " ms=" + ms(w0) + " (crc " + crcMs + " plan " + planMs
                     + ", build in all " + ms(t0) + ")");
-            s.commit(status(a, ACTION_INSTALLED, id).getIntentSender());
-            committed = true;
-        } finally {
-            if (!committed) s.abandon();  // a failed write leaves no staged copy behind
-            s.close();
+        } catch (Throwable t) {
+            pi.abandonSession(id);
+            throw t;
         }
+
+        return new Installer.Session() {
+            @Override
+            public void commit() throws IOException {
+                try (PackageInstaller.Session s = pi.openSession(id)) {
+                    s.commit(receiver);
+                }
+            }
+
+            @Override
+            public void abandon() {
+                pi.abandonSession(id);
+            }
+        };
     }
 
     private static PendingIntent status(Activity a, String action, int code) {
@@ -352,11 +391,22 @@ public final class Engine {
     public static boolean status(Activity a, Intent i) {
         final String action = i.getAction();
         if (ACTION_INSTALLED.equals(action)) {
-            installStatus(a, i);
+            try {
+                installStatus(a, i);
+            } catch (RuntimeException e) {
+                failed(a, e);
+            }
             return true;
         }
         if (ACTION_UNINSTALLED.equals(action)) {
-            uninstallStatus(a, i);
+            synchronized (LOCK) {
+                if (afterUninstall == null || awaitingDeleteDialog) return true;
+            }
+            try {
+                uninstallStatus(a, i);
+            } catch (RuntimeException e) {
+                failed(a, e);
+            }
             return true;
         }
         return false;
@@ -366,7 +416,8 @@ public final class Engine {
     private static void userAction(Activity a, Intent i, String what) {
         final Intent ui = i.getParcelableExtra(Intent.EXTRA_INTENT);
         state(a, Ev.WAITING_FOR_USER, what);
-        if (ui != null) a.startActivity(ui);
+        if (ui == null) throw new IllegalStateException("missing " + what + " dialog");
+        a.startActivity(ui);
     }
 
     private static void installStatus(Activity a, Intent i) {
@@ -395,11 +446,11 @@ public final class Engine {
         done();
     }
 
-    // ---- the reinstall: uninstall, then the build as a first install ----
+    // ---- the reinstall: uninstall, then commit the staged session ----
 
-    private static void uninstall(Activity a, String game, BuildRequest r) {
+    private static void uninstall(Activity a, String game, Installer.Pending session) {
         synchronized (LOCK) {
-            afterUninstall = r;
+            afterUninstall = session;
         }
         state(a, Ev.UNINSTALLING, game + " (the saves in " + BuilderText.FOLDER + "/saves stay)");
         try {
@@ -417,7 +468,7 @@ public final class Engine {
         synchronized (LOCK) {
             awaitingDeleteDialog = true;
         }
-        a.runOnUiThread(() -> a.startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + game))));
+        a.startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + game)));
         state(a, Ev.WAITING_FOR_USER, "uninstall (system dialog)");
     }
 
@@ -433,9 +484,6 @@ public final class Engine {
             // Not the player's "cancel": the other route may still work (installer of record).
             deleteDialog(a, game(a), "status " + st + ": " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
         } else {
-            synchronized (LOCK) {
-                afterUninstall = null;
-            }
             state(a, Ev.CANCELLED, "uninstall status " + st + ": " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
             done();
         }
@@ -459,9 +507,6 @@ public final class Engine {
         // The uninstaller may still be busy for a moment after its dialog closed.
         for (int n = 0; n < 60 && signers(a, game) != null; n++) Thread.sleep(250);
         if (signers(a, game) != null) {
-            synchronized (LOCK) {
-                afterUninstall = null;
-            }
             state(a, Ev.CANCELLED, "reinstall: " + game + " is still installed (the uninstall was cancelled)");
             done();
             return;
@@ -469,18 +514,20 @@ public final class Engine {
         continueAfterUninstall(a);
     }
 
-    private static void continueAfterUninstall(Activity a) throws Exception {
-        final BuildRequest r;
+    private static Installer.Pending takeSession() {
         synchronized (LOCK) {
-            r = afterUninstall;
+            final Installer.Pending session = afterUninstall;
             afterUninstall = null;
+            awaitingDeleteDialog = false;
+            return session;
         }
-        if (r == null) {
-            state(a, Ev.FAILED, "reinstall: the request was lost (the builder was restarted); ask again");
-            done();
-            return;
-        }
-        run(a, r, true);
+    }
+
+    private static void continueAfterUninstall(Activity a) throws Exception {
+        if (gameInstalled(a)) throw new IOException("reinstall: game still installed");
+        final Installer.Pending session = takeSession();
+        if (session == null) throw new IOException("reinstall: the session was lost; ask again");
+        session.install();
     }
 
     // ---- helpers ----

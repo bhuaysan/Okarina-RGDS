@@ -1,4 +1,4 @@
-// The player's dump read by the builder itself (ROADMAP item 155 step 4, D58): romtool's core
+// The player's dump read by the builder itself: romtool's core
 // checks it (the same checks as the PC builder's rom.py and `romtool verif`), gives the RomFS's
 // range and writes code.elf; its ExeFS icon becomes the launcher icon. The native half is
 // builder-apk/jni/dump.cpp (liboot3dbuilder.so: arm64 in the builder APK, the host's in
@@ -81,8 +81,12 @@ public final class Dump {
         final Result r = Result.parse(prepare(rom, work.getPath(), id));
         if (!r.ok()) return new Prepared(r, null, null);
         final File elf = new File(work, "code.elf");
-        final byte[] code = Files.readAllBytes(elf.toPath());
-        Files.delete(elf.toPath());
+        final byte[] code;
+        try {
+            code = Files.readAllBytes(elf.toPath());
+        } finally {
+            Files.deleteIfExists(elf.toPath());
+        }
         // A dump without an icon keeps the template's placeholder, as the PC builder does.
         return new Prepared(r, code, Icon.png(exefsFile(rom, "icon", ICON_MAX)));
     }
