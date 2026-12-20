@@ -49,10 +49,11 @@ here.
    first sample after each resume had zero delta on all three axes. Host tests cover turns
    during the menu and an Activity pause inside it. On the Plus a static ARM64 probe of
    the Linux launch options, motion stand-ins and input writer read zero angles and gravity
-   on three pad changes after pause and resume. Still to check in first-person aim on
-   the RG DS and RG DDS with a gyro: compare a stationary hold with turning during the menu
-   and stopping before resume. Check the first deltas and visible camera movement, also
-   after leaving and returning to the Activity inside the menu and with motion off.
+   on three pad changes after pause and resume.
+   On 2026-12-20 the maintainer confirmed the fix in first-person aim on both the RG DS
+   and RG DDS (`d51575d`). Turning the device in the menu and holding it still before
+   resuming caused no visible camera jump. The nested Activity pause and gyro-off cases
+   were checked in host tests.
 6. The RG DS needs a check that it still behaves as before. Checked on 2026-12-15 for the
    changes of point 9 (the transfer's copy, the present's sampler, the menu without smoothing),
    `main` (cd69b92) against the branch (c300408), the developer app at its default picture (2x):
