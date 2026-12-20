@@ -206,7 +206,7 @@ struct Control {              // offset 0, one page
   uint32_t audio_read;        // 0x240 app: audio frames it has finished reading, in total
   uint8_t pad6[0x280 - 0x244];
   uint32_t audio_signal;      // 0x280 app; futex word the guest waits on at the high-water mark:
-                              //       +1 after each change of audio_read and of app_request
+                              //       +1 after reads, high-water increases and stop requests
   uint8_t pad7[0x2c0 - 0x284];
   uint32_t audio_ring_frames;    // 0x2c0 app: kAudioRingFrames
   uint32_t audio_frame_samples;  // 0x2c4 app: kAudioFrameSamples
@@ -892,8 +892,8 @@ inline bool attach(const char* path, Map* m, const char** why, uint32_t first_fr
         c.file_bytes == kFileBytes && c.frame_slots == kFrameSlots &&
         c.frame_slot_bytes == kFrameSlotBytes && c.wait_ms != 0 &&
         c.audio_ring_frames == kAudioRingFrames && c.audio_frame_samples == kAudioFrameSamples &&
-        c.audio_rate == kAudioRate && c.audio_high_water >= 1 &&
-        c.audio_high_water <= kAudioRingFrames && c.audio_consumer <= 1))
+        c.audio_rate == kAudioRate && load(c.audio_high_water) >= 1 &&
+        load(c.audio_high_water) <= kAudioRingFrames && c.audio_consumer <= 1))
     return false;
   *why = "the app expects another first frame than this guest's (a loaded state's, or 0)";
   return c.first_frame == first_frame && load(c.frame_seq) == first_frame;
@@ -953,8 +953,8 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
 //
 // Back-pressure (the owner's decision D24): with audio_consumer set, the guest writes while fewer
 // than audio_high_water frames are unread and waits on audio_signal while that many are, so the
-// app's reading paces the game in real time. A wait ends by the app's read, its stop request
-// (request_stop bumps audio_signal too) or wait_ms. A timeout is counted (audio_timeouts) and
+// app's reading paces the game in real time. A read, a higher mark or a stop request
+// wakes the guest. Otherwise it waits up to wait_ms. A timeout is counted (audio_timeouts) and
 // the app's lock checked: the app gone, the guest ends as at the frame queue. The app alive but
 // not reading (its audio stalled) must not stall the game for ever, nor make every audio frame
 // cost wait_ms: after one timeout the guest drops each new frame at once, counted
@@ -964,6 +964,16 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
 // time. A design decision of round 103 (ledger A309).
 inline int16_t* audio_entry(const Map& m, uint32_t n) {
   return reinterpret_cast<int16_t*>(m.base + kAudioRingOffset + (n % kAudioRingFrames) * kAudioFrameBytes);
+}
+
+// The app's render thread alone changes the mark (1..kAudioRingFrames). On resume the
+// stream is still paused, so no read will wake a guest waiting at the old mark. Publish
+// the new space before changing the futex word, just as read_audio does.
+inline void set_audio_high_water(Control& c, uint32_t mark) {
+  const uint32_t old = load(c.audio_high_water);
+  if (mark == old) return;
+  store(c.audio_high_water, mark);
+  if (mark > old) signal(c.audio_signal);
 }
 
 // The app: copies up to `max` unread audio frames (2 x kAudioFrameSamples s16 each, left, right)
@@ -1006,7 +1016,7 @@ inline Audio write_audio(Map& m, AudioWriter& w, const int16_t* frame) {
     if (load(c.app_request) == kStop) return Audio::kStop;
     const uint32_t r = load(c.audio_read);
     if (n - r > kAudioRingFrames) return Audio::kBad;
-    if (n - r < c.audio_high_water) break;
+    if (n - r < load(c.audio_high_water)) break;
     if (w.stalled && r == w.stalled_read) {
       store(c.audio_dropped, c.audio_dropped + 1);
       return Audio::kDropped;

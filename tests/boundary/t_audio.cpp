@@ -1,5 +1,5 @@
-// The boundary's audio ring (runtime/shared/boundary.h, "Audio"; round 103, ROADMAP item 75,
-// D24), with the guest's writer and a fake consumer (the app's side) in two host processes:
+// The boundary's audio ring (runtime/shared/boundary.h, "Audio"), with the guest's writer and a fake
+// consumer (the app's side) in two host processes:
 //   t_audio <dir>
 //     layout     the ring's words on the control page, the ring after the frame slots, attach()
 //                refusing a high-water mark of 0 or past the ring and a consumer word of 2;
@@ -11,6 +11,7 @@
 //                a broken ring ends the case at once (first torn frame, 10 s at most), not at a kill;
 //     high-water the consumer reads nothing: the guest stops at 8 written and waits (alive, no
 //                timeout); one read lets it write the 9th at once; the same at 32 and 33;
+//     resume     raising the mark wakes a waiting writer without a read or a timeout;
 //     stop       the app's stop request wakes the guest waiting at the high-water mark, at once;
 //     stall      the consumer stops reading for 500 ms (wait_ms 100): one wait times out, the
 //                guest then drops frames at once (counted) instead of waiting each one, and
@@ -29,6 +30,7 @@
 #include "boundary.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,6 +219,41 @@ void high_water(uint32_t hw) {
   unmap(m);
 }
 
+// Requeue one waiter onto the same shared futex, waking none. The return count tells us
+// the guest is actually asleep, even if it was descheduled just after publishing frame 16.
+bool audio_waiting(Control& c) {
+  const uint64_t start = now_us();
+  do {
+    const long n = syscall(SYS_futex, &c.audio_signal, FUTEX_REQUEUE, 0, 1, &c.audio_signal, 0);
+    if (n != 0) return n == 1;
+    sched_yield();
+  } while (now_us() - start < 2000000);
+  return false;
+}
+
+void resume() {
+  Map m;
+  if (!make_file(1000, &m)) return;
+  Control& c = *m.control;
+  c.audio_high_water = 16;
+  const pid_t p = fork();
+  if (p == 0) guest(33, 0);
+  CHECK(audio_waiting(c) && load(c.audio_written) == 16);
+  const uint32_t seen = load(c.audio_signal);
+  set_audio_high_water(c, 16);
+  set_audio_high_water(c, 8);
+  CHECK(load(c.audio_signal) == seen && load(c.audio_high_water) == 8);
+  CHECK(audio_waiting(c) && load(c.audio_written) == 16);
+  set_audio_high_water(c, kAudioRingFrames);
+  CHECK(load(c.audio_signal) == seen + 1);
+  CHECK(audio_waiting(c) && load(c.audio_written) == kAudioRingFrames);
+  request_stop(m);
+  CHECK(child_exit(p) == 20 + int(Audio::kStop));
+  CHECK(c.audio_read == 0 && c.audio_written == kAudioRingFrames);
+  CHECK(c.audio_timeouts == 0 && c.audio_dropped == 0);
+  unmap(m);
+}
+
 void stop() {
   Map m;
   if (!make_file(2000, &m)) return;
@@ -343,6 +380,7 @@ int tests(const char* dir) {
   wrap(32, 20000);
   high_water(8);
   high_water(32);
+  resume();
   stop();
   stall();
   gone();

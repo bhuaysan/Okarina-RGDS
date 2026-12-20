@@ -138,8 +138,9 @@ Each side sleeps on a futex word in the file while it waits. The two words are e
   The app process waits on it.
 - `app_signal`: the app process adds 1 after each change of `frame_done` and of the stop
   request. The guest process waits on it.
-- `audio_signal`: the app process adds 1 when it reads sound or asks for a stop. The guest
-  process waits on it at the audio ring's high-water mark.
+- `audio_signal`: the app adds 1 after reading sound, raising the high-water mark or requesting
+  a stop. The guest samples this word before loading the read position and the mark, so a
+  change between the check and the wait prevents it from sleeping on the old limit.
 
 The frame counters are plain words beside the futex words. An earlier sketch used the frame
 counters themselves as futex words. Then a stop request changed no futex word, and a wake sent

@@ -213,7 +213,7 @@ The guest process and the app process share the boundary file (see
 | high-water mark | 8 entries | 39 ms; the guest process waits while this many entries are unread |
 | `audio_written` | guest | audio frames written in total |
 | `audio_read` | app | audio frames read in total |
-| `audio_signal` | app | futex word, increased after each read |
+| `audio_signal` | app | futex word, increased after reads, mark increases and stop requests |
 | `audio_dropped` | guest | audio frames not written because the app was stalled |
 | `audio_timeouts` | guest | waits that ended by their timeout |
 
@@ -226,13 +226,13 @@ another mark from 1 to 32 without a change of the boundary's layout.
 
 ### Back-pressure
 
-When the app reads the ring, the guest process writes an audio frame only while fewer than 8 frames are
-unread. Otherwise it waits on `audio_signal` at that idle. So the app's reading paces the game.
+When the app reads the ring, the guest process writes an audio frame only while the unread count
+is below the current mark. Otherwise it waits on `audio_signal` at that idle. So the app's reading paces the game.
 
 The app can stall, for example during a long system pause. The game must not stall with it for
 ever. The rule is:
 
-1. A wait ends by the app's read, by its stop request, or by a timeout.
+1. A read, a higher mark or a stop request wakes the guest. The wait can also time out.
 2. After a timeout the guest process checks the app's lock on the boundary file. If the app is gone, the
    guest process ends.
 3. If the app is alive but does not read, the guest process drops each new audio frame at once and counts
@@ -436,8 +436,10 @@ After a power off and on, the RG DS lost about 0.4-0.6 s of sound. A spike measu
   0.3 s before the power key went down. The CPU frequency did not change.
 - So the cause is the system around a power transition, not our restart.
 
-The answer is in the app only. After a wake, the stream waits until the guest process has filled the whole
-ring: 32 frames, 156 ms. The high-water mark stays at 32 while that reserve plays. Meanwhile the
+After a menu or Activity pause, the app raises the mark to 32 and signals the guest. The stream
+is still paused, so a writer asleep at the previous mark would otherwise wait for a timeout.
+The app starts the stream when it sees at least 20 frames or observes that 500 ms have elapsed.
+The high-water mark stays at 32 while that reserve plays. Meanwhile the
 app replays every frame but leaves out a present when the ring is low and a newer frame is ready.
 This ends when the sound has recovered, or after 3 s at most.
 
@@ -448,6 +450,21 @@ This ends when the sound has recovered, or after 3 s at most.
 
 The sound now starts 243-314 ms after the wake. The rest of the gap is the system's slow phase
 lasting longer than the reserve.
+
+### Short menu pauses on the Plus
+
+On 2026-12-20 two instrumented runs of the same Kokiri recording on the Plus opened the
+menu at frames 150, 156, 300 and 450 for 76–88 ms. Both ran through frame 540. The probe
+timed the first completed ALSA write containing a nonzero sample after resume. This excludes
+the time from submission to sound at the speaker.
+
+| Build | Guest audio timeouts | Dropped frames | Time to first nonzero write, in pause order |
+| --- | ---: | ---: | --- |
+| c80a668 | 4 | 0 | 917.8, 930.1, 937.4, 929.8 ms |
+| With the wake | 0 | 0 | 7.9, 10.6, 0.7, 0.7 ms |
+
+The first two resumes raised the mark from 16 to 32 in both runs. With the wake, the last
+two found 32 frames already queued at a mark of 32.
 
 ## Tracing the voices
 

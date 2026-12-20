@@ -185,7 +185,7 @@
 //                 never the first frame on new surfaces. The
 //                 "pause" case checks that the stream starts again after a resume (the fake guest
 //                 makes no sound: the 500 ms cap)
-//   wake-ring     falsify round 144: wake_audio in a run with a fake guest that makes sound
+//   wake-ring     Activity and menu resume wake the writer while the player is still paused
 //                 (fake guest "sound"; this test plays the stream every 5 ms): the mark is the
 //                 ring's size from the resume, the stream starts with 20 frames in the ring or
 //                 more, and the app's mark (8) comes back; a second pause during the fill
@@ -654,21 +654,23 @@ void put_file(const char* path, const char* text) {
   }
 }
 
-// Falsify round 144: the guest's audio wait mark as the app last set it (boundary.h Control's
-// audio_high_water, offset 0x2cc of the boundary file); 0 when it cannot be read.
-uint32_t high_water() {
+// Read the app's shared control words without taking its file lock.
+uint32_t audio_word(off_t offset) {
   char path[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_files);
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   uint32_t v = 0;
   if (fd >= 0) {
-    if (pread(fd, &v, sizeof v, 0x2cc) != ssize_t(sizeof v)) v = 0;
+    if (pread(fd, &v, sizeof v, offset) != ssize_t(sizeof v)) v = 0;
     close(fd);
   }
   return v;
 }
+uint32_t high_water() {
+  return audio_word(offsetof(boundary::Control, audio_high_water));
+}
 // The sink's player: pulls 5 ms of the stream every 5 ms while it is started (15 ms when fast).
-volatile bool g_playing = false, g_fast = false;  // fast: 15 ms every 5 ms
+std::atomic<bool> g_playing{false}, g_fast{false};  // fast: 15 ms every 5 ms
 void* player(void*) {
   int16_t out[2 * 720];
   while (g_playing) {
@@ -1153,13 +1155,36 @@ int main(int argc, char** argv) {
     // full until the 3 s cap; 2: the player drains the ring for 300 ms after the stream starts,
     // so the guard ends on recovery
     for (int pass = 0; pass < 3; ++pass) {
-      pause_run();
-      check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+      const bool menu = pass == 2;
+      if (menu) {
+        Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+        Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+      } else {
+        pause_run();
+      }
+      check(fake::log_wait(menu ? "MENU opened" : "PAUSE after frame ", 1000, at, &at) != nullptr,
+            "the run did not pause");
       const int paused_at = at;
-      usleep(300000);
-      resume();
-      check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+      check(fake::log_wait("AUDIO requestPause", 1000, at, &at) != nullptr, "sink did not pause");
+      // Keep callbacks out until we have counted the wake. A read also bumps audio_signal.
+      g_playing = false;
+      pthread_join(t, nullptr);
+      const uint32_t mark = high_water();
+      constexpr off_t signal = offsetof(boundary::Control, audio_signal);
+      const uint32_t seen = audio_word(signal);
+      if (menu) {
+        pad(1);
+        pad(0);
+      } else {
+        resume();
+      }
+      check(fake::log_wait(menu ? "MENU closed" : "RESUME after ", 1000, at, &at) != nullptr,
+            "the run did not resume");
+      for (int i = 0; i < 1000 && audio_word(signal) == seen && mark < 32; ++i) usleep(1000);
       check(high_water() == 32, "the mark is not the ring's size after the resume");
+      check(audio_word(signal) == seen + (mark < 32), "expected one wake only on a raised mark");
+      g_playing = true;
+      pthread_create(&t, nullptr, player, nullptr);
       // the stream stays paused until the fill is done: no start from the pause to the resume
       bool started_early = false;
       for (int i = paused_at; i <= at; ++i)

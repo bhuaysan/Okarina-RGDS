@@ -2509,7 +2509,7 @@ void wake_step(Run& r, boundary::Control& c) {
                                 uint32_t(g_opt.audio_hw), since, r.wake_streak,
                                 a.underruns != r.wake_underruns);
   r.wake_streak = w.streak, r.wake_underruns = a.underruns;
-  if (w.high_water != boundary::load(c.audio_high_water)) boundary::store(c.audio_high_water, w.high_water);
+  boundary::set_audio_high_water(c, w.high_water);
   if (w.start) {
     audio::resume();
     LOG("AUDIO after the pause: the stream starts %.0f ms after the resume with %u of %u frames "
@@ -3573,7 +3573,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
         r.wake_from = audio::counts(), r.wake_underruns = r.wake_from.underruns;
         r.wake_shown = r.wake_skipped = r.wake_held = 0, r.wake_counted = false;
-        boundary::store(c.audio_high_water, boundary::kAudioRingFrames);
+        boundary::set_audio_high_water(c, boundary::kAudioRingFrames);
         wake_nice(r, true);  // round 148
       }
     }
