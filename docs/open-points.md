@@ -43,6 +43,16 @@ here.
    on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
    pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
    has its sensor on bus 2 at 0x68.
+   For #15 on 2026-12-20, a standalone RG DS probe counted calls to `input_gyro` from the
+   Android sensor thread during three one-second simulated menu holds. The old path (no
+   motion pause) gave 133, 134 and 136 calls. With pause it gave zero in each hold and the
+   first sample after each resume had zero delta on all three axes. Host tests cover turns
+   during the menu and an Activity pause inside it. On the Plus a static ARM64 probe of
+   the Linux launch options, motion stand-ins and input writer read zero angles and gravity
+   on three pad changes after pause and resume. Still to check in first-person aim on
+   the RG DS and RG DDS with a gyro: compare a stationary hold with turning during the menu
+   and stopping before resume. Check the first deltas and visible camera movement, also
+   after leaving and returning to the Activity inside the menu and with motion off.
 6. The RG DS needs a check that it still behaves as before. Checked on 2026-12-15 for the
    changes of point 9 (the transfer's copy, the present's sampler, the menu without smoothing),
    `main` (cd69b92) against the branch (c300408), the developer app at its default picture (2x):

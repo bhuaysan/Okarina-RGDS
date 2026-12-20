@@ -1,13 +1,13 @@
-// Aiming by motion, the app's sensor thread (ROADMAP item 128, D42): one thread of its own, with
+// Aiming by motion, the app's sensor thread (D42): one thread of its own, with
 // its own ALooper and ASensorEventQueue, takes the gyroscope's events (and the accelerometer's, for
-// motion_core's stillness and the gravity, ROADMAP item 133) as they come, integrates them
+// motion_core's stillness and the gravity) as they come, integrates them
 // (motion_core.h) and writes the new angles and the low-passed gravity into the boundary's input
 // sample at each gyro event (input.cpp, input_gyro: under input.cpp's
 // lock, with the sample's other words, through boundary::write_sample). A thread of its own, not
 // the UI thread or the render thread: no event waits behind a frame or a UI event, which is the
 // latency the sensor gives (D42).
 //
-// The UI thread steers it (motion.h): g_want says run, pause or quit, and an eventfd on the
+// The UI and render threads steer it (motion.h): g_want says run, pause or quit, and an eventfd on the
 // thread's looper wakes it to look (ALooper_addFd returns 1 when added, ALooper_pollOnce the ident
 // of a ready fd, and a loop of it looks at g_want after every return: `docs/reference/Looper (NDK)
 // - Android Developers.txt`). Only the thread itself touches the looper, the queue and the
@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <mutex>
 
 #include "input.h"
 
@@ -41,11 +42,15 @@ constexpr int kRun = 0, kPause = 1, kQuit = 2;
 constexpr int kIdWake = 1, kIdSensors = 2;  // the looper's idents
 constexpr const char* kPackage = "dev.okarina.app";  // app/AndroidManifest.xml
 
+// Do not hold this across HAL calls. A pause waits only for an event already being published.
+std::mutex g_events;
 std::atomic<int> g_want{kRun};
+int64_t g_resume_ns = 0;
+bool g_reanchor = false;
 std::atomic<int> g_rotation{0};  // motion_rotation()
-int g_wake = -1;  // the eventfd the UI thread writes to wake the thread
+int g_wake = -1;  // the eventfd the caller writes to wake the thread
 pthread_t g_thread;
-bool g_live = false;  // the UI thread's: a thread to join
+bool g_live = false;  // a thread to join
 motion::Config g_cfg;  // written before the thread starts, read by it only
 
 void wake() {
@@ -134,7 +139,6 @@ void* motion_thread(void*) {
     if (want == kQuit) break;
     if (want == kRun && !on) {
       sensors_on(s);
-      core.reanchor();
       on = true;
       line_ns = now_ns();
       line_events = core.gyro_events();
@@ -165,7 +169,13 @@ void* motion_thread(void*) {
       ssize_t n;
       while ((n = ASensorEventQueue_getEvents(s.queue, ev, 16)) > 0) {
         for (ssize_t i = 0; i < n; ++i) {
-          if (!on) continue;  // an event queued before the sensors went off
+          std::lock_guard<std::mutex> l(g_events);
+          if (!on || g_want.load() != kRun || ev[i].timestamp < g_resume_ns) continue;
+          // Even a pause and resume between two looper polls breaks the integration interval.
+          if (g_reanchor) {
+            core.reanchor();
+            g_reanchor = false;
+          }
           float v[3];
           motion::to_screen(rotation, ev[i].data, v);
           if (ev[i].type == ASENSOR_TYPE_GYROSCOPE) {
@@ -207,6 +217,8 @@ void motion_start(const motion::Config& cfg) {
     return;
   }
   g_cfg = cfg;
+  g_resume_ns = 0;
+  g_reanchor = false;
   g_want.store(kRun);
   g_live = pthread_create(&g_thread, nullptr, motion_thread, nullptr) == 0;
   if (!g_live) {
@@ -221,12 +233,20 @@ void motion_start(const motion::Config& cfg) {
 
 void motion_pause() {
   if (!g_live) return;
+  std::lock_guard<std::mutex> l(g_events);
   g_want.store(kPause);
   wake();
 }
 
 void motion_resume() {
   if (!g_live) return;
+  std::lock_guard<std::mutex> l(g_events);
+  if (g_want.load() != kPause) return;
+  // Android SensorEvent.timestamp uses elapsedRealtimeNanos (includes suspend).
+  timespec t;
+  clock_gettime(CLOCK_BOOTTIME, &t);
+  g_resume_ns = int64_t(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
+  g_reanchor = true;
   g_want.store(kRun);
   wake();
 }

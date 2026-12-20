@@ -691,6 +691,40 @@ bool blits_are(int tx, int ty, int rt, int bx, int by) {
   return top > 0 && bottom > 0 && top + bottom == fake::blit_draws(-1, -1, -1, -1, -1);
 }
 
+int64_t sensor_time() {
+  timespec now;
+  clock_gettime(CLOCK_BOOTTIME, &now);
+  return int64_t(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
+}
+
+int64_t motion_menu(bool enabled) {
+  const int from = fake::log_count();
+  const int before = fake::sensor_enables();
+  auto toggle = [] {
+    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+  };
+  toggle();
+  check(fake::log_wait("MENU opened", 2000, from) != nullptr, "no menu during aiming");
+  check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, false, 1000) &&
+            fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, false, 1000),
+        "menu left sensors on");
+  pause_run();
+  resume();
+  check(!fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 100),
+        "Activity resume turned on gyro inside menu");
+  const int64_t paused = sensor_time();
+  check(!fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, paused, 0, 0, 5),
+        "menu accepted rotation");
+  toggle();
+  check(fake::log_wait("MENU closed", 2000, from) != nullptr, "menu did not close");
+  if (enabled)
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, true, 2000),
+          "menu close did not restore sensors");
+  check(fake::sensor_enables() == before + (enabled ? 2 : 0), "wrong subscription count");
+  return paused;
+}
+
 void quit_menu(int from) {
   Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
   Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
@@ -1970,6 +2004,7 @@ int main(int argc, char** argv) {
     if (none) {
       check(fake::log_wait("motion: no gyroscope (no sensor): aiming by motion is off", 2000) != nullptr,
             "no line says the gyroscope is missing");
+      motion_menu(false);
       check(running(), "the run did not go on without a gyroscope");
     } else {
       check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
@@ -2039,11 +2074,26 @@ int main(int argc, char** argv) {
         check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
                   fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000,
               "resume() did not turn the gyroscope on again at its minimum delay");
+        t = sensor_time();
         for (int i = 1; i <= 11; ++i)
           check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + i * 10'000'000, 0.0f, 0.0f, 1.0f),
                 "a gyro event was refused");
         check(wait_yaw(0.6, &in), "after the resume the yaw is not 0.6 rad (its first event integrated?)");
         printf("after the resume yaw %d units (0.6 rad = %.1f)\n", int32_t(in.gyro_yaw), 0.6 * kUnitsPerRad);
+        const int64_t paused = motion_menu(true);
+        // Delayed events from the pause, followed by rest and a fresh turn.
+        for (int i = 1; i >= 0; --i)
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, paused - i * 10'000'000, 0, 0, 5),
+                "gyro refused a delayed event");
+        t = sensor_time();
+        for (int i = 0; i <= 2; ++i)
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + i * 10'000'000, 0, 0, 0),
+                "gyro refused a resumed event");
+        check(wait_yaw(0.6, &in), "menu rotation reached stationary yaw");
+        for (int i = 3; i <= 5; ++i)
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + i * 10'000'000, 0, 0, 1),
+                "gyro refused a fresh turn");
+        check(wait_yaw(0.625, &in), "fresh turn after menu was lost");
         munmap(base, boundary::kFileBytes);
       }
       if (fd >= 0) close(fd);
@@ -2070,6 +2120,8 @@ int main(int argc, char** argv) {
     check(fake::log_wait("motion: --ei gyro 0: aiming by motion is off", 5000) != nullptr,
           "--ei gyro 0 is not named");
     check(fake::log_wait("motion: off: the angles stay 0", 5000) != nullptr, "--ei gyro 0 started a thread");
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no frame with gyro off");
+    motion_menu(false);
     stop();
     a.gyro = 1, a.gyrosens = 0;
     start(a);

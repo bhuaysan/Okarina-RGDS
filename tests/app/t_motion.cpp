@@ -1,4 +1,4 @@
-// Aiming by motion's pure half (app/jni/motion_core.cpp, ROADMAP item 128) on synthetic event
+// Aiming by motion's pure half (app/jni/motion_core.cpp) on synthetic event
 // streams with jittered timestamps (5-12 ms apart, as the RG DS's gyro at about 148 Hz): a turn of
 // exactly 90 degrees about each axis gives 90 degrees within one unit (2^-16 degree) in the
 // player's axis the mapping names; a device at rest with a constant bias and noise drifts less
@@ -236,6 +236,22 @@ int main() {
     c.gyro(135'000'000, w);  // 10 ms
     EXPECT(near(c.degrees(0), 0.03 * 180.0 / kPi, kUnit));
     EXPECT(c.gaps() == 3);
+  }
+
+  // A menu shorter than kGapNs must also break the trapezoid on all three axes.
+  {
+    motion::Core c(motion::Config{});
+    const float turn[3] = {1, 2, 3}, rest[3] = {};
+    c.gyro(100'000'000, turn);
+    c.gyro(110'000'000, turn);
+    const uint32_t before[] = {c.angle(0), c.angle(1), c.angle(2)};
+    c.reanchor();
+    c.gyro(130'000'000, rest);
+    for (int i = 0; i < 3; ++i) EXPECT(boundary::gyro_delta(c.angle(i), before[i]) == 0);
+    c.gyro(140'000'000, turn);
+    for (int i = 0; i < 3; ++i)
+      EXPECT(near(boundary::gyro_delta(c.angle(i), before[i]) * kUnit,
+                  turn[(i + 2) % 3] * 0.005 * 180 / kPi, kUnit));
   }
 
   // A turn of 0.3 units per event (far below the unit) for 10000 events: 3000 units, not 0 - the

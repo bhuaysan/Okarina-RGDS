@@ -386,6 +386,15 @@ game uses them:
 The writer avoids the dead zone and carries the rounding residue to the next entry, so slow turns are not lost. The
 accelerometer keeps the game's own "up" correction true.
 
+The render thread pauses motion when it stops taking frames for the menu. The Activity
+also pauses motion when it leaves the screen. Under `g_present_mu`, either may resume motion
+only when both pauses have ended and the run is still active. The sensor thread turns off
+both sensors. Event publication and pause share a lock so even a batch already being read
+cannot write a turn after pause returns. On resume we discard events older than the resume
+time (Android sensor timestamps and `CLOCK_BOOTTIME` include suspend). The first fresh gyro
+event sets the time and rate for the next interval. The accumulated angles stay intact,
+even if the looper missed the entire pause.
+
 Aiming by motion is on by default. Sensitivity and inversion are settings.
 
 ### Keys of the port

@@ -2662,6 +2662,10 @@ bool menu_screenshot(char* name, size_t name_size, const char** why) {
 bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay display,
                EGLContext context, Screen* screen, GLuint program, GLuint vao, DisplayClock& clock) {
   if (!g_menu_open.load()) return false;
+  {
+    std::lock_guard<std::mutex> l(g_present_mu);
+    motion_pause();
+  }
   menu::State& s = g_menu;
   const menu::Settings before = s.set;
   s.open = true, s.page = 0, s.sel = menu::kResume, s.confirm = false, s.message[0] = '\0';
@@ -2830,6 +2834,10 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   r.paused_ns += ns;
   r.pause_guest_timeouts += boundary::load(c.guest_timeouts) - gt;
   r.pause_audio_timeouts += boundary::load(c.audio_timeouts) - at;
+  {
+    std::lock_guard<std::mutex> l(g_present_mu);
+    if (!g_paused && !g_quit && !g_menu_open) motion_resume();
+  }
   LOG("MENU closed after %llu ms, at frame %u%s", (unsigned long long)(ns / 1000000ull), r.k,
       g_quit ? "; the run ends" : "");
   return true;
@@ -4441,10 +4449,10 @@ void* run_thread(void*) {
 // to it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows. On
 // the UI thread.
 void release_run(const char* why) {
-  motion_stop();  // ROADMAP item 128: the sensor thread ends with the run it was started for
   if (g_thread_live) {
     {
       std::lock_guard<std::mutex> l(g_present_mu);
+      motion_stop();
       g_quit_why.store(why);
       g_quit.store(true);
     }
@@ -4570,6 +4578,8 @@ uint64_t start(const Start& a) {
     g_note[0] = '\0';
     g_note_shown = g_note_seq;
   }
+  // Serialize motion start and stop with the render thread entering and leaving the menu.
+  std::lock_guard<std::mutex> present(g_present_mu);
   g_running.store(true);
   g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
   if (!g_thread_live) {
@@ -4579,7 +4589,6 @@ uint64_t start(const Start& a) {
     LOG("FAIL start: no render thread");
   }
   g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
-  // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
   if (g_thread_live) motion_start(g_opt.gyro);
   LOG("run %llu started", (unsigned long long)g_run_id);
   return g_run_id;
@@ -4669,7 +4678,7 @@ void pause(uint64_t id) {
   if (g_paused) return;
   g_paused = true;
   drop_surfaces();
-  motion_pause();  // ROADMAP item 128: the sensors off while the game is off the screen
+  motion_pause();
   LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
 }
 
@@ -4683,7 +4692,7 @@ void resume(uint64_t id, void (*attach)(void* ctx), void* ctx) {
     const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
     const bool made = egl && make_surfaces();
     g_paused = false;
-    motion_resume();  // the sensors on; their first event only re-anchors (motion.h)
+    if (!g_menu_open && !g_quit) motion_resume();
     LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
         !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
   }
