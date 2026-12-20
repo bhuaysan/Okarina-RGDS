@@ -381,9 +381,9 @@ here.
     window read 68.2 audio frames a second on both the installed build (43c23b4, saved at 367)
     and the build with the checks for issue #5 (saved at 355). The fourth window read 204.7
     and 204.5 respectively. Whether it also happens outside a scripted replay is open.
-25. Android builder signing (issue #11, 2026-12-20). The two published builders have
-    different certificates (see `docs/toolchain.md`). Release packaging now requires the
-    v0.0.2 signer. On the RG DS, two clean profiles with one disposable signer updated
-    versionCode 2 to 3 with the same first install time and data directory inode.
-    Open before publication: locate the original v0.0.2 key and repeat with the published
-    APK and the release candidate. A replacement key would require a migration decision.
+25. Closed on 2026-12-20 (issue #11). The v0.0.2 builder key was unavailable locally.
+    The maintainer chose a dedicated release signer from v0.0.3 onward. On the RG DS,
+    Android refused an update from the published v0.0.2 with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+    After a fresh install, a second clean v0.0.3 build updated the first in place with
+    unchanged first install time and data directory inode. See the README for migration
+    and `docs/toolchain.md` for the public fingerprints and release procedure.

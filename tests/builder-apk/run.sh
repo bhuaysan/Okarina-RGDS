@@ -163,6 +163,23 @@ fi
 # and the driver activity only the adb shell may start (android.permission.DUMP).
 A=$W/builder-out
 badging() { "$BT/aapt2" dump badging "$1" 2>/dev/null; }
+# Empty stand-ins must be ignored and rejected even if force-added.
+guard=$PWD/tools/guard-repo.sh
+mkdir "$W/guard"
+cp .gitignore "$W/guard/"
+if (
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  cd "$W/guard" && git init -q || exit 1
+  for file in builder.p12 builder.pfx store-password key-password; do
+    touch "$file" && git check-ignore -q "$file" && git add -f "$file" || exit 1
+    if sh "$guard" >guard.log 2>&1 || ! grep -Fq "$file" guard.log; then exit 1; fi
+  done
+); then
+  echo "ok:   release keystores and password files are ignored and refused by the guard"
+else
+  echo "FAIL: signing material could enter the repository"; fail=1
+fi
+
 # Use a private copy of the build script with a disposable pin. The real release
 # pin must reject this same key. Never read a developer's signing configuration.
 unset BUILDER_KEYSTORE BUILDER_KEY_ALIAS BUILDER_STORE_PASS_FILE BUILDER_KEY_PASS_FILE

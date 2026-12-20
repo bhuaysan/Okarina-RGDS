@@ -11,9 +11,9 @@
 set -eu
 fail() { echo "BUILDER APK: FAIL $1" >&2; exit 1; }
 
-# dev.okarina.builder v0.0.2, apksigner verify --print-certs. Changing this
+# Dedicated dev.okarina.builder release certificate (docs/toolchain.md). Changing this
 # breaks in-place updates unless Android also accepts the new signing lineage.
-RELEASE_SHA256=3d7c49b6081c4d1f8e2365e8940c534857c684370ac626826dadbf70218680c2
+RELEASE_SHA256=5183a6c0ceb86cf6d8088e216490b1fd1a76253749daa95110ef8bc8cb100ad5
 DEBUG=0
 if [ "${1:-}" = --debug ]; then
   DEBUG=1

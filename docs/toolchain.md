@@ -56,31 +56,36 @@ same. Only paths and the alias belong in the environment. Never paste passwords
 or private keys into commands, logs or issues.
 
 ```sh
-export BUILDER_KEYSTORE=/secure/builder.jks
+dir="$HOME/.local/share/okarina-rgds/builder-release"
+export BUILDER_KEYSTORE="$dir/builder.p12"
 export BUILDER_KEY_ALIAS=builder
-export BUILDER_STORE_PASS_FILE=/secure/store-password
-export BUILDER_KEY_PASS_FILE=/secure/key-password
+export BUILDER_STORE_PASS_FILE="$dir/store-password"
+export BUILDER_KEY_PASS_FILE="$dir/key-password"
 sh app/build.sh --template build/template
 sh builder-apk/build.sh build/template/oot3d-template.apk build/release
 ```
 
-Substitute the actual paths and alias. Publish only `build/release/oot3d-builder.apk`
+The release host uses a PKCS#12 keystore with alias `builder`. The two password
+files contain the same password. Keep the directory mode at 0700 and the files at
+0600. Store an encrypted offline backup of the keystore and retain its password
+separately. Verify a restore against the public fingerprint below before relying
+on the backup. Never regenerate the key for a new build machine.
+
+Publish only `build/release/oot3d-builder.apk`
 after a successful run. The script runs `apksigner verify --print-certs` before
-publishing that file. The same command on the two GitHub release assets for
-`dev.okarina.builder` gave these certificate SHA-256 digests.
+publishing that file. These are the certificate digests for the published v0.0.1 and
+v0.0.2 APKs and the dedicated v0.0.3 release signer.
 
 | Release | Certificate SHA-256 |
 | --- | --- |
 | v0.0.1 | `626305a8e1477f2754011df37d23aa0acf0d254d8f72410c7145dc9047c00577` |
 | v0.0.2 | `3d7c49b6081c4d1f8e2365e8940c534857c684370ac626826dadbf70218680c2` |
+| v0.0.3 onward | `5183a6c0ceb86cf6d8088e216490b1fd1a76253749daa95110ef8bc8cb100ad5` |
 
-The pin preserves v0.0.2 compatibility. A new key would break that update path.
-If the original key is unavailable, hold the release until the maintainer decides
-how to migrate users. Before publishing, install v0.0.2 on a clean test device,
-then use `adb install -r` with the candidate and check that the builder kept its
-data. The v0.0.1 certificate differs, so do not promise an in-place update from
-that version. Uninstalling or clearing builder data deletes the separate key
-that signs the player's game. The next game build may require reinstalling the game.
+The previous keys differ from the new signer. Follow the [one-time reinstall
+instructions](../README.md#upgrading-from-builder-v001-or-v002) when migrating.
+For future releases, test `adb install -r` over the previous release on a test
+device and verify the original install time and data directory are preserved.
 
 For development use `sh builder-apk/build.sh --debug <development-template.apk> <out-dir>`
 with the `dev.okarina.s36game` template described in the script. This uses the local

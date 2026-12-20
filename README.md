@@ -53,10 +53,23 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 6. Tap **Build and install**. The build takes approximately 15 seconds.
 7. Confirm the install. The game is now an app.
 
-Keep the builder installed and update it in place. Removing it or clearing its data deletes
-the key it uses to sign your game. You may then need to reinstall the game to change settings
-or update it. If Android refuses a builder update, keep the installed version. The v0.0.1
-and v0.0.2 builders were signed with different keys.
+#### Upgrading from builder v0.0.1 or v0.0.2
+
+Builder v0.0.3 uses a new signing key. Android requires a **one-time reinstall**
+of the builder when moving from either older version. If you only want to play,
+you can keep the installed game and builder.
+
+1. Back up the entire `Okarina-RGDS` folder, including your saves and save states.
+   Make sure you still have your game file.
+2. Uninstall the old **builder**. Leave the game installed. Removing the builder
+   deletes the separate key it used to sign your game.
+3. Install the new builder and grant both permissions again.
+4. When you next build the game, the new builder uses a new game key. Android
+   requires reinstalling the game too. Confirm the replacement only after checking
+   your backup. Keep the shared `Okarina-RGDS` folder in place.
+
+From v0.0.3 onward, install builder updates over the existing version. Keep its
+app data so it can use the same game key for future updates.
 
 ### RG DS Plus
 

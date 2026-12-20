@@ -68,6 +68,10 @@ runs/
 # --- signing ---
 *.pem
 *.jks
+*.p12
+*.pfx
+store-password
+key-password
 *.keystore
 keystore.properties
 .env

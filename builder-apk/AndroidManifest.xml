@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The builder APK (ROADMAP item 155, D58): builds the game APK from the player's dump and installs
+<!-- The builder APK: builds the game APK from the player's dump and installs
      it as its own app. Built by builder-apk/build.sh (release) or with its debug option (aapt2's
      debug mode adds android:debuggable="true"; GameTarget then builds only the development package).
      REQUEST_INSTALL_PACKAGES: a PackageInstaller session. UPDATE_PACKAGES_WITHOUT_USER_ACTION:
@@ -16,7 +16,7 @@
      both are the app's classes (package dev.okarina.app), compiled in by build.sh; singleTop:
      the installer's status intents reach the running screen's onNewIntent. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.okarina.builder" android:versionCode="2" android:versionName="0.0.2">
+    package="dev.okarina.builder" android:versionCode="3" android:versionName="0.0.3">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />

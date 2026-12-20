@@ -29,7 +29,7 @@ for d in ROMFILE romfile Savefiles savefiles .roms dumps; do
 done
 
 # 4. No secrets.
-bad=$(git ls-files | grep -Ei '(\.jks|\.keystore|\.pem|keystore\.properties|^\.env)' || true)
+bad=$(git ls-files | grep -Ei '(\.jks|\.p12$|\.pfx$|(^|/)(store-password|key-password)$|\.keystore|\.pem|keystore\.properties|^\.env)' || true)
 [ -n "$bad" ] && die "signing material / secrets tracked: $bad"
 
 if [ "$fail" -ne 0 ]; then
