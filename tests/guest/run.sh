@@ -39,6 +39,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         st "$FIX/state-live.txt" "$FIX/state-live" tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/state-fuse.txt" "$FIX/state-fuse" tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-kill-first.txt" "$FIX/save-kill-first" tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-quit.txt" "$FIX/save-quit" tests/guest/save_quit.sh "$FIX/save-quit" "$FIX/guest" "$BUILD/app/t_app"
         st "$FIX/save-order.txt" "$FIX/save-order" tests/guest/save_order.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-stop-drain.txt" "$FIX/save-stop-drain" tests/guest/save_stop_drain.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
@@ -1969,7 +1970,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
     # saves): the same pictures after a load, the run's end waits for them, their syncs come in the
     # power-loss order, and a kill at any of the thread's calls leaves a whole state or the older one.
     if grep -q '^STATE-BEHIND: PASS' "$FIX/state-behind.txt"; then
-      grep '^skip  ' "$FIX/state-behind.txt"
+      sed -n '/^skip  /p' "$FIX/state-behind.txt"
       echo "ok:   savestates written behind the game: $(sed -n 's/^STATE-BEHIND: PASS //p' "$FIX/state-behind.txt") (tests/guest/state_behind.sh)"
     else
       echo "FAIL: savestates written behind the game (tests/guest/state_behind.sh):"; cat "$FIX/state-behind.txt"; fail=1
@@ -2027,7 +2028,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/save_order.sh: the helper's fsyncs come in the power-loss order (strace's trace),
   # which no kill sees; tests/guest/save_stop_drain.sh: a STOP during a slowed helper job waits.
-  for so in "save-order:SAVE-ORDER:save_order:the save's power-loss order" "save-stop-drain:SAVE-STOP-DRAIN:save_stop_drain:a STOP drains the save's helper"; do
+  for so in "save-quit:SAVE-QUIT:save_quit:normal save on quit" "save-order:SAVE-ORDER:save_order:the save's power-loss order" "save-stop-drain:SAVE-STOP-DRAIN:save_stop_drain:a STOP drains the save's helper"; do
     sf=${so%%:*} so=${so#*:}; sk=${so%%:*} so=${so#*:}; sn=${so%%:*} sd=${so#*:}
     if grep -q "^$sk: PASS" "$FIX/$sf.txt"; then
       echo "ok:   $sd: $(sed -n "s/^$sk: PASS //p" "$FIX/$sf.txt") (tests/guest/$sn.sh)"

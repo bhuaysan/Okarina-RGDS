@@ -248,7 +248,7 @@ public final class Main extends Activity {
     private static native boolean running(long run);
     private static native void pause(long run);
     private static native void resume(long run, Surface top, Surface bottom);
-    private static native void stop(long run);
+    private static native String stop(long run);
     // Round 118: how the run ended, a line for the player; null while it goes on.
     private static native String ended(long run);
     // Whether it ended by the in-game menu's "Quit game": the app closes then.
@@ -1484,7 +1484,12 @@ public final class Main extends Activity {
         poll.removeCallbacks(shaderPoll);
         if (importId != 0) importStop(importId);  // the import leaves nothing (import_romfs)
         if (shaderId != 0) shaderStop(shaderId);  // item 141: no stamp, the next start goes on
-        if (started) stop(run);
+        if (started) {
+            String warning = stop(run);
+            if (warning != null)
+                android.widget.Toast.makeText(getApplicationContext(), warning,
+                        android.widget.Toast.LENGTH_LONG).show();
+        }
         if (presentation != null) presentation.dismiss();
         if (volumeThread != null) volumeThread.quitSafely();
         super.onDestroy();

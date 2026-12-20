@@ -192,6 +192,8 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
 // While g_ended is true it is also read: then both change only under g_note_mu.
 char g_end_text[768] = "";
+// Read by the UI after the render thread ends, including a stop during activity teardown.
+const char* g_save_error = nullptr;
 // The run has ended and its render thread waits for the player's SELECT+L3+R3 to start a run
 // from the last state (wait_for_load()): running() is false meanwhile, and ended() gives
 // g_end_text. Written under g_note_mu.
@@ -2265,6 +2267,11 @@ bool save_open(const Run& r) {
   return r.state_req != 0 && (r.state_req & 0xFF) == boundary::kStateSave;
 }
 
+bool saving(const Run& r) {
+  return save_open(r) || (r.m.control != nullptr &&
+                         boundary::load(r.m.control->guest_commit) != boundary::kCommitIdle);
+}
+
 // The guest's answer to the open request, told once.
 void state_answer(Run& r, const boundary::Control& c) {
   if (r.state_req == 0) return;
@@ -3569,7 +3576,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       }
       const uint64_t quiet = now_ns() - waiting_since;
       // A guest that ends waits for its save first (finish(), kSaveGraceMs).
-      const uint64_t quiet_ms = uint64_t(g_opt.quiet_ms) + (save_open(r) ? kSaveGraceMs : 0);
+      const uint64_t quiet_ms = uint64_t(g_opt.quiet_ms) + (saving(r) ? kSaveGraceMs : 0);
       if (g_opt.quiet_ms > 0 && quiet >= quiet_ms * 1000000ull) {
         LOG("FAIL the guest has published no frame for %llu ms (after frame %u; quiet %llu ms): "
             "it is ended", (unsigned long long)(quiet / 1000000ull), k, (unsigned long long)quiet_ms);
@@ -3930,10 +3937,19 @@ void finish(Run& r) {
     // Waited for without blocking, then killed: the guest is our child, so its pid stays ours
     // (a zombie) until waitpid() takes it, and the kill cannot reach another process.
     const uint64_t t0 = now_ns();
-    const uint64_t grace_ms = save_open(r) ? kSaveGraceMs : kGuestGraceMs;
+    uint64_t grace_ms = kGuestGraceMs;
     pid_t w = 0;
-    while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
-           now_ns() - t0 < grace_ms * 1000000ull) {
+    for (;;) {
+      w = waitpid(r.child, &status, WNOHANG);
+      if (w != 0 && !(w < 0 && errno == EINTR)) break;
+      // A commit can arrive after request_stop, before the next publish. Extend once,
+      // from the original deadline's start, even if both kinds of save are outstanding.
+      const uint64_t elapsed = now_ns() - t0;
+      if (saving(r)) grace_ms = kSaveGraceMs;
+      if (elapsed >= grace_ms * 1000000ull) {
+        w = 0;
+        break;
+      }
       struct timespec t = {0, 5000000};
       nanosleep(&t, nullptr);
     }
@@ -3965,22 +3981,28 @@ void finish(Run& r) {
   // (the end log, below; from here on last_guest_line reads the file).
   r.log_file.close(), r.rec_file.close();
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
-  // ROADMAP item 126: exit 3 is the guest's STOP (runtime/guest/main.cpp; hle_stop prints
-  // "guest: STOP <what>" first): a request the port has no implementation for. The run is FAIL by
-  // name, the STOP line goes to logcat and to the player. A renderer's stop (r.stop) came first
-  // and keeps its own text. ASSUMPTION: the save files are as the game's last finished write
-  // left them (each write request is done before the next request is taken, ipc_fs.cpp), so the
-  // player is told the save is kept; flips if a STOP comes part-way through a write (item 124).
+  // Check the save independently of the exit status. A timeout or another STOP can
+  // interrupt a commit, and a late failure can accompany a renderer error.
+  const uint32_t commit = r.m.control ? boundary::load(r.m.control->guest_commit) : boundary::kCommitIdle;
+  if (commit != boundary::kCommitIdle) {
+    g_save_error = commit == boundary::kCommitFailed
+        ? "In-game save failed. Your latest progress may be missing."
+        : "In-game save interrupted. Your latest progress may be missing.";
+    LOG("FAIL ControlArchive commit: %s", g_save_error);
+    end(r, g_save_error);
+  }
   char guest_stop[200] = "";
   const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
   if (guest_stopped) {
     last_guest_line(r, "guest: STOP ", guest_stop, sizeof guest_stop);
     if (guest_stop[0] == '\0') snprintf(guest_stop, sizeof guest_stop, "(its log has no STOP line)");
     LOG("guest: STOP %s", guest_stop);
-    end(r, "the guest stopped");
+    if (!g_save_error) end(r, "the guest stopped");
   }
   // Round 118: the line Main.java shows once the run has ended (g_end_text).
-  if (guest_stopped)
+  if (g_save_error)
+    snprintf(g_end_text, sizeof g_end_text, "%s %s", g_save_error, guest_stop);
+  else if (guest_stopped)
     snprintf(g_end_text, sizeof g_end_text, "The game reached something this port does not do "
              "yet: %s. Your save is kept; the next start continues from it.", guest_stop);
   else if (strncmp(r.stop, "FAIL ", 5) == 0)
@@ -4047,7 +4069,7 @@ void finish(Run& r) {
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
       r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
   LOG("%s", end_line);
-  if (r.stop[0] == '\0' && !guest_stopped)  // the checks above may have failed the run
+  if (!g_save_error && r.stop[0] == '\0' && !guest_stopped)  // the checks above may have failed the run
     snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
              r.ended[0] ? r.ended : "?");
   if (!ok) leave_end_log(r, end_line);
@@ -4320,6 +4342,7 @@ void* run(void*) {
     {
       std::lock_guard<std::mutex> l(g_note_mu);
       g_end_text[0] = '\0';
+      g_save_error = nullptr;
       g_ended.store(false);
     }
     note("loading %s: a new guest and renderer start from it", from);
@@ -4451,6 +4474,7 @@ uint64_t start(const Start& a) {
                           (a.measure_s <= 0 && a.profile == 0 && g_opt.input[0] == '\0'));
   if (a.counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
   g_quit.store(false);
+  g_save_error = nullptr;
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
   g_ended.store(false);
@@ -4572,7 +4596,7 @@ const char* note(uint64_t id) {
 bool running(uint64_t id) { return id == g_run_id && g_running.load() && !g_ended.load(); }
 
 bool player_quit(uint64_t id) {
-  return id == g_run_id && !g_running.load() && strcmp(g_quit_why.load(), kMenuQuit) == 0;
+  return id == g_run_id && !g_running.load() && !g_save_error && strcmp(g_quit_why.load(), kMenuQuit) == 0;
 }
 
 const char* ended(uint64_t id) {
@@ -4611,15 +4635,16 @@ void resume(uint64_t id, void (*attach)(void* ctx), void* ctx) {
   g_resume_cv.notify_all();
 }
 
-void stop(uint64_t id) {
+const char* stop(uint64_t id) {
   if (id != g_run_id) {
     LOG("stop: run %llu was already ended and released (the current run is %llu)",
         (unsigned long long)id, (unsigned long long)g_run_id);
-    return;
+    return nullptr;
   }
   release_run("the activity ended");
   g_run_id = 0;
   LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
+  return g_save_error;
 }
 
 }  // namespace core

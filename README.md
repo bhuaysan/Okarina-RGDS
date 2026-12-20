@@ -86,6 +86,8 @@ If you open the menu while touching the lower screen or holding L2 or R2, the ga
 
 The game checks both parts of a state before loading it. If either part is incomplete or they come from different frames, the game tells you and you can keep playing. Loading a state keeps your current in-game saves. If a file was open when you saved the state, the game can load that state only if the file still exists and is at least as large as it was then.
 
+When you quit, the game waits up to 30 seconds for an in-game save or a save state to finish. Leave the device on until the game closes. If you see an in-game save warning, check your progress the next time you start.
+
 The game goes on while a state is saved. Leave the device on until the bottom screen says "Saved". On the RG DS Plus that takes a few seconds, because its memory card is slow.
 
 To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbernic's mark and select **Controls**. L2 and R2 can also open the Ocarina or the View. The boots on the D-pad work in the US version only, and only when Link is an adult and has the boots.

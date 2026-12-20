@@ -309,7 +309,7 @@ extern "C" jstring Java_dev_okarina_app_Main_importGame(JNIEnv*, jclass, jstring
 extern "C" jlong Java_dev_okarina_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_okarina_app_Main_importTotal(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Main_importStop(JNIEnv*, jclass, jlong);
-extern "C" void Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong);
+extern "C" jstring Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_okarina_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_okarina_app_Input_pad(JNIEnv*, jclass, jint);
 extern "C" void Java_dev_okarina_app_Input_stick(JNIEnv*, jclass, jfloat, jfloat);  // falsify round 186
@@ -445,7 +445,9 @@ int guest_pid(int from) {
   return p != nullptr ? atoi(p + 5) : -1;
 }
 
-void stop(jlong id = g_run) { Java_dev_okarina_app_Main_stop(nullptr, nullptr, id); }
+const char* stop(jlong id = g_run) {
+  return reinterpret_cast<const char*>(Java_dev_okarina_app_Main_stop(&g_env, nullptr, id));
+}
 const char* ended(jlong id = g_run) {
   return reinterpret_cast<const char*>(Java_dev_okarina_app_Main_ended(&g_env, nullptr, id));
 }
@@ -685,6 +687,20 @@ int ring_at_start(const char* line) {
 bool blits_are(int tx, int ty, int rt, int bx, int by) {
   const int top = fake::blit_draws(tx, ty, 640, 384, rt), bottom = fake::blit_draws(bx, by, 640, 480, 0);
   return top > 0 && bottom > 0 && top + bottom == fake::blit_draws(-1, -1, -1, -1, -1);
+}
+
+void quit_menu(int from) {
+  Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+  Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+  check(fake::log_wait("MENU opened", 2000, from) != nullptr, "the menu did not open");
+  const menu::Canvas c{nullptr, 320, 240};
+  const float y = float(2 * (menu::kQuitGame * menu::list_row(menu::State(), c) + 5));
+  for (int i = 0; i < 2; ++i) {
+    check(running() && !player_quit(), "the run reads as quit before the second tap");
+    Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(1), 40.0f, y);
+    Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+    if (i == 0) usleep(100000);
+  }
 }
 
 }  // namespace
@@ -4658,6 +4674,59 @@ int main(int argc, char** argv) {
     }
     const char* end = fake::log_wait("END ", 8000, from + 1);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+  } else if (strncmp(g_case, "commit-", 7) == 0) {
+    // tests/guest/save_quit.sh supplies the real guest and delays its helper past quit.
+    const bool menu = strstr(g_case, "menu") != nullptr;
+    const bool fail = strstr(g_case, "fail") != nullptr;
+    Args a;
+    a.image = "commit.elf";
+    a.frames = 100000;
+    a.audio = 0;
+    start(a);
+    check(fake::log_wait("first frame shown", 10000) != nullptr, "no first frame");
+    char path[1400];
+    snprintf(path, sizeof path, "%s/boundary.bin", g_files);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    boundary::Control c{};
+    const bool both = strstr(g_case, "both") != nullptr;
+    if (both) {
+      chord();
+      check(fake::log_wait("toast: Saving: quick", 5000) != nullptr, "no savestate started");
+      snprintf(path, sizeof path, "%s/save/savedata/go.bin", g_files);
+      put_file(path, "go\n");
+      for (int i = 0; i < 200; ++i) {
+        if (pread(fd, &c, sizeof c, 0) == sizeof c && c.guest_commit) break;
+        usleep(10000);
+      }
+      check(c.guest_state == 0, "savestate already answered before the commit");
+    }
+    check(fd >= 0 && pread(fd, &c, sizeof c, 0) == sizeof c &&
+              c.guest_commit == boundary::kCommitPending, "no pending commit before quit");
+    if (menu) {
+      quit_menu(0);
+      for (int i = 0; i < 100; ++i) {
+        if (pread(fd, &c, sizeof c, 0) == sizeof c && c.app_request == boundary::kStop) break;
+        usleep(10000);
+      }
+      usleep(100000);
+      check(pread(fd, &c, sizeof c, 0) == sizeof c && c.app_request == boundary::kStop &&
+                c.run_state != boundary::kStopped && c.guest_commit == boundary::kCommitPending,
+            "the guest reported a stop before the helper finished");
+      for (int i = 0; i < 600 && running(); ++i) usleep(10000);
+      check(!running() && player_quit() == !fail, "menu dismissed a failure or stayed on success");
+      if (fail) check(ended() && strstr(ended(), "In-game save failed"), "no menu warning");
+    }
+    const char* warning = stop();
+    if (both) check(fake::log_lines("state: saved: ") == 1, "savestate did not finish");
+    check(fail ? warning && strstr(warning, "In-game save failed") : !warning, "wrong stop warning");
+    check(pread(fd, &c, sizeof c, 0) == sizeof c && c.run_state == boundary::kStopped &&
+              c.exit_code == (fail ? 3 : 5) &&
+              c.guest_commit == (fail ? boundary::kCommitFailed : boundary::kCommitIdle),
+          "wrong published result");
+    if (fd >= 0) close(fd);
+    const char* line = fake::log_wait(fail ? "END FAIL:" : "END ok:", 0);
+    check(line && strstr(line, fail ? "guest exit 3;" : "guest exit 5;"), "wrong process exit");
+    check(fake::log_lines("FAIL the guest did not end") == 0, "guest timed out");
   } else if (strcmp(g_case, "menu-quit") == 0) {
     Args a;
     a.image = "states";
@@ -4671,17 +4740,7 @@ int main(int argc, char** argv) {
     a.frames = 100000;
     start(a);
     check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
-    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
-    Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
-    check(fake::log_wait("MENU opened", 2000, from) != nullptr, "the menu did not open");
-    const menu::Canvas c{nullptr, 320, 240};
-    const float y = float(2 * (menu::kQuitGame * menu::list_row(menu::State(), c) + 5));
-    for (int i = 0; i < 2; ++i) {
-      check(running() && !player_quit(), "the run reads as quit before the second tap");
-      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(1), 40.0f, y);
-      Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
-      if (i == 0) usleep(100000);
-    }
+    quit_menu(from);
     const char* end = fake::log_wait("END ", 5000, from);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);

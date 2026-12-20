@@ -61,7 +61,7 @@ Rules of the layout:
   version with every change. The guest refuses a file whose magic, version or sizes are not
   its own.
 
-The layout version is 12 today. It grew one region at a time, as the work needed it:
+The layout version is 13 today. It grew one region at a time, as the work needed it:
 
 | Version | Added |
 | --- | --- |
@@ -77,6 +77,7 @@ The layout version is 12 today. It grew one region at a time, as the work needed
 | 10 | the gravity from the accelerometer |
 | 11 | the render thread's CPU time (`app_busy_us`), the player's switch for the pictures in between (`app_interp`) and the guest's word whether it has them (`guest_interp`) |
 | 12 | the boots on the d-pad (`app_boots`) and the guest's word whether it has the hook for them (`guest_boots`) |
+| 13 | the in-game save queue (`guest_commit`) |
 
 ### Regions
 
@@ -150,6 +151,18 @@ ever crossed between the two processes: every wait ended at its 100 ms timeout.
 
 Every wait has a timeout, 100 ms by default (`wait_ms`). A wait that ends by its timeout is
 counted (`guest_timeouts`, `app_timeouts`), and a test fails on any.
+
+### Quitting during a save
+
+The guest sets `guest_commit` to pending under the queue lock before acknowledging a commit.
+The helper clears it after the last job succeeds. A failure stays visible through exit.
+On a stop request the guest finishes any savestate and the normal save queue before publishing
+`kStopped`. A failed commit names the failed step in a `ControlArchive` STOP and gives exit 3
+instead of the usual app stop (5).
+
+The app checks both kinds of save while waiting for the child, including a commit queued after
+the stop request. Either extends the one-second wait to 30 seconds from the original request.
+A failed or interrupted commit makes the run fail and warns the player even on activity teardown.
 
 ### What a crossing costs
 
@@ -715,7 +728,7 @@ frame where the player saw a stutter.
 
 ## Sources
 
-- `runtime/shared/boundary.h`: layout version 12, offsets, futex words, lock, input, events, savestate words
+- `runtime/shared/boundary.h`: layout version 13, offsets, futex words, lock, input, events, savestate words
 - `app/jni/app.cpp`, `app/build.sh`: `posix_spawn`, `libguest.so`, `boundary.bin`
 - `app/jni/guest_file.h`, `app/jni/read_ahead.h`, `app/linux/cli.cpp`: `slow_files`
 - `app/jni/input.h`, `app/jni/input.cpp`, `app/jni/motion.cpp`: dead zone, circle pad, touch mapping, sensor thread

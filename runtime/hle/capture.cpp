@@ -334,7 +334,10 @@ void fbinfo() {
 void boundary_end(int code, const char* line, bool ended = true) {
   state_save_end();   // a save behind the game ends and is answered while the boundary is there
   if (!g_exiting) interp_report();   // a replay the app stops ends here, not at --frames
-  fprintf(stderr, "%s\n", line);
+  // A failure here already printed its STOP. Do not call exit recursively from at_exit,
+  // or publish the last frame twice via hle_stop.
+  if (!fs_save_end()) code = 3;
+  else fprintf(stderr, "%s\n", line);
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
   g_boundary.control = nullptr;   // nothing more is published
@@ -703,6 +706,11 @@ bool capture_boundary_set(const char* path, const char** why) {
 }
 
 // --- savestates over the boundary (round 185; boundary.h "Savestates") ------------------------
+// Both writers hold the save queue lock. The boundary stays attached until the queue drains.
+void capture_commit(uint32_t status) {
+  if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_commit, status);
+}
+
 bool capture_boundary_on() { return g_boundary.control != nullptr; }
 
 uint32_t g_state_taken = 0;    // the request word taken last (app_state starts 0)

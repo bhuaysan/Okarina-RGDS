@@ -261,6 +261,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, 
 // the current one, ends ("ended: the activity ended"; finish() ends the guest and the sink) and
 // what it left is released (release_run()). Round 107: an older run's number does nothing - a
 // newer activity's start() has already ended and released it.
-extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong id) {
-  core::stop(uint64_t(id));
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_stop(JNIEnv* env, jclass, jlong id) {
+  const char* warning = core::stop(uint64_t(id));
+  return warning ? env->NewStringUTF(warning) : nullptr;
 }

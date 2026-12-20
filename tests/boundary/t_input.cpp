@@ -300,7 +300,7 @@ int tests(const char* dir) {
   // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move; round 138
   // (layout 5) adds app_event in the control page, so nothing moves either; round 210 (layout 9)
   // the angles into the input block's own padding, round 214 (layout 10) the gravity there too.
-  CHECK(kLayoutVersion == 12 && sizeof(Control) == 0x1000 &&
+  CHECK(kLayoutVersion == 13 && sizeof(Control) == 0x1000 &&
         kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);

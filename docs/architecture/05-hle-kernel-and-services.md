@@ -368,7 +368,7 @@ undo copy, and the game's reply never waits for an `fsync` (on the RG DS Plus's 
 3. The helper, one commit at a time and in order: copies `savedata/` to `savedata.undo` (via a
    temporary name, with `fsync`), writes the commit's files into `savedata/`, syncs them, and
    renames `savedata.undo` aside and removes it. The rename is the commit point. A failed step
-   stops the run by name on the guest thread (at its next fs:USER request or VBlank).
+   stops the run by name at the next fs:USER request, VBlank or shutdown.
 4. Before END, ExitProcess, a STOP and a savestate, the guest waits for the helper; the view is
    removed at the end.
 5. At the start of a run, a `savedata.undo` that a killed run left is put back in place of

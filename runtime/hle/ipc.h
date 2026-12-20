@@ -122,10 +122,10 @@ bool fs_save_recover(const char** why);
 // queued commit is on disk, then the check - before a savestate copies the save files and before
 // END or ExitProcess. fs_save_end: at the process's end (hle_stop, END, ExitProcess, atexit),
 // once: waits as fs_save_drain does, prints a failed commit's STOP line if none was printed, and
-// removes the run's view of the archive; it never exits.
+// removes the run's view of the archive; it never exits. False if a commit failed.
 void fs_save_check();
 void fs_save_drain();
-void fs_save_end();
+bool fs_save_end();
 // state.cpp: waits until a savestate that is being written behind the game is on the disk and
 // answered; at once when there is none. Before the process ends: END, ExitProcess, hle_stop, the
 // boundary's end, atexit.

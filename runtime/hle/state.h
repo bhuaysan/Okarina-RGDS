@@ -235,6 +235,7 @@ uint8_t* capture_shadow_at(uint32_t offset);
 // (true: the app wrote it; the app's stop or its death end the run);
 // the end of this guest for a load of `dir` (exit 7).
 bool capture_boundary_on();
+void capture_commit(uint32_t status);
 uint32_t capture_boundary_state_request(char* dir);
 void capture_boundary_state_answer(uint32_t result);
 bool capture_boundary_check_renderer(uint32_t frame);

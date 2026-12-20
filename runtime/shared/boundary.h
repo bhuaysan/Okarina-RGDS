@@ -98,7 +98,9 @@ constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (rev
 // 8: savestates, first_frame and the state words (round 185); 9: the gyroscope's angles in the
 // input sample (round 210); 10: the gravity in the input sample (round 214); 11: app_busy_us;
 // 12: app_boots, guest_boots
-constexpr uint32_t kLayoutVersion = 12;
+// 13: guest_commit, the normal save queue, independent of savestate requests
+constexpr uint32_t kLayoutVersion = 13;
+constexpr uint32_t kCommitIdle = 0, kCommitPending = 1, kCommitFailed = 2;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -239,7 +241,8 @@ struct Control {              // offset 0, one page
   uint8_t pad14a[0x4c0 - 0x48c];
   uint32_t guest_interp;      // 0x4c0 guest: 0 not told, kInterpAvailable or kInterpUnavailable
   uint32_t guest_boots;       // 0x4c4 guest: 0 not told, kBootsAvailable or kBootsUnavailable
-  uint8_t pad14b[0x500 - 0x4c8];
+  uint32_t guest_commit;      // 0x4c8 guest: idle, queued or running, or failed until exit
+  uint8_t pad14b[0x500 - 0x4cc];
   char app_state_path[512];   // 0x500 app: the directory of app_state, NUL-terminated
   char renderer_path[512];    // 0x700 guest: the directory renderer.bin goes into, NUL-terminated
   uint8_t pad15[0x1000 - 0x900];
@@ -284,6 +287,7 @@ static_assert(offsetof(Control, renderer_done) == 0x3c0 && offsetof(Control, gue
 static_assert(offsetof(Control, renderer_ask) == 0x440 && offsetof(Control, renderer_frame) == 0x444);
 static_assert(offsetof(Control, app_busy_us) == 0x480 && offsetof(Control, app_interp) == 0x484);
 static_assert(offsetof(Control, guest_interp) == 0x4c0);
+static_assert(offsetof(Control, guest_commit) == 0x4c8);
 static_assert(offsetof(Control, app_boots) == 0x488 && offsetof(Control, guest_boots) == 0x4c4);
 static_assert(offsetof(Control, app_state_path) == 0x500 && offsetof(Control, renderer_path) == 0x700);
 static_assert(kAudioFrameBytes == 640 && kAudioRingOffset == 0x1801000 && kAudioRingBytes == 0x5000);

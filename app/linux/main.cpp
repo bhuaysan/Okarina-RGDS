@@ -224,9 +224,16 @@ int main(int argc, char** argv) {
   const char* end = core::ended(id);
   char line[800];
   snprintf(line, sizeof line, "%s", end != nullptr ? end : "");
-  core::stop(id);
+  const char* warning = core::stop(id);
+  if (warning) {
+    uint32_t mask = 0, key = 0;
+    message::parse_keys("any", &mask);
+    if (message::show(g_device, panels, warning, "Press any button", mask, 10,
+                      "/dev/input", &key, err, sizeof err) < 0)
+      LOG("FAIL showing save warning: %s", err);
+  }
   log_ring::flush();  // room for the closing line, whatever the run left in the ring
   if (line[0] != '\0') LOG("okarina-linux: %s", line);
   kms::device_close(g_device);
-  return 0;
+  return warning ? 1 : 0;
 }

@@ -188,7 +188,8 @@ void pause(uint64_t id);
 // the platform's new windows; the surfaces are made on them and the run goes on.
 void resume(uint64_t id, void (*attach)(void* ctx), void* ctx);
 // The activity ends: the run ends and everything it held is released.
-void stop(uint64_t id);
+// Returns a static warning if an in-game commit failed or was interrupted, otherwise null.
+const char* stop(uint64_t id);
 
 }  // namespace core
 

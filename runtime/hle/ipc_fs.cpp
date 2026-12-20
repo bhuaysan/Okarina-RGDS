@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../shared/boundary.h"
 #include "handles.h"
 #include "ipc.h"
 #include "state.h"
@@ -422,6 +423,8 @@ void* helper_main(void*) {
       }
       g_q_tail = &g_q_head;
     }
+    if (!ok) capture_commit(boundary::kCommitFailed);
+    else if (!g_q_head) capture_commit(boundary::kCommitIdle);
     job_free(job);
     pthread_cond_broadcast(&g_q_idle);
   }
@@ -440,7 +443,7 @@ void helper_start() {
   if (e != 0) hle_stop("ControlArchive commit: no host thread for the save's durability work");
   pthread_detach(t);
   g_helper_on = true;
-  atexit(fs_save_end);
+  atexit([] { fs_save_end(); });
 }
 
 // A guest thread learns of a failed job here: at every fs:USER request, at every VBlank
@@ -539,6 +542,14 @@ void commit() {
   steps.step("copy");
   helper_start();
   pthread_mutex_lock(&g_q_lock);
+  // A previous job could have failed while we copied this one.
+  if (g_failed[0]) {
+    pthread_mutex_unlock(&g_q_lock);
+    job_free(job);
+    failed_stop();
+    return;
+  }
+  capture_commit(boundary::kCommitPending);
   *g_q_tail = job;
   g_q_tail = &job->next;
   pthread_cond_signal(&g_q_work);
@@ -672,9 +683,9 @@ void fs_save_drain() {
   failed_stop();
 }
 
-void fs_save_end() {
+bool fs_save_end() {
   static bool ended = false;
-  if (ended) return;
+  if (ended) return !g_failed_told;
   ended = true;
   if (g_helper_on) {
     wait_idle();
@@ -692,6 +703,7 @@ void fs_save_end() {
     archive_path(work, sizeof work, ".work");
     remove_own(work);
   }
+  return !g_failed_told;
 }
 
 bool fs_romfs_set(const char* spec, const char** why) {
