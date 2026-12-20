@@ -3,7 +3,7 @@
 #
 #   sh tools/preflight.sh          the full stage, before a merge (and in CI): the build (which
 #                                  builds the guest, so a stale build/guest/guest cannot
-#                                  survive), every test area, the guard, the app's APK, and
+#                                  survive), every test area, both guards, the app's APK, and
 #                                  the ROM stage (tests/rom/run.sh: with the owner's ROM
 #                                  present, else a named skip).
 #   sh tools/preflight.sh --fast   the fast stage, per commit (the pre-commit hook): the build,
@@ -110,10 +110,10 @@ elif [ "$fail" -eq 0 ] && [ ! -x "$BUILD/guest/guest" ]; then
 fi
 
 # 2a. The device path: the app's APK (app/build.sh) is part of the full gate when the SDK and NDK it
-#     needs are here, so a source missing from its build shows on the host, not on the device
-#     (review 178). Without them it is named as skipped in the verdict, never silently green.
+#     needs are here, so a source missing from its build shows on the host, not on the device.
+#     Without them it is named as skipped in the verdict, never silently green.
 #     It only compiles and writes build/app/{apk,guest,...}, files no test reads, so it runs
-#     beside the fixture tests (round 164, ROADMAP item 120); its verdict is read after them.
+#     beside the fixture tests; its verdict is read after them.
 apk_run=0
 if [ "$MODE" = full ]; then
   APP_SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
@@ -130,7 +130,7 @@ if [ "$MODE" = full ]; then
   fi
 fi
 
-# 2a'. The ROM stage (full stage only) runs beside the fixture tests too (round 166, item 120).
+# 2a'. The ROM stage (full stage only) runs beside the fixture tests too.
 #     It writes its own stage directory ($BUILD/rom-stage-full via ROM_STAGE_DIR: the default
 #     $BUILD/rom-stage is the one tests/tools' stub runs of tests/rom/run.sh use and clear) and
 #     the unique $BUILD/golden-check.XXXXXX. It only reads $BUILD/guest/guest, pica-replay,
@@ -158,6 +158,8 @@ fi
 gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
 
 if [ "$MODE" = full ]; then
+  gate "repository history" "HISTORY GUARD: ok" sh tools/guard-repo.sh --history
+
   # 2b. The APK build's verdict (started before the fixture tests).
   if [ "$apk_run" -eq 1 ]; then
     while [ ! -e "$apk_out.rc" ]; do sleep 0.2; done

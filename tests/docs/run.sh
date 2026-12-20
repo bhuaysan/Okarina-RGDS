@@ -13,6 +13,7 @@ raw = pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
 wf = "\n".join(l.split("#", 1)[0] for l in raw.splitlines())  # live YAML only
 named = set(re.findall(r"[A-Za-z0-9_./-]*(?:tools|tests|romtool)/[A-Za-z0-9_./-]+\.(?:sh|py)", wf))
 missing = sorted(p for p in named if not pathlib.Path(p).exists())
+assert re.search(r"^\s*fetch-depth:\s*0\s*$", wf, re.M), "CI needs full history"
 assert not missing, f"ci.yml names scripts that do not exist: {missing}"
 assert "tools/preflight.sh" in named, "ci.yml does not call tools/preflight.sh"
 assert "if [ -f" not in wf, "ci.yml still guards steps with `if [ -f`, which hides a missing script"
@@ -24,14 +25,14 @@ else
 fi
 
 if grep -q "tests/run.sh" tools/preflight.sh &&
-   grep -q "guard-repo.sh" tools/preflight.sh &&
+   grep -q "guard-repo.sh --history" tools/preflight.sh &&
    grep -q "cmake --build" tools/preflight.sh; then
   echo "ok:   preflight runs build plus the gates"
 else
   echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
 fi
 
-# HLE status lives at the handler (ROADMAP D28): every SVC() line of runtime/hle/svc_list.inc ends
+# HLE status lives at the handler: every SVC() line of runtime/hle/svc_list.inc ends
 # with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
 # kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.
 if res=$(python3 tools/hle-status.py --check 2>&1); then

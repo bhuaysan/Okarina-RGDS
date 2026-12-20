@@ -58,8 +58,31 @@ The repository holds no game data:
   and counts.
 
 Test fixtures are synthetic. A golden image in the repository comes from our own UI or from a
-command list we wrote. `tools/guard-repo.sh` checks the history: no ROM, container, `.elf` or
-`.apk` file and no blob over 1 MB was ever added (checked 2026-12-09 over 1827 commits).
+command list we wrote.
+
+Run both checks from the repository root.
+
+- `sh tools/guard-repo.sh` checks tracked names in the index, current working-tree file sizes
+  and ignore rules for local dump and save folders. This is the fast pre-commit check. It
+  cannot see deleted history or a staged size that differs from the working copy.
+- `sh tools/guard-repo.sh --history` checks the committed tree at `HEAD` and every ancestor,
+  including all sides of merges. It checks each name a blob had, even after a rename or
+  deletion, and reads uncompressed sizes from Git. Findings give escaped paths and blob IDs
+  without printing contents. A shallow checkout fails the check. Fetch the missing history
+  with `git fetch --unshallow` before retrying.
+
+Both checks reject game and executable extensions (including `.elf` and `.apk`), signing
+files and reserved top-level paths such as `build/`, `assets/`, `romfile/` and `savefiles/`.
+Project assets in other directories follow the same rules as source files. Files over
+1 MiB (1,048,576 bytes) fail outside `docs/`. Saved references under `docs/` are exempt
+only from the size limit. The exact names and patterns are in `tools/guard-repo.py`.
+
+Full preflight runs both checks. CI fetches full history (`fetch-depth: 0`) for pushes to
+`main`, pull requests and manual runs, including Markdown-only changes. It checks the
+checked-out commit (the merge result for a pull request). For a release, check out the
+release commit first. Other branches and tags outside its ancestry, reflogs, dangling
+objects and submodule contents are outside the check. Names and sizes cannot identify
+disguised game bytes or secrets in otherwise allowed files.
 
 ## Saved references
 
@@ -255,7 +278,7 @@ run includes the app, and the thinnest end-to-end path runs on the device first.
 | Stage | When | Runs |
 | --- | --- | --- |
 | `--fast` | each commit, by the git pre-commit script | the build, the repository guard, the areas the change touches, the docs gates |
-| full | before a merge or a push, and in CI | the build, every area, the guard, the APK, and the ROM stage when the maintainer's ROM is present |
+| full | before a merge or a push, and in CI | the build, every area, both repository guards, the APK, and the ROM stage when the maintainer's ROM is present |
 
 Every gate is checked twice: by its exit code and by its verdict line. The repository once had a
 CI job that passed while it tested two files that did not exist. A check that exits 0 with empty

@@ -36,7 +36,9 @@ bgstart site-render python3 tests/tools/site-render-check.py "$FIX/site-render"
 bgstart site-release-json python3 tests/tools/site-release-json-check.py "$FIX/site-release-json"
 
 
-# --- round 106 (docs/reviews/198): the gate's stages ----------------------------------------
+sh tests/tools/guard-repo-check.sh
+
+# The gate's stages
 # (1) The fast stage's selection (tools/test-areas.sh) fails safe: a path no rule names, or a
 # change to the gate itself, runs every area;
 # the docs gates run always. Each case is the paths in, the areas out.
@@ -63,7 +65,7 @@ ta_case "docs guest guest64 tools" "tests/guest/t_threads_handover.c"
 ta_case "docs guest guest64" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
-ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
+ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only
 ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/shader-usage.py"
@@ -119,7 +121,7 @@ case "$LAST_OUT" in
   *"FAIL: tests/run.sh: no area named 'nosuch-area'"*"ROMTOOL TESTS: FAIL"*) echo "ok:   the driver names the unknown area and fails" ;;
   *) echo "FAIL: the driver's answer to an unknown area: $LAST_OUT"; fail=1 ;;
 esac
-# (4b) The driver over stub areas (review 198's survivor: nothing exercised its verdict): an
+# (4b) The driver over stub areas: an
 # area that fails, an area that exits 0 without its verdict line, and an unknown area each end
 # the gate non-zero with no PASS line; a passing area alone passes (the control).
 DS=$FIX/driver-stubs; rm -rf "$DS"; mkdir -p "$DS/good" "$DS/bad" "$DS/silent"
@@ -158,7 +160,7 @@ case "$LAST_OUT" in
     echo "ok:   the fast stage runs the mapped areas and names the rest as not run" ;;
   *) echo "FAIL: preflight --fast over a docs-only change:"; printf '%s\n' "$LAST_OUT" | grep -v '^ok:' | sed 's/^/      /'; fail=1 ;;
 esac
-# (5) The ROM stage's run checks (ROADMAP item 79), without a ROM: a check passes only when it
+# (5) The ROM stage's run checks, without a ROM: a check passes only when it
 # exits 0 and its last line is its `# expect:` line; a wrong line, a failed exit and a check
 # with no expectation each fail the stage.
 RC=$FIX/romchecks; rm -rf "$RC"; mkdir -p "$RC/ok" "$RC/bad"
@@ -183,7 +185,7 @@ else
 fi
 
 
-# (6) The picture comparison (ROADMAP item 81, tools/route-compare.sh), on synthetic images only:
+# (6) The picture comparison (tools/route-compare.sh), on synthetic images only:
 # no ROM, no build/reference; Python's standard library only, so it always runs.
 RCD=$FIX/route-compare; rm -rf "$RCD"; mkdir -p "$RCD/ref" "$RCD/ours" "$RCD/noisy" "$RCD/wrong"
 rcp=0
@@ -299,7 +301,7 @@ if unshare -Urpf true 2>/dev/null; then
   else
     echo "FAIL: route-compare SAVE: [$r1] [$r2c $r2] dirs [$d1] [$d2]; seed: $(find "$RCS/seed" -newer "$RCS/marker" | tr '\n' ' ')"; fail=1
   fi
-  # round 150 upkeep: the work dir (and so the save copy) is under BUILD, never in TMPDIR
+  # the work dir (and so the save copy) is under BUILD, never in TMPDIR
   case "$d1" in
     "$RCS/b/route-compare."*/save) echo "ok:   route-compare keeps its work dir under BUILD, not /tmp" ;;
     *) echo "FAIL: route-compare work dir [$d1] is not under BUILD $RCS/b"; fail=1 ;;
@@ -317,7 +319,7 @@ case "$LAST_OUT" in *"picture: ERROR SAVE $RCS/nosuch is not a directory") ;; *)
 expect 2 "route-compare SAVE: with OURS nothing runs, so it is an ERROR" rcs "$RCS/seed" OURS="$RCS_RCD/ours"
 case "$LAST_OUT" in *"picture: ERROR SAVE needs a run of the real program, but OURS runs nothing") ;; *) echo "FAIL: route-compare SAVE with OURS: $LAST_OUT"; fail=1 ;; esac
 
-# --- round 116 (findings, reviews 198/196/180): golden-check uses the build directory it is given
+# --- golden-check uses the build directory it is given
 # (BUILD) for the guest and the ELF, and keeps its temporary files inside it, not in /tmp. No ROM,
 # no game: a stub replay tool names where it was asked to write its probe image.
 GCB=$FIX/gc-build
@@ -339,7 +341,7 @@ case "$LAST_OUT" in
   *"golden: ERROR missing golden $FIX/no-golden/top-120.png") echo "ok:   golden-check takes the guest and the ELF from the given BUILD" ;;
   *) echo "FAIL: golden-check did not reach the goldens with BUILD=$GCB: $LAST_OUT"; fail=1 ;;
 esac
-# --- round 157: a kernel release alone in GL_RENDERER is not another renderer; another GPU is
+# --- a kernel release alone in GL_RENDERER is not another renderer; another GPU is
 GCR=$FIX/gc-renderer; rm -rf "$GCR"; mkdir -p "$GCR/build/guest" "$GCR/build/import" "$GCR/set"
 : >"$GCR/build/guest/guest"; : >"$GCR/build/import/code.elf"
 cat >"$GCR/build/pica-replay" <<'STUB'
@@ -369,7 +371,7 @@ esac
   echo "ok:   golden-check removes its temporary directory" ||
   { echo "FAIL: golden-check left a temporary directory in $GCB"; fail=1; }
 
-# --- round 155: --device refuses a device set taken before D33 (frames 120/250/600, now +16).
+# --- --device refuses a device set taken before D33 (frames 120/250/600, now +16).
 GCD=$FIX/gc-device; rm -rf "$GCD"; mkdir -p "$GCD/set" "$GCD/dev"
 echo stub >"$GCD/set/renderer.txt"
 expect 2 "golden-check --device: a set without frames.txt is refused" sh tools/golden-check.sh --device "$GCD/dev" "$GCD/set"
@@ -383,7 +385,7 @@ case "$LAST_OUT" in
   *"pre-D33"*) echo "FAIL: --device refuses a set marked shift 16: $LAST_OUT"; fail=1 ;;
   *) echo "ok:   a set marked shift 16 is not refused as stale" ;;
 esac
-# round 156: a shifted set holds its files under the frames they were taken at (136 266 616), and
+# a shifted set holds its files under the frames they were taken at (136 266 616), and
 # so does the frames-dir; synthetic 4x4 PNGs (never game frames).
 gc_png() { # gc_png <file> <grey>: a 4x4 RGB image of one grey value
   python3 -c '
@@ -417,7 +419,6 @@ case "$LAST_OUT" in
   *) echo "FAIL: --device with a differing frame: $LAST_OUT"; fail=1 ;;
 esac
 
-# --- round 122 (findings, round 116's reviews 180-198) ----------------------------------------
 # (a) Outside a git checkout golden-check prints its own error first: no git "fatal:" line before
 # it. The script is copied into a tree git cannot see (the ceiling stops git's upward search).
 GCN=$FIX/gc-nogit; rm -rf "$GCN"; mkdir -p "$GCN/tools"
@@ -645,7 +646,7 @@ else
 fi
 rm -rf "$DS"
 
-# --- round 133: tools/run-guest.sh under a pty -------------------------------------------------
+# --- tools/run-guest.sh under a pty -------------------------------------------------
 # A terminal's ^C or hangup must end the guest, not only the tool beside it (timeout without
 # --foreground makes its own process group, which the terminal never signals); the time limit
 # must still end a hung guest. tests/tools/pty-intr.py, over tests/tools/hang.s (a guest that
@@ -672,13 +673,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   else
     echo "FAIL: the pty test's guest or hang program does not build:"; tail -n 5 "$PTY/build.txt"; fail=1
   fi
-  # --- the guest's --lever <mask> (ROADMAP D39) and run-guest.sh's GUEST_LEVER ------------------
+  # --- the guest's --lever <mask> and run-guest.sh's GUEST_LEVER ------------------
   # (tests/guest/run.sh was another round's): a mask is a decimal number of known lever bits
   # (runtime/hle/ipc.h kLeversKnown: none; bits 0 and 1 are retired, so 1, 2 and 3 are refused, and
   # so is 4, a bit no lever has), given once; GUEST_LEVER appends it to every run; a lever changes no line of the log (smoke.s with and without
   # --lever 0). The two runs that are compared get a --save-dir of their own: without one the guest
   # takes the default save directory's lock, and a run beside it (another worktree's gate) adds
-  # "guest: FS waiting for another guest's lock on --save-dir" to one log (round 294).
+  # "guest: FS waiting for another guest's lock on --save-dir" to one log.
   LV=$PTY/lever; mkdir -p "$LV/save-off" "$LV/save-zero"
   if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
        -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
@@ -763,7 +764,7 @@ else
   echo "skip: run-guest.sh under a pty and the guest's --lever (no NDK, qemu-arm or pid namespace here)"
 fi
 
-# --- round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs --------------------
+# --- tools/perf-attribute.py on synthetic logs --------------------
 # (tests/tools/perf-tools-check.py): END and SLOW by D31 - the worse screen, late by 2+, the
 # silence, underruns only in load-pause seconds - the worst second and its largest stage of the
 # app's and the guest's, a round-150 log by D31's stand-in, a window ended early, a bad profile
@@ -776,7 +777,7 @@ else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
 
-# --- round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb ---------------------
+# --- tools/device-measure.sh against a fake adb ---------------------
 # (tests/tools/device-measure-check.sh): one device found / none / two, force-stop, wake, unlock and
 # stayon in order and the stayon restored at exit (also after a failed run and on TERM), the thermal
 # wait passing and giving up, END ok pulling both files, FAIL marking the run failed, the retry, --apk.
@@ -810,7 +811,7 @@ else
   echo "FAIL: the linux-accept check:"; sed 's/^/      /' "$FIX/linux-accept.txt" | tail -n 12; fail=1
 fi
 
-# --- round 160 (ROADMAP item 116): tools/device-profile.sh and .py without a device -------------
+# --- tools/device-profile.sh and .py without a device -------------
 # (tests/tools/device-profile-check.py): code.elf's symbols from an ELF32, the summary's buckets,
 # shares, top list and counters per VBlank on synthetic samples, every missing input an ERROR line,
 # the device watcher (fake logcat and simpleperf) attaching to the measured run's pid only, and the
@@ -822,7 +823,7 @@ else
   echo "FAIL: the device-profile check:"; sed 's/^/      /' "$FIX/device-profile.txt" | tail -n 12; fail=1
 fi
 
-# --- round 161 (ROADMAP item 119, D38): tools/replay-same.sh on synthetic recordings --------------
+# --- tools/replay-same.sh on synthetic recordings --------------
 # (tests/tools/replay-same-check.py): the same build is SAME; a pica-replay changed on purpose (a
 # wrapper rewriting one frame's bottom screen) is EQUIVALENT for one channel by 3, DIFFERENT for one
 # by 40 and for an 8x8 block by 8, and a missing capture or binary, an unknown ref, frames only one
@@ -834,7 +835,7 @@ else
   echo "FAIL: the replay-same check:"; sed 's/^/      /' "$FIX/replay-same.txt" | tail -n 12; fail=1
 fi
 
-# --- tools/scene-sweep.py (tests/tools/scene-sweep-check.py, ROADMAP item 132 sweep a) ---------
+# --- tools/scene-sweep.py (tests/tools/scene-sweep-check.py) ---------
 # A synthetic ELF and savestate: each scene's first entrance from the entrance table, an image with
 # another table refused, the play state found by its two entries, the patch writing exactly the
 # trigger and the s16 entrance (a page the state did not store gets a record of its own), the
@@ -872,7 +873,7 @@ else
   echo "FAIL: the boss check:"; sed 's/^/      /' "$FIX/boss.txt" | tail -n 12; fail=1
 fi
 
-# --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
+# --- tools/material-sweep.py (tests/tools/material-sweep-check.py) ------
 # Synthetic models, loose, in a ZAR and in room .zsi files (mesh kinds 0 and 2): each material's
 # register words as worked out by hand, each verdict as build/material-judge gives it through the
 # renderer's own checks (OK, a SOURCE stop, the lighting-off refusal, BLEND_FUNC, UNDECODED), and

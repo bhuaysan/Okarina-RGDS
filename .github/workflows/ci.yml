@@ -10,15 +10,11 @@ name: ci
 # the primary gate: run `sh tools/preflight.sh` locally (or install the hooks)
 # and CI only confirms it.
 
-# A change to Markdown files only starts no run: no gate reads them, but for docs/hle-services.md
-# (tools/hle-status.py --check). The last pattern that matches a file decides, so its order counts.
-
+# Even a Markdown-only tip can hide a prohibited file in an earlier commit.
 on:
   push:
     branches: [main]
-    paths: ['**', '!**.md', 'docs/hle-services.md']
   pull_request:
-    paths: ['**', '!**.md', 'docs/hle-services.md']
   workflow_dispatch:
 
 jobs:
@@ -28,12 +24,14 @@ jobs:
     timeout-minutes: 25  # with the APKs and the NDK's download
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             cmake ninja-build g++ python3 qemu-user
-      # ROADMAP D15: pica-replay builds against the system's Mesa EGL and GLES 3.2 and its tests
+      # pica-replay builds against the system's Mesa EGL and GLES 3.2 and its tests
       # render on Mesa's software renderer (llvmpipe) through the surfaceless EGL platform.
       - name: Mesa EGL and GLES 3.2
         run: |
