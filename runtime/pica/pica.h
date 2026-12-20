@@ -1,4 +1,4 @@
-// runtime/pica - the PICA200 command processor (ROADMAP D13, D16). It reads the command lists
+// runtime/pica - the PICA200 command processor. It reads the command lists
 // the game submits, stores every register write under its byte mask, and ends processing with
 // a named stop at any write it has no implementation for. Host code (64-bit); no GL here.
 //
@@ -59,7 +59,9 @@ constexpr uint32_t kShaderCodeWords = 512, kShaderOpdescs = 128, kFloatUniforms 
 struct FloatUniform {
   uint32_t x, y, z, w;
   bool f32;
+  uint8_t reserved[3] = {};  // save_state() copies these bytes with the uniform.
 };
+static_assert(sizeof(FloatUniform) == 5 * sizeof(uint32_t), "Preserve the renderer.bin layout");
 
 struct ShaderMemory {
   uint32_t code[kShaderCodeWords];
@@ -161,7 +163,7 @@ class Renderer {
     *stop = 0x22F;
     return false;
   }
-  // ROADMAP item 158 (D59), the player's mode: a GPUREG_DRAWELEMENTS write of the game's form
+  // In player mode, a GPUREG_DRAWELEMENTS write of the game's form
   // (1, mask 0xF) whose draw would stop at `stop` (draw_config()'s register, or what draw()
   // named) asks this first. True: the draw is left out and processing goes on with the next
   // command, the stop not recorded; false (the default, every host tool): it stops as before.
@@ -225,7 +227,7 @@ class Gpu {
   // FNV-1a over the bytes of `code`, then of `opdesc`, as they stand (little-endian words).
   const ShaderMemory& vsh() const { return vsh_; }
   uint64_t vsh_program_hash() const;
-  // Round 152: the float uniforms c0-c95 as the shader reads them (vsh.h, VshConfig::c: a
+  // The float uniforms c0-c95 as the shader reads them (vsh.h, VshConfig::c: a
   // float32 uniform's bits, a float24 one through f24()), each decoded when vsh_transfer
   // completes it (0.0 before any write, as f24(0)); vsh_config() copies them on every draw.
   const float (*vsh_floats() const)[4] { return vsh_floats_; }
@@ -243,7 +245,7 @@ class Gpu {
   // LIGHTING_LUT_DATAi (0 before any write).
   const uint32_t* lighting_table(uint32_t n) const { return light_lut_[n]; }
 
-  // The renderer's part of a savestate (ROADMAP D43, docs/savestate.md "The renderer's part"):
+  // The renderer's part of a savestate (docs/savestate.md "The renderer's part"):
   // everything above - the register file, the shader memory, the transfer cursors, the fixed
   // attributes, the fog table, the lighting tables, the stop - as this build lays the object out, state_bytes() of
   // them, with the renderer pointer zeroed. A design decision: the object's own bytes, so that a

@@ -47,6 +47,9 @@ int main() {
   CHECK(g.submit(f24, sizeof f24 / 4).stop == pica::Stop::kNone);
   const pica::FloatUniform& c7 = g.vsh().f[7];
   CHECK(c7.x == 0xA1A2A3 && c7.y == 0xB1B2B3 && c7.z == 0xC1C2C3 && c7.w == 0xD1D2D3 && !c7.f32);
+  // The savestate includes the whole uniform, for both transfer paths and both formats.
+  for (uint32_t i = 5; i <= 7; ++i)
+    for (uint8_t byte : g.vsh().f[i].reserved) CHECK(byte == 0);
   // The values the game's uniforms hold (A131): (0, 1, 2, 3) as float24 words, and the same
   // decode as FIXEDATTRIB_DATA's for one set of words.
   const uint32_t nums[] = {9, hdr(0x2C0, 0xF, 3, true), 0x40800040, 0x00003F00, 0x00000000, 0,
