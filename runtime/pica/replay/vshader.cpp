@@ -7,6 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 
+#include "cache_storage.h"
 #include "profile.h"
 
 namespace vshader {
@@ -83,8 +84,9 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
     *inputs = entries_[i].inputs;
     return pica::kNumRegs;
   }
-  // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
+  // A miss's translation, compile and link count as the shader stage (profile.h).
   profile::Scope build(profile::kShader);
+  if (!cache_storage::reserve_one(entries_, n_, cap_)) return cache_storage::kNoRoom;
   char* source;
   const uint32_t stop = pica::vsh_glsl(gpu, v, &source, inputs);
   if (stop != pica::kNumRegs) return stop;
@@ -99,11 +101,6 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
   const GLuint s = glCreateShader(GL_VERTEX_SHADER);
   glShaderSource(s, 1, &source, nullptr);
   free(source);
-  if (n_ == cap_) {
-    cap_ = cap_ ? 2 * cap_ : 8;
-    entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
-    if (entries_ == nullptr) abort();
-  }
   entries_[n_] = {key, s, *inputs, hash, false, instances};
   if (!lazy_ && !ensure_compiled(s)) {
     glDeleteShader(s);

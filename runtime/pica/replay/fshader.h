@@ -1,6 +1,6 @@
-// The replay's fragment shaders (card 072-b, S12 card 10; ROADMAP D13, D15): the GLSL ES that
+// The replay's fragment shaders (card 072-b, S12 card 10): the GLSL ES that
 // pica::combiner_glsl() translates, compiled and linked into a GL program, joined with a vertex
-// shader of vshader::Cache in a program pipeline (round 126), kept in a cache keyed by the vertex
+// shader of vshader::Cache in a program pipeline, kept in a cache keyed by the vertex
 // shader and what the fragment source is made from; and the combiner's uniforms of a draw set on
 // a linked program.
 #pragma once
@@ -13,16 +13,16 @@
 
 namespace fshader {
 
-// Round 126: what a draw binds. The vertex and the fragment shader are linked as two separate
+// What a draw binds. The vertex and the fragment shader are linked as two separate
 // programs ("A program's GL_PROGRAM_SEPARABLE parameter must be set to GL_TRUE before
 // glLinkProgram is called in order for it to be usable with a program pipeline object",
 // glProgramParameteri - Khronos (OpenGL ES 3).html) and joined by a program pipeline: "If no
 // current program object has been established by glUseProgram, the program objects used for
 // each stage and for uniform updates are taken from the bound program pipeline object"
 // (glBindProgramPipeline - Khronos (OpenGL ES 3).html). So a fragment shader met the first time
-// is linked alone. On the RG DS a program met the first time linked for 2.8-5.3 s (round 123),
+// is linked alone. On the RG DS a program met the first time linked for 2.8-5.3 s,
 // nearly all of it the game's vertex shader, linked again with each fragment shader: the village
-// walk meets one vertex shader and 60 fragment shaders (round 126, docs/perf.md). Each stage
+// walk meets one vertex shader and 60 fragment shaders. Each stage
 // program takes its own uniforms (glProgramUniform - Khronos (OpenGL ES 3).html).
 //
 // The linked programs (the default; pipeline.h kLeverSeparable selects the separable ones, docs/spikes/S33-mali-draw-floor-bench.md):
@@ -56,9 +56,10 @@ class Cache {
   // it is keyed by its text. Returns pica::kNumRegs, the pica::combiner_glsl() stop, or 0x111
   // when GL does not compile or link a stage or the pipeline does not validate (a failure of
   // ours, not the game's: the info log goes to stderr). Needs a current GLES 3.1 context.
+  // An essential cache allocation failure returns cache_storage::kNoRoom.
   // `alpha_func` as pica::combiner_glsl() takes it, part of the key (card 075), and so is
   // `count` (pica::kCountNone, or a program that only counts fragments, pica::combiner_glsl()).
-  // Round 126: a stage program is made once per cache, the
+  // A stage program is made once per cache, the
   // vertex one per vertex shader, the fragment one per fragment source, however many pipelines
   // share it. With a binary directory set (set_binary_dir) a stage program is loaded from its
   // saved binary when there is one, and `vs` is compiled only when its program has to be linked
@@ -79,7 +80,7 @@ class Cache {
                vshader::Cache* vs_cache, bool linked = false);
   // How many pipelines were made.
   uint32_t size() const { return n_; }
-  // Round 126: how many separate programs were made, vertex and fragment.
+  // How many separate programs were made, vertex and fragment.
   uint32_t vertex_programs() const { return nv_; }
   uint32_t fragment_programs() const { return nf_; }
   // The lever's linked programs made (one per pair), and how many of them were linked from
@@ -103,7 +104,7 @@ class Cache {
   };
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0;
-  // Round 152: the texture text of the last get() and its FNV-1a, so that a draw with the same
+  // The texture text of the last get() and its FNV-1a, so that a draw with the same
   // text (most draws) compares it instead of hashing it byte by byte.
   char text_[1024] = {};
   uint64_t text_hash_ = 0;
@@ -131,10 +132,10 @@ class Cache {
   uint32_t npending_ = 0, cappending_ = 0;
   uint32_t* retired_ = nullptr;  // pending entries' pipelines, deleted with the cache
   uint32_t nretired_ = 0, capretired_ = 0;
-  // The pair's linked program (made once), or 0 when it does not compile or link, or (with a
-  // pair queue) when it was queued: then `*queued` is its binary's key.
-  uint32_t linked_pair(uint32_t vs, const char* source, uint64_t fhash, vshader::Cache* vs_cache,
-                       uint64_t* queued);
+  // Outputs start at zero. Set *linked on a hit or link, *queued for a queued pair.
+  // Without room for a pair leave both zero for separable rendering. False on GL failure.
+  bool linked_pair(uint32_t vs, const char* source, uint64_t fhash, vshader::Cache* vs_cache,
+                   uint32_t* linked, uint64_t* queued);
   // The separable pipeline of `vs` and the fragment shader of `source` (the stage programs from
   // this cache, their binaries or a link), as get() returns it.
   uint32_t separable(uint32_t vs, const char* source, bool binary, vshader::Cache* vs_cache,
@@ -145,17 +146,17 @@ class Cache {
 };
 
 // Sets the combiner's uniforms on `program` (linked, current): pica_const[0-5], the six stages'
-// constant colours, and pica_buffer, the combiner buffer's colour (round 145).
+// constant colours, and pica_buffer, the combiner buffer's colour.
 void set_uniforms(uint32_t program, const pica::Combiner& c);
 
-// Round 123: the program-binary cache, process-wide, off (nullptr) by default and so on the host.
+// The program-binary cache, process-wide, off (nullptr) by default and so on the host.
 // With a directory, a linked program's binary (glGetProgramBinary) is saved there as <key>.bin,
-// the key a 64-bit FNV-1a of the stage's GLSL (round 126: one file per separate program, the
+// the key a 64-bit FNV-1a of the stage's GLSL (one file per separate program, the
 // vertex shader's by its GLSL hash, the fragment shader's by its GLSL, each with its stage's
 // name) and the GL_RENDERER and GL_VERSION strings, so a new translation or another driver never
-// loads an old binary, nor one of round 123's linked pairs; the next process loads it with
+// loads an old binary, nor a binary from an older linked pair; the next process loads it with
 // glProgramBinary instead of compiling and linking. On the RG DS a cold link of the game's
-// programs takes 1.2-3.6 s each and its driver does not keep them between runs (round 123: they
+// programs takes 1.2-3.6 s each and its driver does not keep them between runs (they
 // are larger than the 64 KB a blob-cache entry may hold; the game's vertex program's binary is
 // 77 KB), a binary loads in ~1 ms. A binary the driver refuses (glProgramBinary leaves
 // GL_LINK_STATUS false: "A program binary may fail to load if the implementation determines that
@@ -166,7 +167,7 @@ void set_uniforms(uint32_t program, const pica::Combiner& c);
 void set_binary_dir(const char* dir);
 bool binary_dir_set();
 
-// ROADMAP item 141 (the program list linked before play, app/jni/shaders.cpp): the stage program
+// The program list linked before play: the stage program
 // of `source` (a vertex shader's GLSL when `vertex`, else a fragment shader's) compiled and
 // linked as get() does on a miss (separable, binary retrievable) and saved under the key get()
 // looks it up by (the stage's name, the 64-bit FNV-1a of `source`, the driver's strings), then
@@ -223,9 +224,9 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
 // what the links before play (app/jni/shader_link.cpp) give prelink_pair. Needs a current
 // context (the driver's strings are in the key).
 uint64_t prelink_pair_key(const char* vertex, const char* fragment);
-// The linked pairs' binaries loaded before play (ROADMAP item 147 slice 7): on Panfrost a
+// The linked pairs' binaries loaded before play: on Panfrost a
 // glProgramBinary of a saved linked pair took 75-154 ms on the render thread, 58 a run of
-// p5-scene2, and every silent or late second held some (docs/perf.md, round 301's attribution).
+// p5-scene2, and every silent or late second held some (docs/architecture/06-graphics.md).
 // preload() loads the linked pair saved under each of `keys` (as Cache::get loads one: not
 // separable, the driver's link status; a key with no file, a file cut short or refused is skipped,
 // a key given twice is loaded once) and holds it; a later draw's load of that key (Cache::get's
@@ -237,7 +238,7 @@ uint64_t prelink_pair_key(const char* vertex, const char* fragment);
 // context and is handed only to a draw's load there. With `room` set, it is asked before each
 // file is loaded and the preload ends at the first false (the keys after it stay unloaded): on the
 // RG DS Plus's 1 GB each held pair took 2.5-4.5 MB and 256 of them got the app OOM-killed before
-// play (docs/perf.md, round 318).
+// play (docs/architecture/06-graphics.md).
 uint32_t preload(const uint64_t* keys, uint32_t n, bool (*room)() = nullptr);
 uint32_t preload_drop();
 // The same for the fragment programs of the separable pipelines, loaded while the renderer waits

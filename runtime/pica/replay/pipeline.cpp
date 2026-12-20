@@ -1,6 +1,8 @@
 // The replay's renderer (pipeline.h).
 #include "pipeline.h"
 
+#include "cache_storage.h"
+
 #include <GLES3/gl32.h>
 #include "glcompat.h"
 #include <stdio.h>
@@ -514,8 +516,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (!fetch(d, &lo, &hi, stop)) return false;
   part.reset();
   part.emplace(profile::kDrawGl);
-  // The attributes, at the input register each feeds; the other registers get no array. Round
-  // 121: only the registers whose enable changed since the last draw are told. Binding vao_ makes
+  // The attributes, at the input register each feeds; the other registers get no array.
+  // Only the registers whose enable changed since the last draw are told. Binding vao_ makes
   // "no change ... to the state of the vertex array object" (glBindVertexArray - Khronos (OpenGL
   // ES 3).html), and nothing but this class binds vao_ (targets.cpp and the app bind their own).
   // ASSUMPTION: an array's enable is state of the bound vertex array object (the ES 3 state
@@ -579,6 +581,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   uint32_t shader, inputs, fed = 0;
   shaders_.set_lazy(fshader::binary_dir_set());  // compiled only to link
   *stop = shaders_.get(gpu, v, &shader, &inputs);
+  if (*stop == cache_storage::kNoRoom)
+    return refuse(0x111, "out of memory for vertex shader cache", stop);
   if (*stop != pica::kNumRegs) return false;
   for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
   *stop = 0x2BB;
@@ -632,6 +636,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     *stop = textures_.bind(n, t[n], texels[n], gl_, &patch[n]);
+    if (*stop == cache_storage::kNoRoom)
+      return refuse(0x111, "out of memory for texture cache", stop);
     if (*stop != pica::kNumRegs) return false;
   }
   *stop = 0x111;  // the text not fitting is ours
@@ -707,6 +713,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const bool linked = (levers & kLeverSeparable) == 0;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
                         &shaders_, linked);
+  if (*stop == cache_storage::kNoRoom)
+    return refuse(0x111, "out of memory for shader cache", stop);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -795,6 +803,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       fshader::Program counter;
       *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func,
                             pica::kCountFactorNonZero, &shaders_, linked);
+      if (*stop == cache_storage::kNoRoom)
+        return refuse(0x111, "out of memory for shader cache", stop);
       if (*stop != pica::kNumRegs) return false;
       uniforms(counter);
     }
@@ -871,6 +881,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     fshader::Program counter;
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
                           &shaders_, linked);
+    if (*stop == cache_storage::kNoRoom)
+      return refuse(0x111, "out of memory for shader cache", stop);
     if (*stop != pica::kNumRegs) return false;
     glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
                                   0, GLsizei(u.gw), GLsizei(u.gh), 1);
@@ -1129,11 +1141,7 @@ bool Pipeline::find_variant(const pica::Gpu& gpu, const Held& h, fshader::Progra
       pending_variant = {h.program, p};
       made = &pending_variant;
     } else {
-      if (nvariants_ == cap_variants_) {
-        cap_variants_ = cap_variants_ != 0 ? 2 * cap_variants_ : 16;
-        variants_ = static_cast<Variant*>(realloc(variants_, cap_variants_ * sizeof *variants_));
-        if (variants_ == nullptr) abort();
-      }
+      if (!cache_storage::reserve_one(variants_, nvariants_, cap_variants_, 16)) return false;
       variants_[nvariants_] = {h.program, p};
       made = &variants_[nvariants_++];
     }
