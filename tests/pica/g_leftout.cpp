@@ -1,4 +1,4 @@
-// ROADMAP item 158 (D59), the player's mode in the replay's session (replay.h,
+// The player's mode in the replay's session (replay.h,
 // session_leave_out_draws, session_force_draw_stop): frame records we wrote, replayed through
 // session_frame() in a headless GLES 3.2 context.
 //   - A draw the pipeline refuses late (STENCIL_TEST on: pica::fragment_ops, after the targets
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && strcmp(argv[1], "glfail") == 0) {
     // A GL failure in a draw is ours, not the game's: a FAIL (2) in the player's mode too, never
     // a draw left out. tests/pica/run.sh runs this under tests/pica/glfail-shim.c with
-    // GLFAIL_NTH=1: the process's first glBindFramebuffer(GL_FRAMEBUFFER), Targets::bind's in
+    // GLFAIL_NTH=1: the process's first glBindFramebuffer(GL_FRAMEBUFFER), Targets::prepare's in
     // draw 0, leaves GL_INVALID_ENUM pending, which bind's own check meets (as g_glfail).
     Session* s = session_open();
     session_leave_out_draws(s);
@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
     CHECK(strcmp(session_line(s), "pica: STOP CMDBUF_JUMP0 (0x23C) frame 0") == 0);
     session_close(s);
   }
-  {  // Falsifier, round 273: more kinds than the session keeps (replay.h: at most 32). Draw n's
+  {  // Check: more kinds than the session keeps (replay.h: at most 32). Draw n's
      // vertex program has an opcode with no implementation (0x10, t_shader) at word n + 1, so
      // each draw is a kind of its own ("vertex shader 0x10 at word <n + 1>"). 40 draws: all
      // left out and counted, 32 kinds kept in order, none past them; the frame goes on.
@@ -220,45 +220,78 @@ int main(int argc, char** argv) {
     CHECK(frame(s, 1, {kPlain}, nullptr) == 0);
     session_close(s);
   }
-  // Falsifier, round 273: a draw whose index buffer lies in the colour buffer drawn into after a
-  // FLUSH meets round 086's reader case (targets.h sync, stop 0x111 with no GL failure). The
-  // player's mode leaves no 0x111 out (replay.cpp leave_out_draw): it stops as without the mode,
-  // with the same line.
-  for (int player = 0; player < 2; ++player) {
-    Session* s = session_open();
-    if (player) session_leave_out_draws(s);
-    Frame f;
-    static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
-    f.memory_bytes(kVram + 0x10100, index, sizeof index);
-    float vertex[4][8];
-    const float xs[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, ys[4] = {-0.5f, -0.5f, 0.5f, 0.5f};
-    for (uint32_t v = 0; v < 4; ++v) {
-      const float vx[8] = {xs[v], ys[v], -0.5f, 1, 1, 0, 0, 1};
-      memcpy(vertex[v], vx, sizeof vx);
+  // Read indices from the flushed pair. A late refusal must neither add a write nor
+  // erase an earlier one. A real write still stops the reader in either mode.
+  for (uint32_t addr : {kColourPhys, kDepthPhys}) {
+    std::vector<uint8_t> control;
+    struct Case {
+      bool player, write, reject;
+    };
+    for (Case test : {Case{true, false, false}, Case{true, false, true}, Case{false, false, true},
+                      Case{true, true, false}, Case{false, true, false}, Case{true, true, true}}) {
+      Session* s = session_open();
+      if (test.player) session_leave_out_draws(s);
+      Frame f;
+      static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+      f.memory_bytes(kVram + 0x10100, index, sizeof index);
+      float vertex[4][8];
+      const float xs[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, ys[4] = {-0.5f, -0.5f, 0.5f, 0.5f};
+      for (uint32_t v = 0; v < 4; ++v) {
+        const float vx[8] = {xs[v], ys[v], -0.5f, 1, 1, 0, 0, 1};
+        memcpy(vertex[v], vx, sizeof vx);
+      }
+      f.memory_bytes(kVram + 0x10200, vertex, sizeof vertex);
+      List l;
+      l.w = draw_setup();
+      l.put(0x107, 0x1F00);  // write colour and depth
+      l.uniform(20, 0, 0);
+      l.draw();
+      l.put(0x111, 1);  // FRAMEBUFFER_FLUSH
+      l.uniform(20, 0.25f, 0);
+      if (test.write) l.draw();
+      if (test.reject) {
+        l.put(0x105, 1);
+        l.draw();
+        l.put(0x105, 0);
+      }
+      l.put(0x227, 0x80000000u | (addr - 0x18010000));
+      l.draw();
+      l.put(0x010, 0x12345678);
+      f.list(kLinear + 0x1000, l.w);
+      f.fbinfo(false);
+      const std::vector<uint8_t> r = f.record(0);
+      const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
+      printf("reader 0x%X after FLUSH (player %d write %d reject %d): rc %d %s, %llu left out\n",
+             addr, test.player, test.write, test.reject, rc,
+             rc ? session_line(s) : "ok", (unsigned long long)session_left_out_draws(s));
+      const char* stencil = "pica: STOP STENCIL_TEST (0x105) frame 0";
+      CHECK(session_left_out_draws(s) == uint64_t(test.player && test.reject));
+      if (test.player && test.reject) {
+        CHECK(session_left_out_kinds(s) == 1);
+        CHECK(strcmp(session_left_out_line(s, 0), stencil) == 0);
+      }
+      if (test.write) {
+        char expected[128];
+        snprintf(expected, sizeof expected, "pica: STOP read of 0x%X+0xC in render targets drawn "
+                 "into after a FLUSH frame 0", addr);
+        CHECK(rc == 3 && strcmp(session_line(s), expected) == 0);
+      } else if (!test.player) {
+        CHECK(rc == 3 && strcmp(session_line(s), stencil) == 0);
+      } else {
+        CHECK(rc == 0);
+        std::vector<uint8_t> px(size_t(kDrawW) * kDrawH * 4);
+        glReadPixels(0, 0, kDrawW, kDrawH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        CHECK(glGetError() == GL_NO_ERROR && red(px) > 0);
+        if (test.reject) {
+          CHECK(px == control);
+        } else {
+          control = px;
+        }
+      }
+      session_close(s);
     }
-    f.memory_bytes(kVram + 0x10200, vertex, sizeof vertex);
-    List l;
-    l.w = draw_setup();
-    l.uniform(20, 0, 0);
-    l.draw();
-    l.put(0x111, 1);  // FRAMEBUFFER_FLUSH
-    l.draw();         // drawn into after the FLUSH
-    l.put(0x227, 0x80000000u | (kColourPhys - 0x18010000));  // the indices in the colour buffer
-    l.draw();
-    l.put(0x010, 0x12345678);
-    f.list(kLinear + 0x1000, l.w);
-    f.fbinfo(false);
-    const std::vector<uint8_t> r = f.record(0);
-    const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
-    printf("reader after a FLUSH (player %d): rc %d %s, %llu left out\n", player, rc,
-           session_line(s), (unsigned long long)session_left_out_draws(s));
-    CHECK(rc == 3);
-    CHECK(strcmp(session_line(s), "pica: STOP read of 0x18020000+0xC in render targets drawn "
-                                  "into after a FLUSH frame 0") == 0);
-    CHECK(session_left_out_draws(s) == 0);
-    session_close(s);
   }
-  // Falsifier, round 273: a draw the pipeline refuses by one of its own cases (Pipeline::refuse:
+  // Check: a draw the pipeline refuses by one of its own cases (Pipeline::refuse:
   // lighting on with lookup table D1 enabled, g_lighting_draw) is left out with the hard stop's
   // line; that case is forgotten, so a trigger right after it stops under its own name.
   for (int player = 0; player < 2; ++player) {
