@@ -66,9 +66,15 @@ bool Cache::good(const Arrays& a) const {
 void Cache::put(const pica::Draw& d, uint32_t lo, uint32_t hi, uint32_t index_at,
                 const uint32_t vertex_at[12]) {
   if (entries_ == nullptr) {
-    entries_ = static_cast<Arrays*>(calloc(kSets * kWays, sizeof *entries_));
+    // The draw already has its stream offsets. Publish only a complete table.
+    auto* entries = static_cast<Arrays*>(calloc(kSets * kWays, sizeof *entries_));
+    if (!entries) return;
     pages_ = static_cast<uint64_t*>(calloc(kPages, sizeof *pages_));
-    if (entries_ == nullptr || pages_ == nullptr) abort();
+    if (!pages_) {
+      free(entries);
+      return;
+    }
+    entries_ = entries;
   }
   Arrays* const set = entries_ + set_of(d) * kWays;
   Arrays* to = nullptr;

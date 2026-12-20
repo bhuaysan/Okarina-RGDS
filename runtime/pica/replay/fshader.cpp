@@ -1,6 +1,8 @@
 // The replay's fragment shaders (fshader.h).
 #include "fshader.h"
 
+#include "cache_storage.h"
+
 #include <GLES3/gl32.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -60,7 +62,7 @@ void binary_path(char* path, size_t size, uint64_t key) {
   snprintf(path, size, "%s/%016llx.bin", g_binary_dir, (unsigned long long)key);
 }
 
-// A separate program from the binary saved under `key`, or 0. Round 126: the program is made
+// A separate program from the binary saved under `key`, or 0. The program is made
 // separable before the binary is loaded, and one that does not come back separable is refused
 // (the pages do not say whether a binary keeps the flag). With `separable` false (a linked pair,
 // the lever) the flag is left off, and a program that comes back separable is refused. With
@@ -240,14 +242,6 @@ GLuint link_pair(GLuint vs, GLuint fs, bool retrievable) {
   return 0;
 }
 
-template <typename T>
-void grow(T** list, uint32_t n, uint32_t* cap) {
-  if (n < *cap) return;
-  *cap = *cap ? 2 * *cap : 8;
-  *list = static_cast<T*>(realloc(*list, *cap * sizeof **list));
-  if (*list == nullptr) abort();
-}
-
 }  // namespace
 
 void set_binary_dir(const char* dir) {
@@ -360,12 +354,12 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   add(&c.sources, 4);
   add(&c.fog, 1);
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
-  // Round 145: the buffer inputs when a stage reads the buffer (its colour is a uniform).
+  // The buffer inputs when a stage reads the buffer (its colour is a uniform).
   if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
   // Source 1 the lighting's colour (a uniform) rather than A291's stand-in: only where it is, so
   // that every other draw's key stays as it was.
   if (c.lit) add(&c.lit, 1);
-  // Round 238: the texture sources read as (0, 0, 0, 0) (a unit that is off), only where there
+  // The texture sources read as (0, 0, 0, 0) (a unit that is off), only where there
   // are any; sources 1 and 2 with lighting off were already the same text (vec4(0.0)).
   if (c.zeros & ~(1u << pica::kSrcFragPrimary | 1u << pica::kSrcFragSecondary)) add(&c.zeros, 4);
   // With it, the quaternion's outputs where they are all mapped: the text reads them then
@@ -380,7 +374,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   }
   add(&alpha_func, 1);
   add(&count, 1);  // kCountNone and kCountTagged the bytes of the bool this was (0, 1)
-  // Round 152: the texture text's own FNV-1a (0 for none), held for the text of the last call:
+  // The texture text's own FNV-1a (0 for none), held for the text of the last call:
   // on the host replay of the sword route's heavy stretch hashing it byte by byte on every draw
   // was most of this function's time. The key is this cache's own, kept in memory only.
   uint64_t text_hash = 0;
@@ -397,19 +391,20 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   if (linked) add(&linked, 1);  // only with the lever: every other key stays as it was
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
-    // Under the lever an entry without a linked program is a pending pair's (no other is made).
+    // Only pending pairs can upgrade from a separable pipeline.
     if (linked && entries_[i].program.linked == 0) refresh(i);
     *program = entries_[i].program;
     return pica::kNumRegs;
   }
-  // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
+  // A miss's translation, compile and link count as the shader stage (profile.h).
   profile::Scope build(profile::kShader);
   if (vs_cache == nullptr) return 0x111;
+  if (!cache_storage::reserve_one(entries_, n_, cap_)) return cache_storage::kNoRoom;
   char* source;
   const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, count);
   if (stop != pica::kNumRegs) return stop;
   const bool binary = g_binary_dir[0] != '\0';
-  // Round 125 (ROADMAP item 92): load_binary() consumes the errors its own calls raise, so one
+  // load_binary() consumes the errors its own calls raise, so one
   // an earlier call of the draw left pending is reported here, as a GL failure (0x111), and not
   // swallowed with them.
   if (binary && glGetError() != GL_NO_ERROR) {
@@ -418,38 +413,21 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     free(source);
     return 0x111;
   }
+  uint64_t queued = 0, fhash = 0;
+  uint32_t made = pica::kNumRegs;
   if (linked) {
-    const uint64_t fhash = fnv(0xCBF29CE484222325u, source, strlen(source));
-    uint64_t queued = 0;
-    const GLuint lp = linked_pair(vs, source, fhash, vs_cache, &queued);
-    if (lp == 0 && queued != 0) {
-      // Queued off the render thread (set_pair_queue): the pair's separable pipeline meanwhile,
-      // the entry's program until refresh() finds the pair's binary.
-      Program sp;
-      const uint32_t made = separable(vs, source, binary, vs_cache, &sp);
-      free(source);
-      if (made != pica::kNumRegs) return made;
-      grow(&pending_, npending_, &cappending_);
-      // Seen one less than now: the first hit looks for the binary once, since the pair thread
-      // may have saved it and raised the count before this load.
-      pending_[npending_++] = {n_, vs, fhash, queued,
-                               g_pairs_ready.load(std::memory_order_acquire) - 1};
-      grow(&entries_, n_, &cap_);
-      entries_[n_++] = {key, sp};
-      *program = sp;
-      return pica::kNumRegs;
-    }
-    free(source);
-    if (lp == 0) return 0x111;
-    grow(&entries_, n_, &cap_);
-    entries_[n_++] = {key, {0, 0, 0, lp}};
-    *program = {0, 0, 0, lp};
-    return pica::kNumRegs;
+    fhash = fnv(0xCBF29CE484222325u, source, strlen(source));
+    if (!linked_pair(vs, source, fhash, vs_cache, &program->linked, &queued)) made = 0x111;
   }
-  const uint32_t made = separable(vs, source, binary, vs_cache, program);
+  if (made == pica::kNumRegs && !program->linked)
+    made = separable(vs, source, binary, vs_cache, program);
   free(source);
   if (made != pica::kNumRegs) return made;
-  grow(&entries_, n_, &cap_);
+  // Tracking a later upgrade is optional. The separable pipeline works on its own.
+  // Look for the binary on the first hit even if the pair thread already saved it.
+  if (queued && cache_storage::reserve_one(pending_, npending_, cappending_))
+    pending_[npending_++] = {n_, vs, fhash, queued,
+                             g_pairs_ready.load(std::memory_order_acquire) - 1};
   entries_[n_++] = {key, *program};
   return pica::kNumRegs;
 }
@@ -461,6 +439,7 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
   for (uint32_t i = 0; i < nv_ && vp == 0; ++i)
     if (vertex_[i].key == vs) vp = vertex_[i].program;
   if (vp == 0) {
+    if (!cache_storage::reserve_one(vertex_, nv_, capv_)) return cache_storage::kNoRoom;
     const uint64_t hash = vs_cache->source_hash(vs);
     const uint64_t bkey = binary_key("vertex", hash);
     if (binary && hash != 0) vp = load_binary(bkey, true, "vertex");
@@ -471,7 +450,6 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
       if (binary && hash != 0) save_binary(vp, bkey);
       if (const LinkLog log = g_link_log.load()) log("vertex", hash, bkey, now_ms() - t0);
     }
-    grow(&vertex_, nv_, &capv_);
     vertex_[nv_++] = {vs, vp};
   }
   // The fragment program: one per fragment source.
@@ -480,6 +458,7 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
   for (uint32_t i = 0; i < nf_ && fp == 0; ++i)
     if (fragment_[i].key == fhash) fp = fragment_[i].program;
   if (fp == 0) {
+    if (!cache_storage::reserve_one(fragment_, nf_, capf_)) return cache_storage::kNoRoom;
     const uint64_t bkey = binary_key("fragment", fhash);
     if (binary) fp = load_binary(bkey, true, "fragment");
     if (fp == 0) {
@@ -501,7 +480,6 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
       if (binary) save_binary(fp, bkey);
       if (const LinkLog log = g_link_log.load()) log("fragment", fhash, bkey, now_ms() - t0);
     }
-    grow(&fragment_, nf_, &capf_);
     fragment_[nf_++] = {fhash, fp};
   }
   // The pipeline of the two, checked once: "glValidateProgramPipeline instructs the
@@ -528,10 +506,14 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
   return pica::kNumRegs;
 }
 
-uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
-                            vshader::Cache* vs_cache, uint64_t* queued) {
+bool Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
+                        vshader::Cache* vs_cache, uint32_t* linked, uint64_t* queued) {
   for (uint32_t i = 0; i < np_; ++i)
-    if (pairs_[i].vs == vs && pairs_[i].fhash == fhash) return pairs_[i].program;
+    if (pairs_[i].vs == vs && pairs_[i].fhash == fhash) {
+      *linked = pairs_[i].program;
+      return true;
+    }
+  if (!cache_storage::reserve_one(pairs_, np_, capp_)) return true;
   const bool binary = g_binary_dir[0] != '\0';
   // The binary's key: both stages' GLSL by their hashes (a vertex shader this cache's vs_cache
   // did not make has none: never saved or loaded then).
@@ -553,32 +535,32 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
       GLint length = 0;
       glGetShaderiv(vs, GL_SHADER_SOURCE_LENGTH, &length);
       char* vertex = length > 0 ? static_cast<char*>(malloc(size_t(length))) : nullptr;
-      if (vertex == nullptr) return 0;
+      if (vertex == nullptr) return true;
       glGetShaderSource(vs, length, nullptr, vertex);
       queue(bkey, vertex, source);
       free(vertex);
     }
     *queued = bkey;
-    return 0;
+    return true;
   }
   if (lp == 0) {
     const double t0 = now_ms();
-    if (!vs_cache->ensure_compiled(vs)) return 0;
+    if (!vs_cache->ensure_compiled(vs)) return false;
     const GLuint fs = compile_fragment(source);
-    if (fs == 0) return 0;
+    if (fs == 0) return false;
     lp = link_pair(vs, fs, binary);
     glDeleteShader(fs);  // flagged; the program keeps its executable
-    if (lp == 0) return 0;
+    if (lp == 0) return false;
     if (keyed) save_binary(lp, bkey);
     const double ms = now_ms() - t0;
     ++np_linked_;
     link_ms_ += ms;
     if (const LinkLog log = g_link_log.load()) log("linked", pair, bkey, ms);
   }
-  grow(&pairs_, np_, &capp_);
   pairs_[np_++] = {vs, fhash, lp};
   if (const PairLog log = g_pair_log.load()) log(vhash, vs_cache->instances(vs), fhash);
-  return lp;
+  *linked = lp;
+  return true;
 }
 
 void Cache::refresh(uint32_t entry) {
@@ -588,20 +570,21 @@ void Cache::refresh(uint32_t entry) {
   Pending& p = pending_[i];
   const uint32_t ready = g_pairs_ready.load(std::memory_order_acquire);
   if (ready == p.seen) return;
-  p.seen = ready;
+  // Keep the pipeline live if there is no room to retain both names.
+  if (!cache_storage::reserve_one(retired_, nretired_, capretired_)) return;
   GLuint lp = 0;
   for (uint32_t k = 0; k < np_ && lp == 0; ++k)
     if (pairs_[k].vs == p.vs && pairs_[k].fhash == p.fhash) lp = pairs_[k].program;
   if (lp == 0) {
+    if (!cache_storage::reserve_one(pairs_, np_, capp_)) return;
+    p.seen = ready;
     lp = load_binary(p.bkey, false, "linked late");
     if (lp == 0) return;  // not saved yet, or refused: the separable pipeline stays
-    grow(&pairs_, np_, &capp_);
     pairs_[np_++] = {p.vs, p.fhash, lp};
     ++np_loaded_late_;
   }
   // The separable pipeline is kept, not deleted, until the cache is: a renderer may hold its
   // name (Pipeline's variants), and a deleted name could come back as another pipeline's.
-  grow(&retired_, nretired_, &capretired_);
   retired_[nretired_++] = entries_[entry].program.pipeline;
   entries_[entry].program = {0, 0, 0, lp};
   pending_[i] = pending_[--npending_];
@@ -668,7 +651,7 @@ void hold_drop() {
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {
   glUniform4fv(glGetUniformLocation(program, "pica_const"), 6, &c.constant[0][0]);
-  // Round 145: only a program whose stages read the buffer declares it (-1 otherwise, ignored).
+  // Only a program whose stages read the buffer declares it (-1 otherwise, ignored).
   glUniform4fv(glGetUniformLocation(program, "pica_buffer"), 1, c.buffer_colour);
 }
 

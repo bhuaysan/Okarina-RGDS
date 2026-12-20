@@ -1,6 +1,8 @@
 // The replay's textures (textures.h).
 #include "textures.h"
 
+#include "cache_storage.h"
+
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
@@ -85,7 +87,13 @@ bool upload(const pica::TexUnit& t, const uint8_t* src, const Cache::Viewed* spa
     free(rgba);
     rgba = static_cast<uint8_t*>(malloc(need));
     room = rgba != nullptr ? need : 0;
-    if (rgba == nullptr) return false;
+    if (!rgba) {
+      if (spare) {
+        glDeleteTextures(1, &spare->view);
+        glDeleteTextures(1, &spare->made);
+      }
+      return false;
+    }
   }
   uint64_t t0 = now();
   const bool viewed = spare != nullptr || (!plain && through_view());
@@ -229,9 +237,11 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
   }
   GLuint texture = entry != nullptr ? entry->texture : 0;
   if (texture == 0) {
+    // A deferred draw can still name any earlier texture. Reserve before taking a spare.
+    if (!cache_storage::reserve_one(entries_, n_, cap_, 16)) return cache_storage::kNoRoom;
     bool bad;
-    profile::Scope scope(profile::kTexUpload);  // round 111: a miss's decode and upload
-    // Round 118: upload() binds the new texture on the active unit; that is unit n, which gets it
+    profile::Scope scope(profile::kTexUpload);  // a miss's decode and upload
+    // upload() binds the new texture on the active unit; that is unit n, which gets it
     // below anyway. On unit 0 it replaced the texture a draw had just bound there for unit 0.
     // Spike S44 (profile.h, TexMiss): a slow miss's parts, its thread's rusage and the memory
     // counters around it; nothing while tex_slow_ns is 0.
@@ -276,11 +286,6 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
     }
     if (!uploaded) return bad ? pica::texunit_reg(n, 4) : 0x111;
     ++decodes_;
-    if (n_ == cap_) {
-      cap_ = cap_ ? 2 * cap_ : 16;
-      entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
-      if (entries_ == nullptr) abort();
-    }
     entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture, 0,
                        !patched && through_view()};
     entry = &entries_[n_ - 1];
@@ -309,7 +314,7 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
   const GLint min = t.min_linear
                         ? (t.mip_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
                         : (t.mip_linear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
-  // Round 121: the sampler's parameters are sent only when they differ from those it was sent
+  // The sampler's parameters are sent only when they differ from those it was sent
   // last; the samplers are this cache's own objects, set nowhere else. On the RG DS these six
   // calls per unit and draw were a tenth of a draw's texture-unit time.
   const Sampler want = {min, t.mag_linear ? GL_LINEAR : GL_NEAREST, GLint(wrap(t.wrap_s)),
@@ -336,8 +341,10 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
 }
 
 void Cache::count_pages(const Entry& e, int by) {
-  if (pages_ == nullptr) pages_ = static_cast<uint16_t*>(calloc(kPages, sizeof *pages_));
-  if (pages_ == nullptr) abort();
+  // Only start counting with an empty table. Otherwise a retry would miss older textures.
+  if (!pages_ && by > 0 && n_ == 1)
+    pages_ = static_cast<uint16_t*>(calloc(kPages, sizeof *pages_));
+  if (!pages_) return;
   const uint64_t last = uint64_t(e.addr) + (e.bytes != 0 ? e.bytes - 1 : 0);
   for (uint64_t p = e.addr >> kPageBits; p <= last >> kPageBits; ++p)
     pages_[p % kPages] = uint16_t(pages_[p % kPages] + by);
@@ -347,7 +354,7 @@ void Cache::count_pages(const Entry& e, int by) {
 bool Cache::no_texture_in(uint32_t addr, uint32_t size) const {
   if (n_ == 0 || size == 0) return n_ == 0;
   const uint64_t first = addr >> kPageBits, last = (uint64_t(addr) + size - 1) >> kPageBits;
-  if (last - first >= 64) return false;
+  if (!pages_ || last - first >= 64) return false;
   for (uint64_t p = first; p <= last; ++p)
     if (pages_[p % kPages] != 0) return false;
   return true;

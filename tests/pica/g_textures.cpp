@@ -6,9 +6,11 @@
 // pipeline the stops of a texture read in their order.
 #include <GLES3/gl32.h>
 
+#include <utility>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "cache_alloc.h"
 #include "egl.h"
 #include "profile.h"
 #include "pipeline.h"
@@ -227,6 +229,17 @@ void checks() {
     memcpy(mem(0x18010200), quad, sizeof quad);
     rgba8(0x18040000);
     targets::Targets tg(vram);
+    // Fail the first list of each kind. Pipeline must explain its register stop to the app.
+    for (auto [size, reason] : {std::pair{8 * 32, "vertex shader cache"},
+                                std::pair{16 * 48, "texture cache"},
+                                std::pair{8 * 24, "shader cache"}}) {
+      pipeline::Pipeline failed(tg, vram, fcram);
+      pica::Gpu attempt;
+      fault::growth(size);
+      draw(attempt, failed);
+      CHECK(!fault::remaining && attempt.status().stop == pica::Stop::kRegister);
+      CHECK(failed.stop_case() && strstr(failed.stop_case(), reason));
+    }
     pipeline::Pipeline p(tg, vram, fcram);
     pica::Gpu g;
     draw(g, p);

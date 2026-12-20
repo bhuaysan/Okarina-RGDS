@@ -1,4 +1,4 @@
-// The replay's textures (card 074-b; S12 card 9; ROADMAP D13, D15, D16): the texture units'
+// The replay's textures (card 074-b; S12 card 9): the texture units'
 // images decoded (pica::texture_decode) into GL textures, every mipmap level, kept in a cache
 // keyed by address, format, size and levels, and bound with a sampler per unit for a draw.
 //
@@ -49,7 +49,8 @@ class Cache final : public targets::Watcher {
   // levels. `src` holds its t.bytes bytes (every level). From the cache, or decoded and uploaded
   // so that GL's t = 0 is the last row in memory (A151). Returns pica::kNumRegs, the unit's
   // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
-  // when GL fails. Needs a current GLES context.
+  // when GL fails. An essential cache allocation failure returns cache_storage::kNoRoom.
+  // Needs a current GLES context.
   // The sampler's parameters and the binds go through `gl` (calls.h: listed under the pipeline's
   // kLeverDirect); a miss's decode and upload into a new texture object are made at once. So is the
   // copy of `patch`'s pixels (Targets::sync_texture; nullptr none) over the texture, when it does
@@ -127,7 +128,7 @@ class Cache final : public targets::Watcher {
   bool no_texture_in(uint32_t addr, uint32_t size) const;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
   uint32_t samplers_[3] = {}, bound_[3] = {}, sampler_calls_ = 0;
-  // Round 121: what each sampler was last sent (bind()); `set` false before the first.
+  // What each sampler was last sent (bind()); `set` false before the first.
   struct Sampler {
     int32_t min, mag, wrap_s, wrap_t;
     float min_lod, max_lod;

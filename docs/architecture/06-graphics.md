@@ -203,6 +203,26 @@ no trail. A named stop tells us the next work. The section
 [Effects the renderer does not have](#effects-the-renderer-does-not-have) tells what the player's
 app does with a STOP.
 
+### Cache allocation failures
+
+A draw already has the vertex data it needs when it tries to keep the stream offsets.
+If either table allocation fails, the next draw copies its arrays again. Without texture
+page counts every write scans the entries. Counting can start again only with an empty
+cache, so an older texture can never escape invalidation.
+
+A deferred draw can still name an earlier GL object. The renderer reserves space for
+its owner before creating or loading it. If tracking a linked pair or retaining its old
+pipeline fails, the separable pipeline still draws. If a necessary texture, vertex shader
+or program entry cannot be stored, the draw reports the cache by name through the normal
+STOP path. The host tests `g_cache_alloc` and `g_textures` force these failures.
+
+On the Plus (issue #18, 2026-12-20), the first 1800 frames of Kokiri with measurement
+off reached 86512 KiB app VmHWM before and 87244 KiB after (sampled every 200 ms).
+With the same 5 s warm-up and 20 s measurement as #17, the frame time p50/p95 was
+33.331/33.715 ms before and 33.335/33.740 ms after. Both runs averaged 29.87 fps.
+Neither build logged a renderer STOP. Both panels matched byte for byte at frame 540
+of the warm-up replay. One run per build and mode, without forcing memory pressure.
+
 ### Vertex fetch and draws
 
 The game uses `DRAWELEMENTS` with 16-bit indices, triangle lists and triangle strips. Up to 12
