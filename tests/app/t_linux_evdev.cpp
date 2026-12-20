@@ -87,6 +87,41 @@ boundary::Input sample() {
   return in;
 }
 // Exercise the shared input core synchronously so we see the sample at each menu transition.
+void menu_stick() {
+  auto open_menu = [] {
+    input::menu_button(true);
+    input::menu_button(false);
+    check(sample().cpad == 0, "the menu centres the stick for the game");
+  };
+  auto resume = [] {
+    g_menu.store(false);  // Resume on the render thread
+    input::pad(0);        // first event after Resume
+  };
+
+  input::stick(0.5f, -0.5f);
+  check(sample().cpad == (78u | 78u << 16), "both stick axes held before focus loss");
+  input::lost("focus lost");
+  check(sample().cpad == 0, "focus loss centres both axes");
+  open_menu();
+  resume();
+  check(sample().cpad == 0, "Resume cannot restore the stick after focus loss in play");
+
+  open_menu();
+  input::stick(0.05f, -0.05f);  // inside the original dead zone
+  input::lost("focus lost");
+  input_dead_zone(0);
+  resume();
+  check(sample().cpad == 0, "a smaller dead zone cannot restore stick input lost in the menu");
+
+  input::stick(0.05f, -0.05f);
+  check(sample().cpad == (8u | 8u << 16), "fresh stick input uses the new dead zone");
+  open_menu();
+  resume();
+  check(sample().cpad == (8u | 8u << 16), "a held stick survives Resume without focus loss");
+  input::stick(0, 0);
+  input_dead_zone(10);
+}
+
 template <class Contact>
 void menu_contact(Contact contact, uint32_t xy, bool finger = false) {
   auto expect = [](uint32_t down, uint32_t pos, const char* what) {
@@ -201,6 +236,7 @@ int main() {
   // The ship layout's bottom image: 320x240 at 2x, centred on the 1024x768 panel.
   input_place(192, 144, 640, 480, 320);
 
+  menu_stick();
   input_triggers(kTriggerSlot1, kTriggerSlot2);
   menu_contact([](bool down) { input::touch(down, 512, 384); }, 160u | 120u << 16, true);
   menu_contact([](bool down) { input::trigger(0, down); }, 292u | 27u << 16);

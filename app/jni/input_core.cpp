@@ -276,6 +276,7 @@ void stick(float x, float y) {
 void lost(const char* why) {
   g_chord.release();
   g_pad_held = 0;
+  g_stick[0] = g_stick[1] = 0;  // Resume reads these even when the menu already centred the sample.
   g_held[0] = g_held[1] = kTriggerOff;
   set_touch();
   const bool held = g_sample.pad != 0 || g_sample.cpad != 0;
