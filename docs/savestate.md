@@ -424,3 +424,25 @@ again after the load. The shared folder held no `.tmp` and no `.old` afterwards.
 
 Not checked on the device: a state carried over from an RG DS. `tests/guest64` checks on the host
 that the 64-bit guest refuses one by name.
+
+## Load refusals on the RG DS Plus
+
+On 2026-12-20 the first 1700 frames of the kokiri recording ran in a disposable replay
+directory. On 43c23b4, cutting the saved renderer file to 32 bytes ended the guest at
+frame 804 with exit 7 and the next session failed to start. With the checks for issue #5,
+a state saved at frame 355 was tried four times in the same run. Each fault was undone
+before trying the next one.
+
+| State | Result |
+| --- | --- |
+| First 32 bytes of renderer.bin | Refused at frame 711, GPU record |
+| First 32 bytes of guest.bin | Refused at frame 844, record at byte 24 |
+| Renderer frame set to 1 | Refused at frame 978, guest frame 355 |
+| Original pair | Exit 7 at frame 1115, resumed at 355 and finished frame 1700 |
+
+Both live save files had the same SHA-256 before and after the refusals. Neither log
+showed a guest or PICA STOP. After the refusals the kernel reported a peak resident
+size (VmHWM) of 101892 KiB for the app and 102492 KiB for the original guest, including
+the save. After the restart the app's peak was 102848 KiB. These are process peaks,
+which include shared pages. The slowdown after a successful load also occurred on
+43c23b4 ([open points](open-points.md), point 24).

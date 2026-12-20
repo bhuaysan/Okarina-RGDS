@@ -360,3 +360,9 @@ here.
       0.28 s in three replays without. Whether it adds to that is not settled. 30 is the default there.
     - The Plus at 60 pictures is not measured with it. There the render thread decides how many steps get
       a picture in between (point 19), so a gain would show there first.
+24. A load early in the Plus's kokiri replay slows the game for about 30 s (2026-12-20).
+    In the first 1700 frames of the recording of 2026-12-13, save with L3 + R3 near frame
+    360 and load with SELECT + L3 + R3 near frame 1100. After the restart the second ten-second
+    window read 68.2 audio frames a second on both the installed build (43c23b4, saved at 367)
+    and the build with the checks for issue #5 (saved at 355). The fourth window read 204.7
+    and 204.5 respectively. Whether it also happens outside a scripted replay is open.
