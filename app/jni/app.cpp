@@ -1,4 +1,4 @@
-// The app's native library (round 078-c, PLAN.md §4.5, ROADMAP D17): one render thread that owns
+// The app's native library: one render thread that owns
 // the one EGL context, with a window surface for the 3DS top screen and one for the bottom screen,
 // on the displays Main.java chooses (topOnPresentation(); since round 079 the top screen on
 // display 2, the RG DS's upper panel, and the bottom on display 0). It creates the
@@ -232,9 +232,10 @@ struct MenuInput {
   int key;   // menu::Key, or menu::Finger at (x, y) of the bottom surface, from its top left
   int x, y;
 };
-MenuInput g_menu_keys[16];
+// Keep room for cancellation even when the render thread has fallen behind.
+constexpr int kMenuCapacity = 16;
+MenuInput g_menu_keys[kMenuCapacity + 1];
 int g_menu_nkeys = 0;  // under g_menu_mu
-bool g_menu_finger = false;  // under g_menu_mu: a finger went down in the menu and is still there
 menu::State g_menu;
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
 int g_menu_language_now = 0;  // menu::Settings::language as this run started with it
@@ -2709,7 +2710,7 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   while (!g_quit && s.open) {
     MenuInput k;
     while (s.open && !saving && menu_pop(&k)) {
-      if (k.key < 0 || k.key > menu::kFingerUp) continue;
+      if (k.key < 0 || k.key > menu::kFingerCancel) continue;
       const menu::Canvas bottom{nullptr, screen[1].width / 2, screen[1].height / 2};
       const menu::Action did = k.key < menu::kKeys ? menu::key(s, menu::Key(k.key))
                                                    : menu::touch(s, v, menu::Finger(k.key), k.x / 2, k.y / 2, bottom);
@@ -4588,7 +4589,7 @@ uint64_t start(const Start& a) {
 static void menu_push(const MenuInput& in) {
   if (g_menu_nkeys != 0 && in.key == menu::kFingerMove && g_menu_keys[g_menu_nkeys - 1].key == in.key)
     g_menu_keys[g_menu_nkeys - 1] = in;
-  else if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0]))
+  else if (g_menu_nkeys < kMenuCapacity + (in.key == menu::kFingerCancel))
     g_menu_keys[g_menu_nkeys++] = in;
   g_menu_cv.notify_all();
 }
@@ -4604,7 +4605,6 @@ bool menu_toggle() {
     return false;
   }
   g_menu_nkeys = 0;
-  g_menu_finger = false;
   g_menu_open.store(true);
   return true;
 }
@@ -4617,11 +4617,9 @@ void menu_key(int key) {
   menu_push({key, 0, 0});
 }
 
-void menu_touch(bool down, float x, float y) {
+void menu_touch(menu::Finger what, float x, float y) {
   std::lock_guard<std::mutex> l(g_menu_mu);
-  if (!g_menu_open.load() || (!down && !g_menu_finger)) return;
-  const int what = !down ? menu::kFingerUp : g_menu_finger ? menu::kFingerMove : menu::kFingerDown;
-  g_menu_finger = down;
+  if (!g_menu_open.load()) return;
   // A point off any surface (or not a number) is the one beside it.
   auto whole = [](float v) { return v >= 0 && v < 100000 ? int(v) : -1000; };
   menu_push({what, whole(x), whole(y)});

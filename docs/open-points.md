@@ -85,6 +85,11 @@ here.
    Checked with injected keys: on the Plus; on the RG DS saves and a load, on the RG DDS saves.
    The shared menu cancels a held touch on a key press (issue #2). The host test checks changes
    of row, page and slot with a finger down on all three canvas sizes.
+   On the RG DS, Android ACTION_CANCEL also discards a tap (issue #14). On 2026-12-20,
+   `sh tests/app/device-touch.sh` delivered MotionEvents directly to the listener. Before the
+   fix all four interrupted taps requested an action (save, load, confirmed quit, counter).
+   After it none did, a late move and lift did nothing, and all four fresh taps worked.
+   The game's boundary sample showed the finger released in both builds.
    Open: a built game, which saves into Android's shared storage, and the maintainer at the device.
 8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
    both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS

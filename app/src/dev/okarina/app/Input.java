@@ -1,5 +1,5 @@
-// The RG DS's buttons and the lower panel's touch, turned into the 3DS's (round 082, ROADMAP item
-// 68). Main.java hands this class the activity's key and joystick events and the touches of its
+// The RG DS's buttons and the lower panel's touch, turned into the 3DS's.
+// Main.java hands this class the activity's key and joystick events and the touches of its
 // SurfaceView on display 0, the lower panel that shows the 3DS bottom screen (ledger A168); the
 // native half (app/jni/input.cpp) maps a touch to bottom-screen pixels and writes the sample into
 // the boundary's input block (runtime/shared/boundary.h), from which the guest copies it into
@@ -27,6 +27,7 @@ final class Input {
 
     static native void pad(int bits);
     static native void touch(boolean down, float x, float y);
+    static native void cancelTouch();
     static native void stick(float x, float y);
     static native void thumb(int which, boolean down);
     static native void trigger(int which, boolean down);
@@ -177,16 +178,25 @@ final class Input {
     private static final EventHats HATS = new EventHats();
 
     // The touches of the bottom screen's view: the first finger is the 3DS's one touch point.
+    private static boolean touching;
     static final View.OnTouchListener TOUCH = (v, e) -> {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                touching = true;
+                touch(true, e.getX(0), e.getY(0));
+                break;
             case MotionEvent.ACTION_MOVE:
             case MotionEvent.ACTION_POINTER_DOWN:
             case MotionEvent.ACTION_POINTER_UP:
-                touch(true, e.getX(0), e.getY(0));
+                if (touching) touch(true, e.getX(0), e.getY(0));
                 break;
-            default:  // ACTION_UP, ACTION_CANCEL
-                touch(false, 0, 0);
+            case MotionEvent.ACTION_UP:
+                if (touching) touch(false, 0, 0);
+                touching = false;
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                touching = false;
+                cancelTouch();
                 break;
         }
         return true;

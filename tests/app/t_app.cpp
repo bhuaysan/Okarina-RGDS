@@ -315,6 +315,7 @@ extern "C" void Java_dev_okarina_app_Input_thumb(JNIEnv*, jclass, jint, jboolean
 extern "C" void Java_dev_okarina_app_Input_pad(JNIEnv*, jclass, jint);
 extern "C" void Java_dev_okarina_app_Input_stick(JNIEnv*, jclass, jfloat, jfloat);  // falsify round 186
 extern "C" jstring Java_dev_okarina_app_Main_note(JNIEnv*, jclass, jlong);
+extern "C" void Java_dev_okarina_app_Input_cancelTouch(JNIEnv*, jclass);
 extern "C" void Java_dev_okarina_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_okarina_app_Input_menu(JNIEnv*, jclass, jboolean);
 extern "C" void Java_dev_okarina_app_Input_mark(JNIEnv*, jclass);
@@ -4614,6 +4615,10 @@ int main(int argc, char** argv) {
       if (i == 0) {
         usleep(100000);
         check(fake::log_wait("MENU closed", 0, from) == nullptr, "one tap saved");
+        Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(1), 40.0f, y);
+        Java_dev_okarina_app_Input_cancelTouch(&g_env, nullptr);
+        Java_dev_okarina_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+        check(fake::log_wait("MENU closed", 200, from) == nullptr, "a cancelled tap saved");
       }
     }
     check(fake::log_wait("state: saved: ", 5000, from) != nullptr, "the second tap did not save");

@@ -122,6 +122,8 @@ void trigger(int which, bool down);
 // The first finger on the bottom screen's surface at (x, y) (from its top left, in surface
 // pixels), or lifted (down false); mapped by touch_pixel onto where input_place said the image is.
 void touch(bool down, float x, float y);
+// Release the game's touch without accepting a menu tap.
+void cancel_touch();
 // The left stick, each axis -1..1, +1 right and down (stick_cpad).
 void stick(float x, float y);
 // The buttons stopped reaching the app (`why` names it in the log): all released, the stick

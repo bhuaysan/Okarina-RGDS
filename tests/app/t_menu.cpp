@@ -349,8 +349,25 @@ int main(int argc, char** argv) {
         return touch(s, v, kFingerUp, 0, 0, c);  // Android gives no point with the lift
       };
       const int label_x = 20, right = c.w - 8 * scale_of(c);
-      // A button takes over until the next finger down, even if it returns to the same target.
       auto lift = [&] { return touch(s, v, kFingerUp, 0, 0, c); };
+      // Android can interrupt a confirmation. Neither a stale move nor a lift may revive it.
+      for (int item : {kSaveState, kLoadState, kQuitGame, kRender}) {
+        s = opened();
+        s.sel = item;
+        s.confirm = item == kQuitGame;
+        const int x = item == kRender ? right : label_x;
+        EXPECT(touch(s, v, kFingerDown, x, row_y(item), c) == kNone);
+        EXPECT(touch(s, v, kFingerCancel, 0, 0, c) == kNone);
+        EXPECT(!s.finger && s.finger_row == -1);
+        EXPECT(touch(s, v, kFingerMove, x, row_y(kResume), c) == kNone);
+        EXPECT(lift() == kNone && s.sel == item && s.set.render == 0 && s.slot == 1);
+        const Action expected = item == kSaveState ? kSave : item == kLoadState ? kLoad :
+                                item == kQuitGame ? kQuit : kSetting;
+        EXPECT(tap(x, row_y(item)) == expected);
+      }
+      // A button takes over until the next finger down, even if it returns to the same target.
+      s = opened();
+      s.region = 1;
       EXPECT(touch(s, v, kFingerDown, label_x, row_y(kResume), c) == kNone);
       EXPECT(key(s, kKeyDown) == kRedraw && s.sel == kSaveState);
       EXPECT(lift() == kNone);

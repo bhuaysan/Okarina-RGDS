@@ -447,7 +447,9 @@ right half steps on, anywhere else on the row the finger is A. A save and a load
 back: there the first tap only chooses the row, and a tap on the chosen row saves or loads. A finger
 that was on the screen when the menu opened or closed counts for nobody until it is lifted.
 A menu key cancels a held touch. Moving or lifting that finger cannot act on the new selection,
-even if another key returns to the original row, page or slot.
+even if another key returns to the original row, page or slot. Android's ACTION_CANCEL also
+discards the tap. Only a fresh ACTION_DOWN starts another gesture. During play, cancellation
+releases the finger just as lifting it does.
 
 While "Save state" or "Load state" is chosen, the top screen shows the slot in its middle, two
 fifths of the screen wide: the top screen's picture as it stood at the save, the slot and the time.

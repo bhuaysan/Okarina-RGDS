@@ -232,7 +232,8 @@ void trigger(int which, bool down) {
   set_touch();
 }
 
-void touch(bool down, float x, float y) {
+static void touch_event(menu::Finger what, float x, float y) {
+  const bool down = what == menu::kFingerDown || what == menu::kFingerMove;
   const bool menu = menu_has_input(), was = g_touching;
   g_touching = down;
   if (g_touch_mask) {
@@ -240,7 +241,7 @@ void touch(bool down, float x, float y) {
     return;
   }
   if (menu) {
-    if (down || was) core::menu_touch(down, x, y);
+    if (down || was) core::menu_touch(what, x, y);
     return;
   }
   uint32_t xy = 0, touched = 0;
@@ -256,6 +257,12 @@ void touch(bool down, float x, float y) {
   g_finger_xy = xy, g_finger = touched;
   set_touch();
 }
+
+void touch(bool down, float x, float y) {
+  touch_event(!down ? menu::kFingerUp : g_touching ? menu::kFingerMove : menu::kFingerDown, x, y);
+}
+
+void cancel_touch() { touch_event(menu::kFingerCancel, 0, 0); }
 
 void stick(float x, float y) {
   g_stick[0] = x, g_stick[1] = y;

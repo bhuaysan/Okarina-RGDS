@@ -1,4 +1,4 @@
-// The app's portable core (app.cpp; ROADMAP item 147, D63) and what it asks of the platform it
+// The app's portable core (app.cpp) and what it asks of the platform it
 // runs on. The core is the run: the render thread, the guest's start and end, saves and
 // savestates, the end log and the end reason, the layout, the presents and their pacing; it
 // includes no Android header (tests/app/run.sh compiles it with none on the include path). The
@@ -11,6 +11,8 @@
 
 #include <EGL/egl.h>
 #include <stdint.h>
+
+namespace menu { enum Finger : int; }
 
 namespace platform {
 
@@ -169,8 +171,8 @@ bool menu_showing();
 // A key for the open menu (menu::Key); dropped when the menu is closed.
 void menu_key(int key);
 // The finger on the bottom screen while the menu is open, at (x, y) of its surface from the top
-// left, or lifted (down false); dropped when the menu is closed.
-void menu_touch(bool down, float x, float y);
+// left, lifted or cancelled. Dropped when the menu is closed.
+void menu_touch(menu::Finger what, float x, float y);
 // The newest line about a savestate once (nullptr: none since the last call, or another run).
 // The text stays valid until the next call.
 const char* note(uint64_t id);

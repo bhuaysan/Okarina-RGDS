@@ -72,8 +72,9 @@ void menu_key(int key) {
   std::lock_guard<std::mutex> l(g_menu_mu);
   g_menu_keys.push_back(key);
 }
-void menu_touch(bool down, float x, float y) {  // a touch as 100000 + x * 1000 + y, a lift as -1
+void menu_touch(menu::Finger what, float x, float y) {  // a touch as 100000 + x * 1000 + y, a lift as -1
   std::lock_guard<std::mutex> l(g_menu_mu);
+  const bool down = what == menu::kFingerDown || what == menu::kFingerMove;
   g_menu_keys.push_back(down ? 100000 + int(x) * 1000 + int(y) : -1);
 }
 }  // namespace core
@@ -238,6 +239,11 @@ int main() {
 
   menu_stick();
   input_triggers(kTriggerSlot1, kTriggerSlot2);
+  input::touch(true, 512, 384);
+  check(sample().touch_down == 1, "finger down before cancellation");
+  input::cancel_touch();
+  const boundary::Input released = sample();
+  check(released.touch_down == 0 && released.touch_xy == 0, "cancel releases the game's finger");
   menu_contact([](bool down) { input::touch(down, 512, 384); }, 160u | 120u << 16, true);
   menu_contact([](bool down) { input::trigger(0, down); }, 292u | 27u << 16);
   menu_contact([](bool down) { input::trigger(1, down); }, 292u | 212u << 16);

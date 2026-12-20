@@ -25,7 +25,7 @@ namespace menu {
 
 enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kKeyToggle, kKeys };
 // What the finger on the bottom screen did (touch()), numbered after the keys: one queue has both.
-enum Finger : int { kFingerDown = kKeys, kFingerMove, kFingerUp };
+enum Finger : int { kFingerDown = kKeys, kFingerMove, kFingerUp, kFingerCancel };
 // What the run does after a key: nothing, draw the menu again, close it, save or load the
 // state of State::slot (the menu closes: the guest must run to answer), write a screenshot,
 // end the run, or take State::set as it now is.
@@ -255,11 +255,17 @@ inline Action key_controls(State& s, Key k) {
   }
 }
 
+inline void cancel_touch(State& s) {
+  s.finger = false;
+  s.finger_x = s.finger_y = 0;
+  s.finger_row = -1;
+}
+
 // One key. The menu is open; kKeyToggle and B close it.
 inline Action key(State& s, Key k) {
   // A button takes over even if later keys return to the same row, page or slot.
   // A tap dispatches its own key only after the finger is up.
-  s.finger = false;
+  cancel_touch(s);
   if (k == kKeyToggle) return kClose;
   if (s.page == 1) {
     if (k == kKeyAccept || k == kKeyBack) {
@@ -567,6 +573,10 @@ inline void paint_bottom(const State& s, const View& v, const Canvas& c) {
 // that is the chosen one already is A. The info page goes back at a tap. A finger whose going down the menu did
 // not see does nothing.
 inline Action touch(State& s, const View& v, Finger what, int x, int y, const Canvas& c) {
+  if (what == kFingerCancel) {
+    cancel_touch(s);
+    return kNone;
+  }
   if (what == kFingerDown) s.finger = true;
   if (!s.finger) return kNone;
   if (what == kFingerUp) s.finger = false;  // it was lifted where it was last
