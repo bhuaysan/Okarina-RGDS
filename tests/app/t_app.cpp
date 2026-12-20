@@ -856,8 +856,16 @@ int main(int argc, char** argv) {
       check(fake::log_lines("MEASURE interval") == 0, "reported an incomplete sample set");
     } else {
       check(end && strstr(end, "END ok"), "unpaced measurement failed");
-      check(fake::log_lines("MEASURE frame work without the display (99 frames)") == 1,
-            "lost samples on growth");
+      // The first present starts the clock. The unpaced guest can be ahead by
+      // up to kMaxSkipped (app.cpp). Work is counted from the next frame on.
+      const char* window = fake::log_wait("MEASURE guest frames ", 0);
+      unsigned first = 0, last = 0;
+      check(window && sscanf(window, "MEASURE guest frames %u-%u", &first, &last) == 2 &&
+                first <= 3 && last == unsigned(a.frames - 1),
+            "unexpected measurement window");
+      char expected[96];
+      snprintf(expected, sizeof expected, "MEASURE frame work without the display (%u frames)", last - first);
+      check(fake::log_lines(expected) == 1, "lost samples on growth");
     }
   } else if (strcmp(g_case, "timing-first") == 0 || strcmp(g_case, "timing-second") == 0) {
     Args a;
