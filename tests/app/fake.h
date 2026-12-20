@@ -1,7 +1,7 @@
 // The host test seam of the app's native code (round 105): app/jni/*.cpp compile unchanged
 // against the stand-in headers in tests/app/fake/ (AAudio, liblog; for app.cpp also EGL, JNI and
 // the native window) and the stubs in tests/app/fake_*.cpp, which the tests steer and inspect
-// through this header. What the fakes do not model is listed in docs/reviews/197.
+// through this header.
 #pragma once
 
 #include <aaudio/AAudio.h>
@@ -66,6 +66,7 @@ int windows_live();
 int egl_surfaces_live();
 int egl_contexts_live();
 int sessions_live();
+void screen_red(uint8_t red);  // distinguish menu snapshots
 int frames_replayed();  // session_frame() calls
 // session_open() returns nullptr from now on (the app's "out of memory").
 void session_fails(bool fails);

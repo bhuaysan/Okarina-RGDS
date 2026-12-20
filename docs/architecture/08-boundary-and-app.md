@@ -589,6 +589,10 @@ A save:
 So the game stands for the copies and not for the disk. Until 2026-12-19 it stood until the files
 were synced, 4.4 to 7.3 s on the RG DS Plus ([Performance](09-performance.md), "A savestate on the
 RG DS Plus"). The end of a run waits for the thread.
+One further request can wait during the write. The menu and stick clicks reserve the same place
+atomically. Only the render thread handles pictures. It keeps the waiting menu request's action,
+slot and picture together until it sends the request to the guest. The app reports further requests
+as busy and logs any waiting request it cancels when the run ends.
 
 The rename makes the save atomic: a kill during a save leaves the old state or none, never a
 partial one. On Android's shared storage, `renameat2` with `RENAME_EXCHANGE` fails with

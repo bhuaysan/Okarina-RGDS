@@ -61,6 +61,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <utility>
 
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
@@ -204,13 +205,16 @@ std::atomic<bool> g_ended{false};
 // R3 changes nothing. Both are set off by start(): the counter is hidden at every run's start.
 std::atomic<bool> g_counter{false}, g_counter_allowed{false};
 std::atomic<int> g_counter_drawn{-1};   // the value drawn last (-1: none), for the hide's line
-// ROADMAP item 131 (D43): savestates in the app. The player's chord (chord.h, input.cpp) leaves
-// its save or load here for the render thread (boundary::kStateSave, kStateLoad; 0 none), which
-// asks the guest for it at its next frame (state_step). A save goes to kQuickState; a load starts
-// (the menu's go to its slot instead: the word's bits from 8 up, 1..menu::kSlots, name "slotN")
-// a new guest and session from it (run()). The last line about it for the player is g_note,
-// numbered by g_note_seq (Main.java shows a new one for a few seconds), under g_note_mu.
-std::atomic<uint32_t> g_state_want{0};
+// One waiting place. A chord only tries to reserve it. The render thread alone fills and
+// consumes the menu request, including its picture, and reports refusals over the game.
+struct StateRequest {
+  uint32_t kind = 0;
+  int slot = 0;  // zero for the stick clicks
+  state_picture::Picture picture;
+};
+enum class Pending { Closed, Empty, QuickSave, QuickLoad, Menu };
+std::atomic<Pending> g_pending{Pending::Closed};
+std::atomic<unsigned> g_refused{0};  // quick actions to tell the player about on the render thread
 constexpr char kQuickState[] = "quick";
 std::mutex g_note_mu;
 char g_note[300] = "";
@@ -1983,7 +1987,8 @@ struct Run {
   char state_dir[1300] = "";
   uint32_t ask_frame = 0;
   char ask_why[300] = "";
-  // The top screen as the menu's save found it, for the slot (state_picture.h); empty for a chord's.
+  StateRequest waiting;  // owned by Pending::Menu
+  // Only the request already sent to the guest may supply the renderer with a picture.
   state_picture::Picture picture;
   // The shared memory the renderer's part of a save goes into (state_part.h), so that the guest
   // writes the state behind the game; -1: without it, written into the state's directory while the
@@ -2040,7 +2045,13 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool 
 }
 
 // input.h: the player's savestate chord (the UI thread); the render thread takes it (state_step).
-void state_want(uint32_t kind) { g_state_want.store(kind); }
+void state_want(uint32_t kind) {
+  Pending empty = Pending::Empty;
+  const bool save = kind == boundary::kStateSave;
+  if (!g_pending.compare_exchange_strong(empty, save ? Pending::QuickSave : Pending::QuickLoad) &&
+      empty != Pending::Closed)
+    g_refused.fetch_or(save ? 1u : 2u);
+}
 
 // Round 144 (ROADMAP item 100, docs/spikes/S18-wake-sound-gap.md): the sound after a pause.
 // Measured on the RG DS: for 0.5 to more than 1.5 s around a power off/on the system makes the
@@ -2292,6 +2303,34 @@ void state_answer(Run& r, const boundary::Control& c) {
   r.state_told = false;
 }
 
+void report_refusals() {
+  const unsigned refused = g_refused.exchange(0);
+  if (!refused) return;
+  const char* action = refused == 1 ? "Quick save" : refused == 2 ? "Quick load" : "Quick save and load";
+  note("%s refused: another request was waiting", action);
+  toast("%s refused. Busy.", action);
+}
+
+StateRequest take_state(Run& r) {
+  switch (g_pending.exchange(Pending::Empty)) {
+    case Pending::Menu: return std::move(r.waiting);
+    case Pending::QuickSave: return {boundary::kStateSave, 0, {}};
+    case Pending::QuickLoad: return {boundary::kStateLoad, 0, {}};
+    default: return {};
+  }
+}
+
+void close_requests(Run* run = nullptr) {
+  const Pending pending = g_pending.exchange(Pending::Closed);
+  report_refusals();
+  if (pending == Pending::Menu && run) {
+    note("%s slot%d cancelled: the run ended", run->waiting.kind == boundary::kStateSave ? "save" : "load",
+         run->waiting.slot);
+    run->waiting.picture.clear();
+  } else if (pending == Pending::QuickSave || pending == Pending::QuickLoad)
+    note("%s quick cancelled: the run ended", pending == Pending::QuickSave ? "save" : "load");
+}
+
 // At each turn of the frame loop: the guest's answer to the open request, then the player's new
 // one. One request at a time (boundary.h, "Savestates"): a new one waits while a save is written
 // behind the game (seconds on the RG DS Plus's card), and is refused here while a load is open.
@@ -2300,20 +2339,22 @@ void state_answer(Run& r, const boundary::Control& c) {
 void state_step(Run& r, boundary::Control& c) {
   state_answer(r, c);
   if (save_open(r)) {
-    if (g_state_want.load() != 0 && !r.state_told) {
+    if (g_pending.load() != Pending::Empty && !r.state_told) {
       r.state_told = true;
       LOG("state: the next request waits until %s is saved", r.state_dir);
       toast("Saving %s first.", strrchr(r.state_dir, '/') + 1);
     }
     return;
   }
-  const uint32_t word = g_state_want.exchange(0);
-  const uint32_t want = word & 0xFF, slot = word >> 8;  // slot 0: the chords' kQuickState
-  if (word != 0 && (want != boundary::kStateSave || slot == 0)) r.picture.clear();
-  // Only a save or a load is ever written: a kind-0 request would be taken and never answered.
-  if (want != boundary::kStateSave && want != boundary::kStateLoad) return;
+  StateRequest request = take_state(r);
+  const uint32_t want = request.kind;
+  const int slot = request.slot;
+  if (!want) return;
   const char* what = want == boundary::kStateSave ? "save" : "load";
-  if (r.state_req != 0) return note("%s refused: the last request is not answered yet", what);
+  if (r.state_req != 0) {
+    toast("%s refused. Loading.", want == boundary::kStateSave ? "Save" : "Load");
+    return note("%s refused: the last request is not answered yet", what);
+  }
   if (r.states[0] == '\0') return note("%s refused: the states directory was refused at the start", what);
   if (slot == 0) snprintf(r.state_dir, sizeof r.state_dir, "%s/%s", r.states, kQuickState);
   else snprintf(r.state_dir, sizeof r.state_dir, "%s/slot%u", r.states, unsigned(slot));
@@ -2321,6 +2362,7 @@ void state_step(Run& r, boundary::Control& c) {
   if (!boundary::request_state(c, want, r.state_dir))
     return note("%s refused: %s is longer than the boundary's %u bytes", what, r.state_dir,
                 boundary::kStatePathBytes - 1);
+  r.picture = std::move(request.picture);
   r.state_req = __atomic_load_n(&c.app_state, __ATOMIC_RELAXED);  // the app's own word
   LOG("state: %s of %s asked after frame %u", what, r.state_dir, r.k);
 }
@@ -2615,12 +2657,9 @@ bool menu_screenshot(char* name, size_t name_size, const char** why) {
 // At the top of the frame loop, while the menu is open: no frame is read (the guest waits on the
 // full frame queue, as in a pause, and the sink is paused), the screens keep their last pictures
 // and the menu is drawn over them, again after each key and when the clock's minute changes.
-// True when it held the run. *state gets a savestate's request the player chose (the menu closes
-// first: the guest must run to answer it), 0 none.
+// True when it held the run. A save or load closes the menu so the guest can answer it.
 bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay display,
-               EGLContext context, Screen* screen, GLuint program, GLuint vao, DisplayClock& clock,
-               uint32_t* state) {
-  *state = 0;
+               EGLContext context, Screen* screen, GLuint program, GLuint vao, DisplayClock& clock) {
   if (!g_menu_open.load()) return false;
   menu::State& s = g_menu;
   const menu::Settings before = s.set;
@@ -2647,6 +2686,18 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
     }
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
   };
+  auto reserve = [&](uint32_t kind) {
+    Pending empty = Pending::Empty;
+    if (!g_pending.compare_exchange_strong(empty, Pending::Menu)) {
+      const char* action = kind == boundary::kStateSave ? "Save" : "Load";
+      note("%s slot%d refused: another request was waiting", action, s.slot);
+      toast("%s slot%d refused. Busy.", action, s.slot);
+      s.open = false;
+      return false;
+    }
+    r.waiting = {kind, s.slot, {}};
+    return true;
+  };
   bool dirty = true, shot = false, saving = false;
   char clock_shown[sizeof(menu::View::clock)] = "";
   menu::View v;
@@ -2668,12 +2719,12 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
           s.open = false;
           break;
         case menu::kSave:
-          saving = true;  // below, once the top screen's picture is kept for the slot
+          saving = reserve(boundary::kStateSave);
           break;
         case menu::kLoad: {
           // state_step waits for a pending save and sends the primary name to the guest.
           if (StateSlot::find(r.states, s.slot).source != state_dir::kMissing) {
-            *state = boundary::kStateLoad | uint32_t(s.slot) << 8;
+            reserve(boundary::kStateLoad);
             s.open = false;
           } else {
             char line[48];
@@ -2722,10 +2773,9 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
         g_grab[0].due = true;
         show();
         Grab& g = g_grab[0];
-        state_picture::make(g.px, g.w, screen[0].x, screen[0].y, screen[0].w, screen[0].h, &r.picture);
+        state_picture::make(g.px, g.w, screen[0].x, screen[0].y, screen[0].w, screen[0].h, &r.waiting.picture);
         free(g.px);
         g.px = nullptr;
-        *state = boundary::kStateSave | uint32_t(s.slot) << 8;
         s.open = false;
         break;
       }
@@ -3507,10 +3557,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // for a frame that began before the pause starts again after it.
     // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
     // The in-game menu holds the run the same way, on the surfaces it has (menu_hold).
-    uint32_t menu_state = 0;
     if (park(r, sound, c) ||
-        menu_hold(r, sound, c, display, context, screen, program, vao, clock, &menu_state)) {
-      if (menu_state != 0) g_state_want.store(menu_state);
+        menu_hold(r, sound, c, display, context, screen, program, vao, clock)) {
       waiting_since = 0, r.must_show = true;
       if (sound && !g_quit) {  // round 144: the ring is filled before the stream starts
         r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
@@ -3523,7 +3571,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (g_quit) break;
     wake_step(r, c);
     title_step(r);
-    state_step(r, c);  // item 131: the player's savestate requests and their answers
+    state_step(r, c);
+    report_refusals();
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
       wake_nice(r, false);  // round 148
@@ -4093,9 +4142,10 @@ bool wait_for_load() {
   }
   LOG("state: the run has ended; SELECT+L3+R3 loads %s", dir);
   while (!g_quit) {
-    const uint32_t want = g_state_want.exchange(0);
-    if (want == boundary::kStateSave) note("save refused: the run has ended, no game to save");
-    if (want == boundary::kStateLoad) {
+    report_refusals();
+    const Pending pending = g_pending.exchange(Pending::Empty);
+    if (pending == Pending::QuickSave) note("save refused: the run has ended, no game to save");
+    if (pending == Pending::QuickLoad) {
       struct stat st;
       // finish() has reaped the writer. The app needs renderer.bin before the next guest starts.
       const auto source = state_dir::find(dir, &st);
@@ -4325,9 +4375,13 @@ void* run(void*) {
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
     play(r, display, context, screen, program, vao, gpu_timer, clock);
+    close_requests(&r);
     finish(r);
     if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
+    if (r.state_req != 0 && !taken)
+      note("%s %s cancelled: the run ended", save_open(r) ? "save" : "load", strrchr(r.state_dir, '/') + 1);
+    if (taken || (player && !g_quit)) g_pending.store(Pending::Empty);
     if (!taken && (!player || g_quit || !wait_for_load())) {
       g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
       break;
@@ -4370,6 +4424,7 @@ motion::Config motion_options(int gyro, int sens, int invert) {
 
 void* run_thread(void*) {
   run(nullptr);
+  close_requests();
   if (g_display != EGL_NO_DISPLAY)
     eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglReleaseThread();
@@ -4478,7 +4533,8 @@ uint64_t start(const Start& a) {
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
   g_ended.store(false);
-  g_state_want.store(0);  // a chord of an earlier run is not this run's
+  g_refused.store(0);
+  g_pending.store(Pending::Empty);
   // The in-game menu: its settings file gives the stick's dead zone and the top screen's size the
   // player chose for the next start; the counter is this run's as the platform started it
   // (okarina-linux reads the same file for it, main.cpp).
@@ -4517,6 +4573,7 @@ uint64_t start(const Start& a) {
   g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
   if (!g_thread_live) {
     snprintf(g_end_text, sizeof g_end_text, "The run did not start: no render thread");
+    close_requests();
     g_running.store(false);
     LOG("FAIL start: no render thread");
   }

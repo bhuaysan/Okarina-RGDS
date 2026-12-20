@@ -287,8 +287,10 @@ for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with
   ends the run.
 - **Save**: the app asks the guest (`app_state`); both copy their parts and the game goes on while the
   guest writes them ("Behind the game"). The panel says `Saving: <name>` after the copy and
-  `Saved` only when the state is on the disk. A save or a load asked for before that waits for it
-  (`Saving <name> first.`). At the game's end the app waits up to 30 s for an open save.
+  `Saved` only when the state is on the disk. One more save or load can wait
+  (`Saving <name> first.`). The menu and stick clicks share this place. Further requests get a
+  busy message. At the game's end the app logs the cancellation of the waiting request and waits
+  up to 30 s for an open save.
   The owner's play is recorded (`--record-input`) and can be saved; `--ei profile` runs
   (`--measure`) cannot.
 - **Load**: after the checks above the guest ends (exit 7, its END line `ended: the player loaded the state quick`);

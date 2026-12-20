@@ -256,6 +256,7 @@
 //                 says so, the end as before
 //   state-path  a guest without the shared memory: the renderer's part into the state's directory
 //   state-behind  a save written for 2 s behind the game: frames go on, a load meanwhile waits
+//   state-behind-menu  the waiting slot keeps its picture through further chords and menu saves
 //   state-behind-quit  the game ended meanwhile: the save is finished, the guest not killed
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
 //                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
@@ -4820,6 +4821,66 @@ int main(int argc, char** argv) {
     check(strncmp(slurp(f), "fake renderer ", 14) == 0, "no renderer.bin");
     const char* end = fake::log_wait("END ", 8000);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "state-behind-menu") == 0) {
+    Args a;
+    a.image = "states-behind";
+    a.frames = 100000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    auto save_slot = [](int slot) {
+      fake::screen_red(40 + slot);
+      const int from = fake::log_count();
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+      check(fake::log_wait("MENU opened", 2000, from) != nullptr, "menu did not open");
+      pad(0x80);
+      pad(0);
+      if (slot > 1) {  // the menu remembers the previous slot
+        pad(0x10);
+        pad(0);
+      }
+      pad(1);
+      pad(0);
+      check(fake::log_wait("MENU closed", 2000, from) != nullptr, "menu did not close");
+    };
+    save_slot(1);
+    check(fake::log_wait("toast: Saving: slot1", 2000) != nullptr, "no first save");
+    save_slot(2);
+    check(fake::log_wait("toast: Saving slot1 first.", 1000) != nullptr, "no waiting slot");
+    chord();
+    check(fake::log_wait("toast: Quick save refused", 500) != nullptr, "silent quick save");
+    pad(4);
+    chord();
+    pad(0);
+    check(fake::log_wait("toast: Quick load refused", 500) != nullptr, "silent quick load");
+    save_slot(3);
+    check(fake::log_wait("toast: Save slot3 refused", 500) != nullptr, "silent menu save");
+    check(fake::log_wait("toast: Saved: slot2", 5500) != nullptr, "lost the waiting slot");
+    check(fake::log_lines("state: save of ") == 2 && fake::log_lines("state: load of ") == 0,
+          "wrong requests reached the guest");
+    char f[1400];
+    for (int slot : {1, 2}) {
+      snprintf(f, sizeof f, "%s/states/slot%d/picture.ppm", g_files, slot);
+      state_picture::Picture p;
+      check(state_picture::read(f, &p) && p.rgb[0] == 40 + slot, "wrong slot picture");
+    }
+    snprintf(f, sizeof f, "%s/states/slot3", g_files);
+    check(access(f, F_OK) != 0, "refused slot was written");
+    snprintf(f, sizeof f, "%s/states/quick", g_files);
+    check(access(f, F_OK) != 0, "refused quick save was written");
+    chord();
+    check(fake::log_wait("toast: Saved: quick", 4000) != nullptr, "no later quick save");
+    const int from = fake::log_count();
+    chord();
+    check(fake::log_wait("toast: Saving: quick", 2000, from) != nullptr, "no save before quit");
+    save_slot(4);
+    check(fake::log_wait("toast: Saving quick first.", 1000, from) != nullptr, "no waiting menu save");
+    stop();
+    check(fake::log_lines("state: save slot4 cancelled: the run ended") == 1, "silent slot loss on quit");
+    snprintf(f, sizeof f, "%s/states/slot4", g_files);
+    check(access(f, F_OK) != 0, "cancelled slot was written");
+    snprintf(f, sizeof f, "%s/states/quick/picture.ppm", g_files);
+    check(access(f, F_OK) != 0, "slot picture leaked into quick");
   } else if (strcmp(g_case, "state-behind") == 0) {
     // A save the guest writes for 2 s behind the game: the frames go on, the player is told when it
     // begins and when it is on the disk, and a load pressed meanwhile waits for it, not refused.
@@ -4838,9 +4899,12 @@ int main(int argc, char** argv) {
     pad(0);
     check(fake::log_wait("state: the next request waits until ", 1000) != nullptr, "the load's wait is not told");
     check(fake::log_lines("state: saved: ") == 0, "the save was answered before it was on the disk");
+    chord();
+    check(fake::log_wait("toast: Quick save refused", 500) != nullptr, "silent save over a load");
     check(fake::log_wait("state: saved: ", 4000) != nullptr, "no save");
     check(fake::log_wait("state: loading ", 4000) != nullptr, "the load did not follow the save");
-    check(fake::log_lines("refused") == 0, "a request was refused");
+    check(fake::log_lines("state: save of ") == 1 && fake::log_lines("state: load of ") == 1,
+          "wrong requests reached the guest");
     for (int i = 0; i < 400 && fake::log_lines("guest started:") < 2; ++i) usleep(10000);
     stop();
     check(fake::log_lines("guest started:") == 2, "not exactly one restart");
@@ -4854,7 +4918,13 @@ int main(int argc, char** argv) {
     check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
     chord();
     check(fake::log_wait("toast: Saving: quick", 2000) != nullptr, "the save's begin is not told");
+    pad(4);
+    chord();
+    pad(0);
+    check(fake::log_wait("state: the next request waits", 1000) != nullptr, "no waiting load");
     stop();
+    check(fake::log_lines("state: load quick cancelled: the run ended") == 1, "silent loss on quit");
+    check(fake::log_lines("state: load of ") == 0, "load sent on quit");
     check(fake::log_lines("state: saved: ") == 1, "the save did not end with the run");
     check(fake::log_lines("FAIL") == 0, "the guest was killed");
     char f[1400];

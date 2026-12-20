@@ -80,7 +80,7 @@ The buttons, the stick and the touch screen work as on the 3DS. The port adds th
 | SELECT + L3 + R3 (hold SELECT first) | Load the state |
 | R3 | Show or hide the frame counter |
 
-L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. If a save was interrupted while replacing a state, you can still load the previous state from the menu or with the stick clicks. You can use the menu with the buttons or by touch. If you press a menu button while touching a row, the button takes over. Lift your finger and tap again to use touch.
+L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. While a state is being written, one more save or load can wait. The game shows a busy message if you ask again. Quitting finishes the current write and cancels the waiting request. If a save was interrupted while replacing a state, you can still load the previous state from the menu or with the stick clicks. You can use the menu with the buttons or by touch. If you press a menu button while touching a row, the button takes over. Lift your finger and tap again to use touch.
 
 If you open the menu while touching the lower screen or holding L2 or R2, the game releases that touch. After resuming, lift your finger or release the trigger before using it again.
 
