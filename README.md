@@ -82,6 +82,8 @@ The buttons, the stick and the touch screen work as on the 3DS. The port adds th
 
 L3 and R3 are the stick clicks. These two button combinations use one save state. A new one replaces the old one. The in-game menu has four more slots and shows a picture of each on the top screen. You can use the menu with the buttons or by touch.
 
+If you open the menu while touching the lower screen or holding L2 or R2, the game releases that touch. After resuming, lift your finger or release the trigger before using it again.
+
 The game goes on while a state is saved. Leave the device on until the bottom screen says "Saved". On the RG DS Plus that takes a few seconds, because its memory card is slow.
 
 To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbernic's mark and select **Controls**. L2 and R2 can also open the Ocarina or the View. The boots on the D-pad work in the US version only, and only when Link is an adult and has the boots.
