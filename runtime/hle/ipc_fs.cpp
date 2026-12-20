@@ -82,7 +82,7 @@ constexpr uint64_t kSaveFileMax = 0x100000;
 // names are removed. Only a directory renamed to a free name is used: Android's shared storage
 // (a FUSE file system) has no renameat2 RENAME_EXCHANGE (state.cpp, no_exchange). The four names
 // beside savedata/ in --save-dir are the archive's own.
-// Design (S43, ROADMAP item 147): the game's FS reply never waits for an fsync - on the RG DS
+// The game's FS reply never waits for an fsync - on the RG DS
 // Plus's exFAT card one fsync flushes the whole device (sync_blockdev) and held the guest 150-430
 // ms. What it costs: a commit is durable some time after the game was told it succeeded (the
 // helper's time, 50-450 ms measured there); a kill or power loss in that time loses that commit
@@ -585,7 +585,7 @@ bool fs_save_dir_set(const char* dir, const char** why) {
 }
 
 bool fs_save_lock(const char** why) {
-  // ROADMAP item 124 part B: two guests never work in one --save-dir at once - a guest that
+  // Two guests never work in one --save-dir at once - a guest that
   // outlived its app (it ends at its next boundary wait, at most a wait timeout later: 1 s in the
   // app) would race the next guest's recovery and commits. The lock is flock(2) on the
   // directory itself (flock "places ... a lock on the open file specified by fd", any open file;
@@ -597,7 +597,7 @@ bool fs_save_lock(const char** why) {
   // works between the processes of one device (docs/reference/libfuse - file locking on
   // FUSE.txt). ASSUMPTION: the device's FUSE folder takes flock(2) on a directory (no EINVAL or
   // ENOLCK); flips if a device run stops with "cannot lock --save-dir".
-  // Design (round 271): a held lock is waited for, up to kSaveLockWaitMs - longer than the app's
+  // A held lock is waited for, up to kSaveLockWaitMs - longer than the app's
   // boundary wait (1 s), so a guest whose app just died ends first, and shorter than the app's
   // quiet limit (5 s), so the app hears this run's own end - then the run stops by name.
   constexpr int kSaveLockWaitMs = 4000, kStepMs = 50;
@@ -934,11 +934,11 @@ void fs_request(uint32_t* cmd) {
         hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags), unsigned(cmd[7]));
       char name[0x100];
       save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
-      hid_input_open_seen(name);   // an "@ open" anchor of --input-script (round 113)
+      hid_input_open_seen(name);   // an "@ open" anchor of --input-script
       char path[4400];
       view_path(path, sizeof path, name);
       // Never through a link, and never waiting for a writer of a FIFO: either is the host's,
-      // not the game's, and stops below (review 102).
+      // not the game's, and stops below.
       const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
       struct stat64 st;
       if (flags != 1 && lstat64(path, &st) != 0) {   // the open makes the file
@@ -1049,7 +1049,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       if (!guest_range_ok(cmd[5], size))
         hle_stop("FSFile Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[5]),
                  unsigned(size));
-      // pread into a read-only page fails (EFAULT) and would stop as "gave no data" (review 058).
+      // pread into a read-only page fails (EFAULT) and would stop as "gave no data".
       if (!guest_range_writable(cmd[5], size))
         hle_stop("FSFile Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[5]),
                  unsigned(size));
@@ -1063,7 +1063,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                    file->c != 0 ? "save file" : "RomFS file", (unsigned long long)(offset + done));
         done += uint32_t(n);
       }
-      if (file->c == 0) hid_input_romfs_read_seen(offset, size);   // an "@ romfs" anchor (round 113)
+      if (file->c == 0) hid_input_romfs_read_seen(offset, size);   // an "@ romfs" anchor
       // Reply (the page, Response): header, result, "Total read data".
       cmd[0] = ipc_header(0x802, 2, 0);
       cmd[1] = 0;   // result
@@ -1222,8 +1222,8 @@ const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t 
   return nullptr;
 }
 
-const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
-                          KObject* const* objects, uint32_t n) {
+const char* fs_state_load(const StateFs& s, const StateFsFile* files, const uint64_t* sizes,
+                          uint32_t files_n, KObject* const* objects, uint32_t n) {
   for (uint32_t i = 0; i < 16; ++i) g_archives[i] = s.archives[i];
   g_archive_next = s.archive_next;
   // A closed save file keeps a c that is not 0 (it was a save file) and no descriptor.
@@ -1235,10 +1235,10 @@ const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t f
     KObject* o = objects[files[k].object];
     char path[4400];
     view_path(path, sizeof path, files[k].name);
-    const int mode = (o->b >> 1) == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
-    const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+    const int mode = (o->b >> 1) == 1 ? O_RDONLY : O_WRONLY;
+    const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     struct stat64 st;
-    if (fd < 0 || fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (fd < 0 || fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode) || uint64_t(st.st_size) < sizes[k]) {
       if (fd >= 0) close(fd);
       snprintf(g_fs_why, sizeof g_fs_why, "cannot reopen the save file %s", path);
       return g_fs_why;
