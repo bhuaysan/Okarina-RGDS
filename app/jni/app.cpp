@@ -2275,7 +2275,7 @@ void state_answer(Run& r, const boundary::Control& c) {
     toast("Saved: %s", strrchr(r.state_dir, '/') + 1);
   } else {
     char why[300];
-    if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
+    if (r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
     else last_guest_line(r, "guest: STATE ", why, sizeof why);
     note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
     toast("%s refused. The game goes on.", save ? "Save" : "Load");
@@ -3589,6 +3589,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       uint32_t frame = 0;
       char dir[boundary::kStatePathBytes], bin[boundary::kStatePathBytes + 16];
       const uint32_t count = boundary::renderer_asked(c, &frame, dir);
+      if (boundary::checking_renderer(c)) {
+        // A load can point to any saved frame, including one ahead of this run.
+        snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
+        const bool ok = session_check_state(bin, frame);
+        if (!ok) snprintf(r.ask_why, sizeof r.ask_why, "%s", session_line(session));
+        boundary::renderer_answer(m, count, ok);
+        continue;
+      }
       // next() reads renderer_ask after frame_seq, so an ask may show before the last frame
       // published ahead of it (review of round 185): a state ahead of the session is not
       // answered yet - the next turn reads the frames before it, then sees the ask again.

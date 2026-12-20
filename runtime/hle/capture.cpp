@@ -745,6 +745,10 @@ bool capture_boundary_ask_wait() {
   return false;
 }
 
+bool capture_boundary_check_renderer(uint32_t frame) {
+  return boundary::ask_begin(g_boundary, frame, "", boundary::kStateLoad) && capture_boundary_ask_wait();
+}
+
 void capture_boundary_load_end(const char* dir) {
   char line[600];
   snprintf(line, sizeof line, "guest: END the app asked for a load of %s after %u frames", dir, g_frame);

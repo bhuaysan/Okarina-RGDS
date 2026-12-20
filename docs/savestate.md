@@ -231,8 +231,13 @@ a recording, `--load <file>` replays a recording made after a load from it.
   VBlank pair, answered in `guest_state` and by a STATE line: `guest: STATE saved ...` or
   `refused ...`; for a load `guest: STATE load of <dir> at frame <n>: the app starts the guest
   from it` and `guest: END the app asked for a load of <dir> after <n> frames` (exit 7), or
-  `guest: STATE load refused at frame <n>: <dir>: <why>` when `<dir>` holds no `guest.bin` of
-  this image and format or no `renderer.bin`. The guest cannot replace its threads in place, so
+  `guest: STATE load refused at frame <n>: <dir>: <why>` if either part fails validation.
+  Before exit 7 the guest runs the load parser against the mappings at boot, reads the pages
+  without installing them and checks the live save files. It sends the saved frame through
+  `renderer_ask` with kind `kStateLoad`. The app parses the slot's `renderer.bin`, reading memory
+  records through a fixed buffer. It answers `kRendererChecked` only if the file is valid and its
+  frame matches. A refusal leaves the current session running and logs the reason.
+  The guest cannot replace its threads in place, so
   the app starts a new guest with `--state-load <dir>`, a new boundary file whose `first_frame`
   is the state's, and its session from `renderer.bin`. `pica-live --request <k> save|load
   <dir>` does all of this on the host, `--state <dir>` starts from a state.
@@ -286,7 +291,7 @@ for its syncs holds the game for 4.3 to 6.4 s there, against 0.36 to 0.42 s with
   (`Saving <name> first.`). At the game's end the app waits up to 30 s for an open save.
   The owner's play is recorded (`--record-input`) and can be saved; `--ei profile` runs
   (`--measure`) cannot.
-- **Load**: the guest ends (exit 7, its END line `ended: the player loaded the state quick`);
+- **Load**: after the checks above the guest ends (exit 7, its END line `ended: the player loaded the state quick`);
   the app starts a new guest with `--state-load <dir> --state-saves live` and the same `--es save`
   directory, a new boundary file from the state's frame and its session from `renderer.bin`.
   A run from a state is not recorded.

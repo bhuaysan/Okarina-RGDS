@@ -932,7 +932,7 @@ const char* fail(const char* format, uint32_t a = 0, uint32_t b = 0) {
 }
 
 // Reads every record of f (size bytes) into the tables; the pages only as offsets.
-const char* read_records(FILE* f, long size) {
+const char* read_records(FILE* f, long size, bool preflight) {
   char magic[8];
   uint32_t head[2];
   uint64_t hash = 0;
@@ -976,14 +976,24 @@ const char* read_records(FILE* f, long size) {
       case kRecShadow:
       case kRecPages: {
         if (g_page_count == g_page_cap) {
-          g_page_cap = g_page_cap * 2 + 64;
-          g_pages = static_cast<Pages*>(realloc(g_pages, g_page_cap * sizeof(Pages)));
-          if (g_pages == nullptr) return "out of memory";
+          const uint32_t cap = g_page_cap * 2 + 64;
+          auto* pages = static_cast<Pages*>(realloc(g_pages, cap * sizeof(Pages)));
+          if (pages == nullptr) return "out of memory";
+          g_pages = pages;
+          g_page_cap = cap;
         }
         uint32_t addr = 0;
         if (fread(&addr, 4, 1, f) != 1) return "the file ends early";
         g_pages[g_page_count++] = Pages{addr, n - 4, ftell(f), type == kRecShadow};
-        if (fseek(f, long(n - 4), SEEK_CUR) != 0) return "the file ends early";
+        if (preflight) {
+          // Catch a read error inside a run of pages before the live guest exits.
+          static uint8_t scratch[4 * kPage];
+          for (uint32_t left = n - 4; left != 0;) {
+            const uint32_t chunk = left < sizeof scratch ? left : sizeof scratch;
+            if (fread(scratch, 1, chunk, f) != chunk) return "cannot read the pages";
+            left -= chunk;
+          }
+        } else if (fseek(f, long(n - 4), SEEK_CUR) != 0) return "the file ends early";
         break;
       }
       case kRecMemory: into = &g_memory; break;
@@ -1157,7 +1167,7 @@ bool g_live_saves = false;
 // Live (--state-saves live): --save-dir's files stay; every open save file is reopened there by
 // name (fs_state_load) and must cover the extent the guest could access at save time.
 uint64_t g_save_sizes[kHandleSlots];   // from the state's files, indexed like g_fs_files
-const char* save_in_check(const char* dir) {
+const char* save_in_check(const char* dir, bool live) {
   char from[4300];
   snprintf(from, sizeof from, "%s/savedata", dir);
   DIR* d = opendir(from);
@@ -1183,7 +1193,7 @@ const char* save_in_check(const char* dir) {
     if (!any_state || lstat64(a, &st) != 0 || !S_ISREG(st.st_mode))
       return "an open save file (FSFILE) is not in the state's savedata/";
     g_save_sizes[k] = uint64_t(st.st_size);
-    if (!g_live_saves) continue;
+    if (!live) continue;
 
     snprintf(a, sizeof a, "%s%s", fs_savedata_dir(), name);
     if (lstat64(a, &st) != 0)
@@ -1197,7 +1207,7 @@ const char* save_in_check(const char* dir) {
       continue;
     return g_load_why;
   }
-  if (g_live_saves) return nullptr;
+  if (live) return nullptr;
   if (DIR* t = opendir(fs_savedata_dir())) {
     bool empty = true;
     while (const dirent* e = readdir(t))
@@ -1290,6 +1300,7 @@ uint64_t state_image_hash(const Image& image) {
 }
 
 void state_image_set(const Image& image) {
+  memory_state_start();
   g_image_hash = state_image_hash(image);   // the image as loaded and patched
   g_main_entry = image.entry;
   g_exec = StateExec{image.exec_addr, image.exec_size};
@@ -1408,25 +1419,34 @@ void save_now(uint32_t frame, bool timeout, const char* dir, bool part, bool ask
   }
 }
 
-// Why the app's load of `dir` cannot be started (its guest.bin is not one of this image and
-// format, or it has no renderer.bin), or nullptr. The new guest checks everything else and fails
-// by name (exit 2) before it runs.
+// Both paths use the same scratch tables. Only the new guest copies saves or maps pages.
+const char* validate(FILE* f, long size, const char* dir, bool frames, bool preflight) {
+  // Nothing of this process changes until every record has been read and checked.
+  const char* bad = read_records(f, size, preflight);
+  if (bad == nullptr) bad = check_records();
+  // A recording or the app starting from this state needs the frame records' part: without it
+  // the first compare would record bytes the run that was never stopped did not.
+  if (bad == nullptr && frames && g_capture_count == 0)
+    bad = "--capture or --boundary: the state was saved without frame records (no CAPTURE record)";
+  if (bad == nullptr) bad = save_in_check(dir, preflight || g_live_saves);
+  return bad;
+}
+
 const char* load_refusal(const char* dir) {
   recover_old(dir);
   char path[4200];
   snprintf(path, sizeof path, "%s/guest.bin", dir);
-  FILE* f = fopen(path, "rb");
-  char magic[8];
-  uint32_t head[2];
-  uint64_t hash = 0;
-  const bool ok = f != nullptr && fread(magic, 1, 8, f) == 8 && fread(head, 4, 2, f) == 2 &&
-                  fread(&hash, 8, 1, f) == 1 && memcmp(magic, kMagic, 8) == 0 &&
-                  (head[0] == kVersion || head[0] == kVersionOld) && hash == g_image_hash;
-  if (f != nullptr) fclose(f);
-  if (!ok) return "its guest.bin is missing or not a state of this image and format";
-  snprintf(path, sizeof path, "%s/renderer.bin", dir);
   struct stat st;
+  if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return "its guest.bin is missing or irregular";
+  if (!tables()) return "out of memory";
+  FILE* f = fopen(path, "rb");
+  if (f == nullptr) return "cannot open <dir>/guest.bin";
+  const char* why = validate(f, long(st.st_size), dir, true, true);
+  fclose(f);
+  if (why != nullptr) return why;
+  snprintf(path, sizeof path, "%s/renderer.bin", dir);
   if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return "it has no renderer.bin";
+  if (!capture_boundary_check_renderer(g_capture.frame)) return "renderer.bin failed validation";
   return nullptr;
 }
 
@@ -1496,14 +1516,7 @@ bool state_load(const char* dir, bool frames, const char** why) {
     if (f != nullptr) fclose(f);
     return false;
   }
-  // Nothing of this process changes until every record has been read and checked.
-  const char* bad = read_records(f, long(st.st_size));
-  if (bad == nullptr) bad = check_records();
-  // A recording or the app starting from this state needs the frame records' part: without it
-  // the first compare would record bytes the run that was never stopped did not.
-  if (bad == nullptr && frames && g_capture_count == 0)
-    bad = "--capture or --boundary: the state was saved without frame records (no CAPTURE record)";
-  if (bad == nullptr) bad = save_in_check(dir);
+  const char* bad = validate(f, long(st.st_size), dir, frames, false);
   if (bad == nullptr) bad = save_in_copy(dir);   // the host's files, not guest memory
   if (bad != nullptr) {
     fclose(f);

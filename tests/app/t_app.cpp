@@ -4967,36 +4967,54 @@ int main(int argc, char** argv) {
     check(fake::log_lines("guest started:") == 1 && fake::log_lines("state: loading ") == 0,
           "a run was started from the state after a guest that did not end with 7");
   } else if (strcmp(g_case, "state-load-bad-renderer") == 0) {
-    // Falsify round 186: the guest takes a load whose renderer.bin the session cannot read (it
-    // checks only that the file is there): the run from the state ends at its start by name, with
-    // a note for the player; no guest is started for it.
     Args a;
     a.image = "states";
-    a.frames = 60;
+    a.frames = 300;
     start(a);
     check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
     chord();
     check(fake::log_wait("state: saved: ", 5000) != nullptr, "no save");
     note();
-    char f[1400];
-    snprintf(f, sizeof f, "%s/states/quick/renderer.bin", g_files);
-    put_file(f, "not a renderer state at all\n");
+    char f[1400], guest[1400], renderer[1400], original[80], saved[80];
+    snprintf(guest, sizeof guest, "%s/states/quick/fake.txt", g_files);
+    snprintf(renderer, sizeof renderer, "%s/states/quick/renderer.bin", g_files);
+    snprintf(original, sizeof original, "%s", slurp(renderer));
+    snprintf(saved, sizeof saved, "%s", slurp(guest));
+    snprintf(f, sizeof f, "%s/save/savedata", g_files);
+    mkdir(f, 0700);
+    snprintf(f, sizeof f, "%s/save/savedata/save00.bin", g_files);
+    put_file(f, "live");
+    auto load = [] {
+      pad(4);
+      chord();
+      pad(0);
+    };
+    auto refused = [&](const char* reason) {
+      const int from = fake::log_count();
+      load();
+      const char* line = fake::log_wait("state: load refused: ", 5000, from);
+      check(line && strstr(line, reason), "load refusal did not name the fault");
+      const int before = fake::frames_replayed();
+      for (int i = 0; i < 100 && fake::frames_replayed() < before + 3; ++i) usleep(10000);
+      check(fake::frames_replayed() >= before + 3 && fake::log_lines("guest started:") == 1 &&
+                fake::log_lines("END ") == 0 && fake::sessions_live() == 1,
+            "the original run did not advance after refusal");
+      check(strcmp(slurp(f), "live") == 0, "a refusal changed the live save");
+    };
+    put_file(renderer, "fake renderer ");
+    refused("not a renderer state");
+    put_file(renderer, "fake renderer 999\n");
+    refused("differs from guest frame");
+    put_file(renderer, original);
+    put_file(guest, "fake state ");
+    refused("guest.bin");
+    put_file(guest, saved);
     const int from = fake::log_count();
-    pad(4);
-    chord();
-    pad(0);
-    int at1 = 0;
-    check(fake::log_wait("END ", 5000, from, &at1) != nullptr, "the first run did not end");
-    const char* end = fake::log_wait("END ", 5000, at1 + 1);
-    check(end != nullptr && strstr(end, "END FAIL") != nullptr &&
-              strstr(end, "start-up: the state's renderer part could not be loaded") != nullptr,
-          "an unreadable renderer.bin did not end the run from the state by name");
-    check(fake::log_lines("guest started:") == 1, "a guest was started without the renderer's part");
-    const char* n = note();
-    check(n != nullptr && strncmp(n, "load refused: ", 14) == 0 && strstr(n, "/states/quick") != nullptr,
-          "no note names the refused load");
-    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
-    check(!running(), "the run did not end");
+    load();
+    check(fake::log_wait("guest started:", 5000, from) && fake::log_lines("state: loading ") == 1,
+          "a good load after the refusals did not restart");
+    check(strcmp(slurp(f), "live") == 0, "a load changed the live save");
+    stop();
   } else if (strcmp(g_case, "state-load-after-stop") == 0) {
     // Device log 2026-12-03: after a renderer's stop SELECT+L3+R3 did nothing, the screens stayed
     // frozen. Now the ended run waits for the load chord: running() is false and ended() names the

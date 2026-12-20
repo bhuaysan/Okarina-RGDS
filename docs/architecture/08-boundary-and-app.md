@@ -587,10 +587,13 @@ A load does not happen inside the running guest process. A guest's threads canno
 in a running process. So:
 
 1. The app process asks for a load.
-2. The guest process checks the directory, answers `kStateLoading` and ends with exit code 7.
-3. The app process makes a new boundary file whose `first_frame` is the state's frame.
-4. It starts a new guest process with `--state-load <dir> --state-saves live`.
-5. It opens its renderer session from `renderer.bin`.
+2. The guest checks the records, pages and live save files against the requirements of a fresh
+   guest. It asks the app to check `renderer.bin` against the saved frame. Either side can
+   refuse the load and keep playing.
+3. After both checks succeed the guest answers `kStateLoading` and ends with exit code 7.
+4. The app opens the renderer session from `renderer.bin` and makes a new boundary file whose
+   `first_frame` is the state's frame.
+5. It starts a new guest process with `--state-load <dir> --state-saves live`.
 
 A load on the RG DS took 0.24 s. On the RG DDS the first picture came 0.33-0.57 s after the key press. `--state-saves live` leaves the player's own save files as they
 are. A load on the host uses the state's copy of the save files instead.

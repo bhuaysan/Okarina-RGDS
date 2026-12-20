@@ -61,14 +61,7 @@ const char* memory_state_made_check(const StateRange* r, uint32_t n, const State
   // A range this process lacks was made by a ControlMemory commit (the heap, or the linear heap
   // below its end) or by MapMemoryBlock (a mapped block's range).
   for (uint32_t j = 0; j < n; ++j) {
-    bool here = false;
-    for (uint32_t i = 0; i < guest_range_count(); ++i) {
-      uint32_t addr = 0, len = 0;
-      bool writable = false;
-      guest_range_get(i, &addr, &len, &writable);
-      here |= addr == r[j].addr && len == r[j].len && writable == (r[j].writable != 0);
-    }
-    if (here || inside(r[j].addr, r[j].len, kHeapBase, kHeapEnd) ||
+    if (memory_state_initial(r[j]) || inside(r[j].addr, r[j].len, kHeapBase, kHeapEnd) ||
         inside(r[j].addr, r[j].len, kLinearBase, linear_next) ||
         (service.len != 0 && r[j].addr == service.addr && r[j].len == service.len &&
          r[j].writable == service.writable))

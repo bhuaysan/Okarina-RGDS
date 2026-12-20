@@ -53,6 +53,19 @@ uint32_t memory_state_ranges(StateRange* out) {
   return n;
 }
 
+// A running guest may have mapped and freed other ranges since boot. Validate a
+// replacement against the mappings a fresh guest would have before state_load.
+static StateRange initial[kMaxRanges];
+static uint32_t initial_count;
+void memory_state_start() { initial_count = memory_state_ranges(initial); }
+
+bool memory_state_initial(const StateRange& range) {
+  for (uint32_t i = 0; i < initial_count; ++i)
+    if (initial[i].addr == range.addr && initial[i].len == range.len &&
+        initial[i].writable == range.writable) return true;
+  return false;
+}
+
 const char* memory_state_check(const StateRange* r, uint32_t n) {
   if (n > kMaxRanges) return "more ranges than the table holds";
   for (uint32_t i = 0; i < n; ++i) {
@@ -65,19 +78,14 @@ const char* memory_state_check(const StateRange* r, uint32_t n) {
     for (uint32_t j = 0; j < i; ++j)
       if (overlaps(a.addr, a.len, r[j].addr, r[j].len)) return g_why;
   }
-  // Every range this process has (the image, the stack, the thread-local blocks, the system
-  // pages, VRAM) is in the state as it is here: nothing a run maps is ever removed but what
-  // ControlMemory committed (svc_memory.cpp), and the image's own are compared by the hash.
-  for (uint32_t i = 0; i < guest_range_count(); ++i) {
-    uint32_t addr = 0, len = 0;
-    bool writable = false;
-    guest_range_get(i, &addr, &len, &writable);
+  for (uint32_t i = 0; i < initial_count; ++i) {
+    const auto& base = initial[i];
     bool found = false;
     for (uint32_t j = 0; j < n; ++j)
-      found |= r[j].addr == addr && r[j].len == len && (r[j].writable != 0) == writable;
+      found |= r[j].addr == base.addr && r[j].len == base.len && r[j].writable == base.writable;
     if (!found) {
       snprintf(g_why, sizeof g_why, "range 0x%08x+0x%x is mapped here but not in the state",
-               unsigned(addr), unsigned(len));
+               unsigned(base.addr), unsigned(base.len));
       return g_why;
     }
   }

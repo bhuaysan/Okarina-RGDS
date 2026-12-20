@@ -30,6 +30,7 @@
 #include "replay.h"
 
 #include <GLES3/gl32.h>
+#include <new>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,14 +236,18 @@ bool check_frame(const uint8_t* frame, uint32_t size, uint32_t k) {
   return true;
 }
 
-// The record's place in our memory image, or nullptr (VRAM and the linear heap only).
-uint8_t* place(State& s, uint32_t addr, uint32_t size) {
+bool mapped(uint32_t addr, uint32_t size) {
   if (addr >= kVramBase && addr - kVramBase <= kVramSize && size <= kVramSize - (addr - kVramBase))
-    return s.vram + (addr - kVramBase);
+    return true;
   if (addr >= kLinearBase && addr - kLinearBase <= kLinearSize &&
       size <= kLinearSize - (addr - kLinearBase))
-    return s.linear + (addr - kLinearBase);
-  return nullptr;
+    return true;
+  return false;
+}
+
+uint8_t* place(State& s, uint32_t addr, uint32_t size) {
+  if (!mapped(addr, size)) return nullptr;
+  return addr >= kVramBase ? s.vram + (addr - kVramBase) : s.linear + (addr - kLinearBase);
 }
 
 // The physical address of `addr` in VRAM or the linear heap (place() found it there): VRAM from
@@ -912,15 +917,25 @@ bool session_save(Session* session, const char* path) {
   return true;
 }
 
-Session* session_open_state(const char* path, uint32_t* frame) {
-  FILE* f = fopen(path, "rb");
-  if (f == nullptr) {
-    bad("renderer state: cannot open %s", path);
-    return nullptr;
+// With no destination, read every memory record through the GPU record buffer.
+// The live renderer, GL context and frame counter stay untouched.
+static bool read_memory(FILE* f, uint8_t* dest, uint8_t* scratch, size_t n) {
+  if (dest != nullptr) return fread(dest, 1, n, f) == n;
+  while (n != 0) {
+    const size_t chunk = n < sizeof(pica::Gpu) ? n : sizeof(pica::Gpu);
+    if (fread(scratch, 1, chunk, f) != chunk) return false;
+    n -= chunk;
   }
-  Session* session = session_open();
+  return true;
+}
+
+static bool read_session(const char* path, uint32_t* frame, Session* session) {
+  FILE* f = fopen(path, "rb");
+  if (f == nullptr) return bad("renderer state: cannot open %s", path);
+  auto* scratch = session == nullptr ? new (std::nothrow) pica::Gpu : nullptr;
+  auto* processor = session == nullptr ? scratch : &session->s.gpu;
   uint8_t* gpu = static_cast<uint8_t*>(malloc(pica::Gpu::state_bytes()));
-  const char* why = session == nullptr || gpu == nullptr ? "out of memory" : nullptr;
+  const char* why = processor == nullptr || gpu == nullptr ? "out of memory" : nullptr;
   char magic[8];
   uint32_t head[2] = {};
   if (why == nullptr && (fread(magic, 1, 8, f) != 8 || fread(head, 4, 2, f) != 2 ||
@@ -940,17 +955,18 @@ Session* session_open_state(const char* path, uint32_t* frame) {
       if (!end) why = "an END record with a payload";
     } else if (type == kStateGpu) {
       if (n != pica::Gpu::state_bytes() || seen_gpu++ != 0 || fread(gpu, 1, n, f) != n ||
-          !session->s.gpu.load_state(gpu, n))
+          !processor->load_state(gpu, n))
         why = "the GPU record is not this build's or holds what no list leaves";
     } else if (type == kStateScreens) {
       if (n != 16 || seen_screens++ != 0 || fread(screens, 4, 4, f) != 4 || screens[0] > 1 || screens[2] > 1)
         why = "the SCREENS record is malformed";
     } else if (type == kStateVram || type == kStateLinear) {
       const uint32_t size = type == kStateVram ? kVramSize : kLinearSize;
-      uint8_t* mem = type == kStateVram ? session->s.vram : session->s.linear;
+      uint8_t* mem = session == nullptr ? nullptr : type == kStateVram ? session->s.vram : session->s.linear;
       uint32_t at = 0;
       if (n < 4 + kStatePage || (n - 4) % kStatePage != 0 || fread(&at, 4, 1, f) != 1 ||
-          at % kStatePage != 0 || n - 4 > size || at > size - (n - 4) || fread(mem + at, 1, n - 4, f) != n - 4)
+          at % kStatePage != 0 || n - 4 > size || at > size - (n - 4) ||
+          !read_memory(f, mem ? mem + at : nullptr, gpu, n - 4))
         why = "a memory record is malformed or lies outside its memory";
     } else {
       why = "a record of unknown type";
@@ -958,24 +974,43 @@ Session* session_open_state(const char* path, uint32_t* frame) {
   }
   if (why == nullptr && (seen_gpu != 1 || seen_screens != 1)) why = "the GPU or SCREENS record is missing";
   if (why == nullptr && fgetc(f) != EOF) why = "bytes after the END record";
+  if (why == nullptr && ferror(f)) why = "read error";
   fclose(f);
+  delete scratch;
   free(gpu);
   // Each screen loaded at the save is shown again from the same framebuffer, as load_screens()
   // placed it (its whole framebuffer inside VRAM or the linear heap).
   for (int i = 0; why == nullptr && i < 2; ++i) {
     if (screens[2 * i] == 0) continue;
-    State& s = session->s;
-    s.screen_addr[i] = screens[2 * i + 1];
-    s.screen[i] = place(s, s.screen_addr[i], kRowPixels * 3 * kRows[i]);
-    if (s.screen[i] == nullptr) why = "a screen's framebuffer lies outside VRAM and the linear heap";
+    const uint32_t addr = screens[2 * i + 1], size = kRowPixels * 3 * kRows[i];
+    if (!mapped(addr, size)) why = "a screen's framebuffer lies outside VRAM and the linear heap";
+    else if (session != nullptr) {
+      session->s.screen_addr[i] = addr;
+      session->s.screen[i] = place(session->s, addr, size);
+    }
   }
-  if (why != nullptr) {
-    bad("renderer state: %s: %s", path, why);
-    if (session != nullptr) session_close(session);
+  if (why != nullptr) return bad("renderer state: %s: %s", path, why);
+  *frame = head[1];
+  return true;
+}
+
+bool session_check_state(const char* path, uint32_t expected) {
+  uint32_t frame;
+  if (!read_session(path, &frame, nullptr)) return false;
+  return frame == expected || bad("renderer state: frame %u differs from guest frame %u", frame, expected);
+}
+
+Session* session_open_state(const char* path, uint32_t* frame) {
+  Session* session = session_open();
+  if (session == nullptr) {
+    bad("renderer state: %s: out of memory", path);
     return nullptr;
   }
-  session->next = head[1];
-  *frame = head[1];
+  if (!read_session(path, frame, session)) {
+    session_close(session);
+    return nullptr;
+  }
+  session->next = *frame;
   return session;
 }
 
