@@ -928,6 +928,31 @@ to the first refresh it could reach, and 83.18 % were on time (762 late, 749 ear
 by its distance in guest VBlanks, as on the Plus (`queue_spacing`), the same replay gave 99.47 and
 99.53 % (35 and 33 late), and the top 99.79 % both times, with no silence.
 
+#### The RG DS at 60 (2026-12-20)
+
+The maintainer played `main` (37f03dc) there with the 100 % save and 60 pictures for 5 minutes: sound and
+picture stuttered, no picture error. The recording of that run, replayed (`--ei profile 1`, one replay each,
+seconds 20 to the end; the played run itself lost 1.90 s of sound):
+
+| | 60, vertex data kept | 60, copying | 30, vertex data kept |
+| --- | --- | --- | --- |
+| silence | 3.56 s | 2.20 s | 0.05 s |
+| top pictures on time | 97.42 % | 97.74 % | 99.17 % |
+| top pictures late | 275 | 205 | 39 |
+| render thread busy, ms a second | 643 | 644 | 436 |
+| the same, mean of the eight busiest seconds | 827 | 837 | 708 |
+| steps with a picture in between | 63 % | 54 % | none |
+
+So the pictures in between are the cause. From second 160 on the scene has 8000 to 17000 draws a second with
+them, and the game falls to 45 to 58 VBlanks a second. Two threads are at their limit there: the render thread
+at 70 to 84 % CPU with the rest of its second blocked, and in the worst 100 frames the guest, whose own work
+takes 17 to 20 ms a VBlank against 13 to 15 ms at 30. The clock stayed at 1992 MHz, at 71 °C or less. Nothing
+points to the GPU, but its time was not recorded.
+
+The rule that leaves pictures in between out comes too late there. The render thread never had 90 % CPU over
+a second, and four of five times the rule acts the frame queue is already full. The table does not show that
+keeping the vertex data costs sound: the played run kept it too and lost less than the replay that copies.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out
