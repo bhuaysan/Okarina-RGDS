@@ -1,0 +1,15 @@
+Okarina RGDS is GPL-3.0-or-later. See the accompanying LICENSE.
+
+Android runtime components (NDK 27.2.12479018)
+
+The game template contains liboot3d.so and two standalone guests,
+libguest.so and libguest64.so. The builder includes the template and
+liboot3dbuilder.so. Both JNI libraries link the C++ runtime statically.
+The Plus package carries the same 32-bit libguest.so.
+
+The standalone guests include Android's Bionic C and math runtime.
+The NDK builds also use LLVM runtime code (libc++, libc++abi, compiler-rt
+and unwinding support). The following NDK sysroot and LLVM notices
+include the BSD and other upstream attributions and the Apache License
+with LLVM exceptions. These are aggregate notices. Some entries cover
+tools or libraries that are not in the binaries.

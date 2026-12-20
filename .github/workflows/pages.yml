@@ -33,6 +33,12 @@ jobs:
           mkdir -p build/pages/apk build/pages/plus
           gh api "repos/$REPO/releases" > build/pages/releases.json
           tag=$(python3 -c 'import json,sys; print(next(r["tag_name"] for r in json.load(open(sys.argv[1])) if not r.get("draft")))' build/pages/releases.json)
+          # A manual deployment can run from a newer checkout than the binaries.
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --depth=1 origin "refs/tags/$tag"
+          for path in LICENSE app/build.sh builder-apk/build.sh tools/linux/build.sh tools/linux/package.sh; do
+            git cat-file -e "FETCH_HEAD:$path"
+          done
           gh release download "$tag" --repo "$REPO" --pattern '*.apk' --dir build/pages/apk
           gh release download "$tag" --repo "$REPO" --pattern 'Okarina.sh' --dir build/pages/plus
           python3 tools/site-release-json.py --repo "$REPO" --releases build/pages/releases.json \

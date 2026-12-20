@@ -52,6 +52,22 @@ css = (ROOT / "site/style.css").read_text()
 check(all(f'url("images/forest-{n}.webp")' in css for n in ("back", "mid", "near")),
       "site: the stylesheet names each forest layer by the path it is copied to")
 
+# Render an older tag too, independently of the checkout that runs the renderer.
+for release in GOOD["releases"]:
+    tag = release["tag"]
+    target = work / tag
+    result = run({**GOOD, "releases": [release]}, target)
+    rendered = (target / "index.html").read_text() if result.returncode == 0 else ""
+    base = "https://github.com/" + GOOD["repo"]
+    source = f'data-release-href="source" href="{base}/tree/{tag}"'
+    for asset in (GOOD["file"], GOOD["plus"]["file"]):
+        link = f'href="{base}/releases/download/{tag}/{asset}"'
+        after_download = rendered.partition(link)[2].partition("</a>")[2].lstrip()
+        check(after_download.startswith(f'<a class="quiet-link" {source}'),
+              f"{asset} has adjacent sources for {tag}")
+    check(rendered.count(source) == 4 and f'href="{base}/blob/{tag}/LICENSE"' in rendered
+          and "/main/" not in rendered, f"all source and licence links follow {tag}")
+
 bad_cases = {
     "a short hash": {**GOOD, "sha256": "ab"},
     "no releases": {**GOOD, "releases": []},

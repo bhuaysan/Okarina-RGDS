@@ -28,6 +28,8 @@ before you delete that folder). Delete Okarina.sh from roms/3ds as well, or
 start it again to put Okarina back.
 
 Where things are:
+  /data/okarina/LICENSE        the GNU GPL
+  /data/okarina/THIRD-PARTY.txt   runtime library notices
   /data/okarina/<build>/save   your saves (<build> names your game's version)
   /data/okarina/logs           the log of the last two starts; if the game does
                                not start, its last lines say why

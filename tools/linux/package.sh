@@ -1,9 +1,9 @@
 #!/bin/sh
-# The BananaOS release (ROADMAP item 167, D65): build/linux-release/Okarina.sh - one file the
+# The BananaOS release: build/linux-release/Okarina.sh - one file the
 # player copies into /data/roms/3ds - and README.txt beside it (the release text; the same file is
 # inside). Okarina.sh is tools/linux/banana/Okarina.sh with VERSION, SUM and SKIP filled in and a
 # gzip'd tar appended holding exactly okarina-linux, okarina-import, libguest.so (the NDK guest,
-# build/guest/guest), run.sh, pick.sh, install.sh, README.txt and VERSION. No game data: the
+# build/guest/guest), run.sh, pick.sh, install.sh, README.txt, LICENSE, THIRD-PARTY.txt and VERSION. No game data: the
 # player's dump stays theirs, the import makes the rest on the card. Each file is checked for its
 # kind (the two programs AArch64 ELF, the guest 32-bit ARM ELF, the rest text), nothing else is
 # packed. The tar is made the same way each time (names in order, owner 0, mtime 0, gzip -n), so
@@ -59,13 +59,16 @@ for f in $scripts Okarina.sh; do
 done
 rm -rf "$out"
 mkdir -p "$out/.stage"
-st="$out/.stage"
+st=$(cd "$out/.stage" && pwd)
 cp "$bin/okarina-linux" "$bin/okarina-import" "$st/"
 cp "$guest" "$st/libguest.so"
 for f in $scripts; do cp "$here/tools/linux/banana/$f" "$st/"; done
-files="okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt"
+(cd "$here" && sh tools/package-licenses.sh plus "$st")
+need "$st/LICENSE" text
+need "$st/THIRD-PARTY.txt" text
+files="okarina-linux okarina-import libguest.so $scripts LICENSE THIRD-PARTY.txt"
 chmod 755 "$st/okarina-linux" "$st/okarina-import" "$st/libguest.so" "$st/run.sh" "$st/pick.sh" "$st/install.sh"
-chmod 644 "$st/README.txt"
+chmod 644 "$st/README.txt" "$st/LICENSE" "$st/THIRD-PARTY.txt"
 name=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
 hash=$(cd "$st" && sha256sum $files | sha256sum | cut -c 1-12)
 version="$name $hash"

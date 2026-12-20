@@ -191,3 +191,22 @@ More information: [docs/development.md](docs/development.md). How the port works
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+Open the builder APK or the game template as a ZIP and look in
+`assets/licenses/` for `LICENSE` and `THIRD-PARTY.txt`. On the Plus both files
+are in `/data/okarina/` after installation.
+
+- [Android runtime notices](licenses/Android.txt) apply to the template, the
+  builder (including its embedded template) and the Plus guest. Packaging
+  copies the NDK's `sysroot/NOTICE` and LLVM `NOTICE` from
+  `toolchains/llvm/prebuilt/linux-x86_64/`. Keep the build NDK available
+  when packaging prebuilt programs with `tools/linux/package.sh --bin`.
+- The Plus also includes [GCC runtime notices](licenses/Plus.txt) and the
+  [runtime library exception](licenses/GCC-exception.txt). BananaOS provides
+  glibc, EGL, GLES, GBM, DRM and ALSA dynamically. Android provides its
+  platform APIs. Neither package ships these system libraries.
+
+For the matching build scripts and sources, follow the source link next
+to the download or check out the release tag. Only the game-free builder
+and Plus installer are release downloads. Keep locally generated game APKs
+private.

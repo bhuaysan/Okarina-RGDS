@@ -7,8 +7,8 @@
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
 #        sh app/build.sh --template [--version-code N] <out-dir>
-# The template for the APK builder and the release shell (ROADMAP items 138 and 144,
-# docs/builder.md): package dev.okarina.game, not debuggable, without the synthetic program,
+# The template for the APK builder and the release shell (docs/builder.md): package dev.okarina.game,
+# not debuggable, without the synthetic program,
 # unsigned and zipaligned, with assets/template.json. The builder adds assets/game/ and
 # assets/settings.properties and signs; `oot3d-builder shell` signs it as it is (the release
 # shell, which imports the ROM on the device). N is the APK's versionCode (default 1): a shell
@@ -60,11 +60,11 @@ if [ "$TEMPLATE" -eq 0 ]; then
 fi
 
 # The native library: every runtime/pica source, the replay's GL half without its two programs
-# (headless egl.cpp only links), the app, and romtool's core for the import (ROADMAP item 144:
-# romtool.cpp without its main, romcore.h). --no-undefined: a source missing here fails the build,
+# (headless egl.cpp only links), the app, and romtool's core for the import
+# (romtool.cpp without its main, romcore.h). --no-undefined: a missing source fails the build,
 # not the library's load on the device.
 PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
-# ROADMAP item 158 (D59, owner 2026-12-09): the mode follows the build, nothing else. Every
+# The mode follows the build, nothing else. Every
 # release build (the template, so every app the builder makes from it) is the player's mode - a
 # renderer's draw STOP is left out and the game plays on (app/jni/app.cpp) - with no switch to
 # turn it off; the developer build keeps the hard STOP, as every host tool does.
@@ -89,7 +89,7 @@ MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.okarina.app.Main, which the native library's
-  # symbols name), and no debuggable flag. Only Main is a launcher entry (ROADMAP D58: the
+  # symbols name), and no debuggable flag. Only Main is a launcher entry (the
   # builder and the game); SettingsScreen stays exported and is opened from the builder.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.okarina.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
@@ -145,6 +145,7 @@ cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 # The app's own screens' background (docs/builder.md "The look on the device"): the light stone,
 # made from builder/oot3d_builder/stone.jpg (the one-off script that made it is in the git history). Both builds carry it.
+sh tools/package-licenses.sh android "$OUT/apk/assets/licenses"
 mkdir -p "$OUT/apk/assets/ui"
 cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
 if [ "$TEMPLATE" -eq 1 ]; then

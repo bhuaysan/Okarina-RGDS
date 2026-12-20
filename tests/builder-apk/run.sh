@@ -183,6 +183,16 @@ fi
 # Use a private copy of the build script with a disposable pin. The real release
 # pin must reject this same key. Never read a developer's signing configuration.
 unset BUILDER_KEYSTORE BUILDER_KEY_ALIAS BUILDER_STORE_PASS_FILE BUILDER_KEY_PASS_FILE
+if sh builder-apk/build.sh "$W/in/template-game.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'FAIL template contains game data' "$W/r.txt"; then
+  echo "FAIL: builder packaging must reject a game APK before signing"; fail=1
+fi
+cp "$W/in/template.apk" "$W/unlicensed.apk"
+zip -qd "$W/unlicensed.apk" assets/licenses/THIRD-PARTY.txt
+if sh builder-apk/build.sh "$W/unlicensed.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'FAIL missing or empty assets/licenses/THIRD-PARTY.txt' "$W/r.txt"; then
+  echo "FAIL: builder packaging must reject missing template notices"; fail=1
+fi
 S=$(realpath "$W")/signing
 mkdir -p "$S/home-a" "$S/home-b"
 export ANDROID_SDK="$SDK"
@@ -200,7 +210,7 @@ keytool -genkeypair -keystore "$BUILDER_KEYSTORE" -alias test -storepass:file "$
 keytool -exportcert -keystore "$BUILDER_KEYSTORE" -alias test -storepass:file "$S/password" -file "$S/cert.der"
 pin=$(sha256sum "$S/cert.der" | cut -d' ' -f1)
 cp -R builder-apk "$S/"
-ln -s "$PWD/app" "$PWD/romtool" "$S/"
+ln -s "$PWD/app" "$PWD/romtool" "$PWD/LICENSE" "$PWD/licenses" "$PWD/tools" "$S/"
 sed -i "s/^RELEASE_SHA256=.*/RELEASE_SHA256=$pin/" "$S/builder-apk/build.sh"
 release_fixture() {
   sh "$S/builder-apk/build.sh" "$W/in/template.apk" "$(realpath -m "$1")"
@@ -223,6 +233,9 @@ if release_fixture "$A" >"$W/ba.txt" 2>&1 &&
    [ "$(certificate "$A/oot3d-builder-debug.apk")" != "$pin" ] &&
    tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS '; then
   echo "ok:   two clean release profiles use the pinned certificate, debug signs separately"
+  if ! python3 -I tests/app/check-licenses.py "$A/oot3d-builder.apk" "$A/oot3d-builder-debug.apk"; then
+    echo "FAIL: builder APK license bundle"; fail=1
+  fi
   verify "the release builder APK" "$A/oot3d-builder.apk"
   verify "the debug builder APK" "$A/oot3d-builder-debug.apk"
   if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.okarina.builder'" &&

@@ -29,12 +29,18 @@ SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-34/android.jar
 
-# The template's package must be the one this kind of builder builds (GameTarget); the core checks
-# it again before every build, this only refuses a builder that could never build.
+# The builder distributes the template unchanged. Check its package (GameTarget)
+# and reject game assets or missing notices before signing the outer APK.
 if [ "$DEBUG" -eq 1 ]; then WANT=dev.okarina.s36game; NAME=oot3d-builder-debug; else WANT=dev.okarina.game; NAME=oot3d-builder; fi
 HAVE=$(python3 -I -c 'import json, sys, zipfile
-print(json.loads(zipfile.ZipFile(sys.argv[1]).read("assets/template.json"))["package"])' "$TPL" 2>/dev/null) ||
-  { echo "BUILDER APK: FAIL $TPL is no game template (no assets/template.json)"; exit 1; }
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    if any(name.startswith("assets/game/") for name in apk.namelist()):
+        sys.exit("BUILDER APK: FAIL template contains game data")
+    for name in ("assets/licenses/LICENSE", "assets/licenses/THIRD-PARTY.txt"):
+        if name not in apk.namelist() or not apk.getinfo(name).file_size:
+            sys.exit("BUILDER APK: FAIL missing or empty " + name)
+    print(json.loads(apk.read("assets/template.json"))["package"])' "$TPL") ||
+  fail "$TPL is not a game-free template with licenses"
 [ "$HAVE" = "$WANT" ] ||
   { echo "BUILDER APK: FAIL the template is $HAVE's; a $( [ "$DEBUG" -eq 1 ] && echo debug || echo release) builder builds only $WANT"; exit 1; }
 
@@ -74,10 +80,11 @@ find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --lib 
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$TPL" "$OUT/apk/assets/template.apk"
 # The screens' ground, as app/build.sh carries it (Look.STONE).
+sh tools/package-licenses.sh android "$OUT/apk/assets/licenses"
 mkdir -p "$OUT/apk/assets/ui"
 cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex lib/arm64-v8a/liboot3dbuilder.so assets/ui/stone-light.jpg &&
+(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex lib/arm64-v8a/liboot3dbuilder.so assets/ui/stone-light.jpg assets/licenses/LICENSE assets/licenses/THIRD-PARTY.txt &&
   zip -q -0 ../unsigned.apk assets/template.apk)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 

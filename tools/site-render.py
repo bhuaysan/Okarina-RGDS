@@ -85,8 +85,8 @@ def render(page, rel):
         "plusdownload": f"{gh}/releases/download/{latest['tag']}/{plus['file']}",
         "notes": f"{gh}/releases/tag/{latest['tag']}",
         "all": f"{gh}/releases",
-        "repo": gh,
-        "license": f"{gh}/blob/main/LICENSE",
+        "source": f"{gh}/tree/{latest['tag']}",
+        "license": f"{gh}/blob/{latest['tag']}/LICENSE",
     }
 
     def put_text(m):

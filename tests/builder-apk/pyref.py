@@ -34,6 +34,7 @@ sys.path.insert(0, os.environ.get("BUILDER") or str(Path(__file__).resolve().par
 from oot3d_builder import apk, keys, sign  # noqa: E402
 
 CHUNK = 1 << 20
+NOTICES = {"assets/licenses/LICENSE": b"fixture GPL", "assets/licenses/THIRD-PARTY.txt": b"fixture notices"}
 
 
 def write_zip(path, entries):
@@ -91,6 +92,8 @@ def template(path: Path, meta=None, extra=None, descriptors=False) -> None:
             z.writestr(ICON, b"\x89PNG\r\n\x1a\nplaceholder of the synthetic template", zipfile.ZIP_STORED)
             z.writestr("assets/template.json", json.dumps(META if meta is None else meta) + "\n",
                        zipfile.ZIP_DEFLATED)
+            for name, data in NOTICES.items():
+                z.writestr(name, data, zipfile.ZIP_DEFLATED)
             for name, data, method in extra or ():
                 z.writestr(name, data, method)
 
@@ -256,7 +259,7 @@ def check(a) -> int:
     off, size = int(off, 0), int(size, 0)
     raw = Path(out).read_bytes()
     z = zipfile.ZipFile(out)
-    bad = []
+    bad = [name for name, data in NOTICES.items() if z.read(name) != data]
     r = z.getinfo(apk.ROMFS_NAME)
     n, m = struct.unpack_from("<HH", raw, r.header_offset + 26)
     start = r.header_offset + 30 + n + m

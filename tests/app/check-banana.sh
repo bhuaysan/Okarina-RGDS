@@ -166,8 +166,17 @@ sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstal
 cmp -s "$U/systems.conf" "$T/u7b" && ok "uninstall gives back a pick with backslashes as it was" || no "uninstall backslash pick: $(cat "$U/systems.conf")"
 sh "$B/install.sh" --uninstall "$K/none/systems.conf" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && [ ! -e "$K/none" ] && ok "uninstall with no systems.conf changes nothing" || no "uninstall without a file: rc $rc"
-# package.sh: Okarina.sh and README.txt only; the payload exactly the seven files and VERSION,
+# package.sh: Okarina.sh and README.txt only; the payload exactly the nine files and VERSION,
 # whatever else lies beside the programs; the same files give the same Okarina.sh.
+# Keep this synthetic packaging check runnable on hosts without the NDK.
+sdk=${ANDROID_SDK:-$HOME/Tools/android-sdk}
+if [ ! -d "${ANDROID_NDK:-$sdk/ndk/27.2.12479018}" ]; then
+  export ANDROID_NDK="$T/ndk"
+  llvm=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64
+  mkdir -p "$llvm/sysroot"
+  echo toolchain >"$llvm/NOTICE"
+  echo sysroot >"$llvm/sysroot/NOTICE"
+fi
 P="$T/bin"; mkdir -p "$P"
 python3 -c '
 import sys
@@ -179,9 +188,9 @@ names=$(cd "$T/pkg" 2>/dev/null && LC_ALL=C ls -A | tr '\n' '|')
 skip() { sed -n 's/^SKIP=\([0-9]*\) *$/\1/p' "$1" | head -n 1; }
 vers() { sed -n "s/^VERSION='\\(.*\\)'\$/\\1/p" "$1" | head -n 1; }
 list=$(tail -c +$(($(skip "$T/pkg/Okarina.sh") + 1)) "$T/pkg/Okarina.sh" | tar -tzf - | tr '\n' '|')
-[ "$names" = "Okarina.sh|README.txt|" ] && [ "$list" = "okarina-linux|okarina-import|libguest.so|run.sh|pick.sh|install.sh|README.txt|VERSION|" ] &&
+[ "$names" = "Okarina.sh|README.txt|" ] && [ "$list" = "okarina-linux|okarina-import|libguest.so|run.sh|pick.sh|install.sh|README.txt|LICENSE|THIRD-PARTY.txt|VERSION|" ] &&
   cmp -s "$T/pkg/README.txt" tools/linux/banana/README.txt \
-  && ok "package makes Okarina.sh and README.txt; the payload is the two programs, the guest, three scripts, README.txt and VERSION (no .cci, code.elf or RomFS)" || no "package: '$names' '$list' $(cat "$T/pe")"
+  && ok "package makes Okarina.sh and README.txt; the payload is the two programs, the guest, three scripts, README.txt, licenses and VERSION (no .cci, code.elf or RomFS)" || no "package: '$names' '$list' $(cat "$T/pe")"
 cp "$T/pkg/Okarina.sh" "$T/A.sh"; mkdir -p "$T/relA"; cp "$P/okarina-linux" "$P/okarina-import" "$T/relA/"; cp "$P/guest" "$T/relA/libguest.so"
 sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>&1
 cmp -s "$T/A.sh" "$T/pkg/Okarina.sh" && ok "the same files packed twice give the same Okarina.sh" || no "package is not repeatable"
@@ -201,7 +210,7 @@ W="$K/card"; O="$W/okarina"; WC="$W/banana/systems.conf"
 mkdir -p "$W/banana" "$W/bin" "$O/0123abcd/save" "$O/0123abcd/mesa-cache" "$O/mesa-cache" "$O/app-shader-cache" "$O/logs"
 printf '[3ds]\next = sh\n' >"$WC.default"; printf '[gba]\nperf = balanced\n' >"$WC"; cp "$WC" "$T/conf0"
 echo save >"$O/0123abcd/save/system.dat"; echo m >"$O/0123abcd/mesa-cache/x"; echo m >"$O/mesa-cache/y"; echo s >"$O/app-shader-cache/z"
-echo old >"$O/logs/okarina-1.log"; echo old317 >"$O/Install Okarina.sh"
+echo old >"$O/logs/okarina-1.log"; echo old >"$O/Install Okarina.sh"
 mkdir -p "$O/.okarina-part"; echo junk >"$O/.okarina-part/okarina-linux"
 keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/okarina-1.log -type f | LC_ALL=C sort | xargs md5sum); }
 keep >"$T/keep0"
@@ -214,6 +223,7 @@ start() { rm -f "$W/said" "$W/restart"; bg=$( (cd / && OKARINA_DIR="$O" OKARINA_
 is() {  # is REL VERSION: the card's programs are release REL's
   for f in okarina-linux okarina-import libguest.so; do cmp -s "$T/$1/$f" "$O/$f" || return 1; done
   for f in run.sh pick.sh install.sh README.txt; do cmp -s "tools/linux/banana/$f" "$O/$f" || return 1; done
+  python3 -I tests/app/check-licenses.py "$O" || return 1
   [ "$(cat "$O/VERSION")" = "$2" ]
 }
 nres() { [ -f "$W/restart" ] && wc -l <"$W/restart" | tr -d ' ' || echo 0; }
@@ -251,7 +261,7 @@ start "$T/Bcut.sh"; rc=$?
   && ok "a cut-short Okarina.sh changes nothing, says so on the panels and in install.log" || no "cut short: rc $rc $(cat "$W/out")"
 STUB_KEY=y start "$T/A.sh"; rc=$?
 printf '[gba]\nperf = balanced\n\n[3ds]\n' >"$T/conf2"
-gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt VERSION; do [ -e "$O/$f" ] && gone=0; done
+gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt LICENSE THIRD-PARTY.txt VERSION; do [ -e "$O/$f" ] && gone=0; done
 [ "$rc" = 0 ] && [ "$gone" = 1 ] && cmp -s "$WC" "$T/conf2" && [ ! -e "$WC.okarina-state" ] && [ "$(nres)" = 1 ] && grep -q "^Okarina is uninstalled" "$W/said" &&
   keep | cmp -s - "$T/keep0" && tail -n 1 "$O/logs/install.log" | grep -q "uninstalled: install: Okarina's lines taken out" \
   && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc restart $(nres) $(cat "$W/out") $(tr '\n' '|' <"$WC")"
@@ -273,6 +283,8 @@ chmod 755 "$W/banana"
 [ "$rc" = 1 ] && is relA "$VA" && [ -f "$O/pick.sh" ] && cmp -s "$WC" "$T/conf3" && tail -n 1 "$O/logs/install.log" | grep -q "not uninstalled" && keep | cmp -s - "$T/keep0" \
   && ok "an uninstall that cannot take Okarina's lines out of systems.conf keeps the programs the shelf line still points at" || no "failing uninstall: rc $rc $(cat "$W/out")"
 fi
+rm -f "$O/THIRD-PARTY.txt"
+start "$T/A.sh" && is relA "$VA" && ok "a missing notice is restored" || no "notice repair"
 rm -f "$O/libguest.so"
 start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && grep -q "is installed" "$W/said" && ! grep -q "Y: uninstall" "$W/said" \
