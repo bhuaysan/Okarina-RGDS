@@ -29,6 +29,7 @@
 
 #include "../guest/ranges.h"
 #include "../shared/boundary.h"
+#include "../shared/state_dir.h"
 #include "interp.h"
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -531,13 +532,8 @@ void remove_files(const char* dir) {
 // A save writes this empty file first into <dir>.tmp, so every directory it made has it. A
 // directory is removed (a killed save's <dir>.tmp, the old state swapped out by the rename) only
 // when it holds the marker: anything else at those names is not the save's to delete.
-constexpr char kMarker[] = "OOT3DSST";
-bool has_marker(const char* dir) {
-  char path[4200];
-  snprintf(path, sizeof path, "%s/%s", dir, kMarker);
-  struct stat st;
-  return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
+using state_dir::has_marker;
+using state_dir::kMarker;
 
 void remove_dir(const char* dir) {   // what a save puts into a directory, then the directory
   char path[4200];
@@ -746,13 +742,9 @@ bool exchange_forced_off() {
 bool no_exchange(int err) { return err == EINVAL || err == ENOSYS || err == EOPNOTSUPP; }
 
 void recover_old(const char* dir) {
-  char old[4200];
-  snprintf(old, sizeof old, "%s.old", dir);
-  struct stat st;
-  if (lstat(dir, &st) != 0 && errno == ENOENT && has_marker(old) && rename(old, dir) == 0) {
-    fprintf(stderr, "guest: STATE %s put back from %s (a save was killed between its renames)\n",
-            dir, old);
-  }
+  if (state_dir::recover_old(dir))
+    fprintf(stderr, "guest: STATE %s put back from %s.old (a save was killed between its renames)\n",
+            dir, dir);
 }
 
 // `bytes` of the shared memory, from `at`, into the new file `path`, written through.

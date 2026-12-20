@@ -90,6 +90,7 @@
 #include "profile.h"
 #include "replay.h"
 #include "state_part.h"
+#include "state_slot.h"
 #include "targets.h"
 #include "app_log.h"
 #include "ledger.h"
@@ -2529,7 +2530,7 @@ void menu_apply(const menu::State& s) {
 }
 
 // What the menu shows of the run: the clock, the battery, the slots and the info page.
-void menu_view(const Run& r, const Screen* screen, menu::View* v) {
+void menu_view(const Run& r, const Screen* screen, menu::View* v, StateSlot* slots) {
   *v = menu::View();
   const time_t now = time(nullptr);
   struct tm tm;
@@ -2543,11 +2544,8 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   v->boots = g_opt.interp_offer ? int(g_boots_word.load()) : int(boundary::kBootsUnavailable);
   v->language_auto = menu::language_of(g_menu.region, g_opt.language);
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
-    char dir[1300];
-    struct stat st;
-    snprintf(dir, sizeof dir, "%s/slot%d", r.states, i + 1);
-    if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode) && localtime_r(&st.st_mtime, &tm) != nullptr)
-      strftime(v->slot[i], sizeof v->slot[i], "%m-%d %H:%M", &tm);
+    slots[i] = StateSlot::find(r.states, i + 1);
+    slots[i].date(v->slot[i], sizeof v->slot[i]);
   }
   int n = 0;
   char version[40] = "";
@@ -2645,9 +2643,11 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   bool dirty = true, shot = false, saving = false;
   char clock_shown[sizeof(menu::View::clock)] = "";
   menu::View v;
-  menu_view(r, screen, &v);
+  StateSlot slots[menu::kSlots];
+  menu_view(r, screen, &v, slots);
   state_picture::Picture picture;  // slot picture_slot's, read when the menu first shows it
   int picture_slot = 0;
+  StateSlot shown;
   while (!g_quit && s.open) {
     MenuInput k;
     while (s.open && !saving && menu_pop(&k)) {
@@ -2664,10 +2664,8 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
           saving = true;  // below, once the top screen's picture is kept for the slot
           break;
         case menu::kLoad: {
-          char dir[1300];
-          struct stat st;
-          snprintf(dir, sizeof dir, "%s/slot%d", r.states, s.slot);
-          if (r.states[0] != '\0' && stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+          // state_step waits for a pending save and sends the primary name to the guest.
+          if (StateSlot::find(r.states, s.slot).source != state_dir::kMissing) {
             *state = boundary::kStateLoad | uint32_t(s.slot) << 8;
             s.open = false;
           } else {
@@ -2694,13 +2692,14 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
       }
     }
     if (!s.open) break;
-    menu_view(r, screen, &v);
-    if ((s.sel == menu::kSaveState || s.sel == menu::kLoadState) && picture_slot != s.slot) {
-      char path[1300];
-      snprintf(path, sizeof path, "%s/slot%d/%s", r.states, s.slot, state_picture::kFile);
-      picture.clear();
-      if (r.states[0] != '\0') state_picture::read(path, &picture);
+    menu_view(r, screen, &v, slots);
+    const StateSlot& slot = slots[s.slot - 1];
+    if ((s.sel == menu::kSaveState || s.sel == menu::kLoadState) &&
+        (picture_slot != s.slot || shown.source != slot.source || shown.inode != slot.inode)) {
+      slot.preview(r.states, s.slot, &picture);
+      shown = slot;
       picture_slot = s.slot;
+      dirty = true;
     }
     v.picture = picture.empty() ? nullptr : &picture;
     if (strcmp(v.clock, clock_shown) != 0) dirty = true;
@@ -4076,7 +4075,14 @@ bool wait_for_load() {
     if (want == boundary::kStateSave) note("save refused: the run has ended, no game to save");
     if (want == boundary::kStateLoad) {
       struct stat st;
-      if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+      // finish() has reaped the writer. The app needs renderer.bin before the next guest starts.
+      const auto source = state_dir::find(dir, &st);
+      if (source == state_dir::kPrimary) return true;
+      if (source == state_dir::kBackup) {
+        if (state_dir::recover_old(dir)) return true;
+        note("load refused: cannot restore %s.old: %s", dir, strerror(errno));
+        continue;
+      }
       note("load refused: no state saved in %s", dir);
     }
     struct timespec t = {0, 20000000};

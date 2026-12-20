@@ -291,6 +291,7 @@
 #include "blit.h"
 #include "fake.h"
 #include "menu.h"
+#include "state_slot.h"
 #include "ontime.h"  // ROADMAP item 147: the LATE lines' causes
 #include "queue_phase.h"  // ROADMAP item 111 (a)
 #include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
@@ -4605,7 +4606,57 @@ int main(int argc, char** argv) {
     check(fake::log_wait(want, 5000, from) != nullptr, "the chord did not save");
     snprintf(f, sizeof f, "%s/states/quick/picture.ppm", g_files);
     check(access(f, F_OK) != 0, "a chord's state got a picture");
-    const char* end = fake::log_wait("END ", 8000);
+    // Stop between the two renames, first with a picture, then without one.
+    char root[1220], dir[1400], old[1400];
+    snprintf(root, sizeof root, "%s/states", g_files);
+    snprintf(dir, sizeof dir, "%s/slot1", root);
+    snprintf(old, sizeof old, "%s/slot1.old", root);
+    snprintf(f, sizeof f, "%s/slot1/OOT3DSST", root);
+    put_file(f, "");
+    check(mkdir(old, 0700) == 0, "cannot make competing directory");
+    snprintf(f, sizeof f, "%s/slot1.old/OOT3DSST", root);
+    put_file(f, "");
+    check(StateSlot::find(root, 1).source == state_dir::kPrimary && !state_dir::recover_old(dir),
+          "backup took precedence over slot1");
+    check(unlink(f) == 0 && rmdir(old) == 0, "competing directory changed");
+    for (bool preview : {true, false}) {
+      if (!preview) {
+        snprintf(f, sizeof f, "%s/slot1/picture.ppm", root);
+        check(unlink(f) == 0, "cannot remove picture");
+      }
+      check(rename(dir, old) == 0, "cannot stage interrupted save");
+      snprintf(f, sizeof f, "%s/slot1.old/OOT3DSST", root);
+      check(unlink(f) == 0 && mkdir(f, 0700) == 0, "cannot stage irregular marker");
+      check(StateSlot::find(root, 1).source == state_dir::kMissing && !state_dir::recover_old(dir),
+            "accepted a directory as marker");
+      check(rmdir(f) == 0 && StateSlot::find(root, 1).source == state_dir::kMissing,
+            "accepted unmarked backup");
+      put_file(f, "");
+      const auto slot = StateSlot::find(root, 1);
+      struct stat st;
+      check(slot.source == state_dir::kBackup && stat(old, &st) == 0 && slot.saved == st.st_mtime,
+            "wrong backup date");
+      char date[20], expected[20];
+      struct tm tm;
+      slot.date(date, sizeof date);
+      check(localtime_r(&st.st_mtime, &tm) && strftime(expected, sizeof expected, "%m-%d %H:%M", &tm) &&
+                strcmp(date, expected) == 0, "menu date does not match the backup");
+      slot.preview(root, 1, &p);
+      check(preview ? p.w == 480 && p.h == 288 : p.empty(), "wrong backup picture");
+      from = fake::log_count();
+      menu();
+      check(fake::log_wait("MENU opened", 2000, from) != nullptr, "no menu for load");
+      for (int i = 0; i < 2; ++i) { pad(0x80); pad(0); }
+      check(access(dir, F_OK) != 0 && access(old, F_OK) == 0, "menu moved a writer's backup");
+      pad(1);
+      pad(0);
+      int line = 0;
+      check(fake::log_wait("guest started:", 5000, from, &line) &&
+                fake::log_wait("first frame shown", 5000, line), "menu did not restart from backup");
+      check(access(dir, F_OK) == 0 && access(old, F_OK) != 0, "guest did not restore slot1");
+      from = line;
+    }
+    const char* end = fake::log_wait("END ", 8000, from + 1);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
   } else if (strcmp(g_case, "menu-quit") == 0) {
     Args a;
@@ -5047,6 +5098,12 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 200 && (n = note()) == nullptr; ++i) usleep(10000);
     check(n != nullptr && strncmp(n, "save refused: the run has ended", 31) == 0,
           "a save after the end was not refused by note");
+    char quick[1400], backup[1400];
+    snprintf(quick, sizeof quick, "%s/states/quick", g_files);
+    snprintf(backup, sizeof backup, "%s/states/quick.old", g_files);
+    snprintf(want, sizeof want, "%s/states/quick/OOT3DSST", g_files);
+    put_file(want, "");
+    check(rename(quick, backup) == 0, "cannot stage interrupted quicksave");
     const int from = fake::log_count();
     pad(4);
     chord();

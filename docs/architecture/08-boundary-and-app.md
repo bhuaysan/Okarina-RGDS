@@ -579,7 +579,12 @@ RG DS Plus"). The end of a run waits for the thread.
 
 The rename makes the save atomic: a kill during a save leaves the old state or none, never a
 partial one. On Android's shared storage, `renameat2` with `RENAME_EXCHANGE` fails with
-`EINVAL`, so there the guest process renames through `<dir>.old`. Before the copies, a quicksave in shared storage
+`EINVAL`, so there the guest process renames through `<dir>.old`. If the primary name is missing, the menu reads the date and optional picture
+from a backup with a regular `OOT3DSST` marker. It sends the primary name after any pending save
+finishes, so only the guest restores the backup during play. After the guest exits, the app itself
+restores a quick state on request before opening `renderer.bin`.
+
+Before the copies, a quicksave in shared storage
 held the game for 1.78-1.88 s on the RG DS, against 1.09 s in private storage. On the RG DDS it was
 0.38-0.56 s, against 0.23-0.38 s (2026-12-19, `docs/savestate.md`).
 

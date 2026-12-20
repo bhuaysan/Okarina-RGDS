@@ -55,6 +55,7 @@
 #include <unistd.h>
 
 #include "../../runtime/shared/boundary.h"
+#include "../../runtime/shared/state_dir.h"
 
 namespace {
 void* sleeper(void*) {
@@ -69,7 +70,7 @@ bool is_file(const char* dir, const char* name) {
 }
 void remove_state(const char* dir) {
   char p[1200];
-  for (const char* n : {"fake.txt", "renderer.bin", "renderer.bin.tmp", "picture.ppm"}) {
+  for (const char* n : {"fake.txt", "renderer.bin", "renderer.bin.tmp", "picture.ppm", state_dir::kMarker}) {
     snprintf(p, sizeof p, "%s/%s", dir, n);
     unlink(p);
   }
@@ -196,6 +197,7 @@ int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse,
     boundary::answer_state(m, w, boundary::kStateSaved);
     return 0;
   }
+  state_dir::recover_old(dir);
   char path[1024];
   snprintf(path, sizeof path, "%s/fake.txt", dir);
   FILE* f = fopen(path, "r");
