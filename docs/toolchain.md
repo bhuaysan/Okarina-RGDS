@@ -46,6 +46,48 @@ underaligned"); `androideabi34` works.
 The app's native library and its APK are built by `sh app/build.sh <out-dir>`: the NDK's
 `clang++` called directly, no Gradle and no CMake toolchain file.
 
+### Signing the Android builder
+
+The default `builder-apk/build.sh` command builds a release. Its certificate must
+match the SHA-256 digest in the script. Keep the keystore, both password files
+and their backups outside the checkout. Restrict access to the release account.
+Use separate files with one password line each, even if both passwords are the
+same. Only paths and the alias belong in the environment. Never paste passwords
+or private keys into commands, logs or issues.
+
+```sh
+export BUILDER_KEYSTORE=/secure/builder.jks
+export BUILDER_KEY_ALIAS=builder
+export BUILDER_STORE_PASS_FILE=/secure/store-password
+export BUILDER_KEY_PASS_FILE=/secure/key-password
+sh app/build.sh --template build/template
+sh builder-apk/build.sh build/template/oot3d-template.apk build/release
+```
+
+Substitute the actual paths and alias. Publish only `build/release/oot3d-builder.apk`
+after a successful run. The script runs `apksigner verify --print-certs` before
+publishing that file. The same command on the two GitHub release assets for
+`dev.okarina.builder` gave these certificate SHA-256 digests.
+
+| Release | Certificate SHA-256 |
+| --- | --- |
+| v0.0.1 | `626305a8e1477f2754011df37d23aa0acf0d254d8f72410c7145dc9047c00577` |
+| v0.0.2 | `3d7c49b6081c4d1f8e2365e8940c534857c684370ac626826dadbf70218680c2` |
+
+The pin preserves v0.0.2 compatibility. A new key would break that update path.
+If the original key is unavailable, hold the release until the maintainer decides
+how to migrate users. Before publishing, install v0.0.2 on a clean test device,
+then use `adb install -r` with the candidate and check that the builder kept its
+data. The v0.0.1 certificate differs, so do not promise an in-place update from
+that version. Uninstalling or clearing builder data deletes the separate key
+that signs the player's game. The next game build may require reinstalling the game.
+
+For development use `sh builder-apk/build.sh --debug <development-template.apk> <out-dir>`
+with the `dev.okarina.s36game` template described in the script. This uses the local
+debug keystore. Test on a device without the release builder since both use the same
+builder package. `sh tests/run.sh builder-apk tools` uses disposable credentials and
+a temporary copy of the script with a test certificate pin.
+
 ## The guest process: build, run, test
 
 | Command | What it does | Verdict line |

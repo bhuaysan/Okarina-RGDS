@@ -366,3 +366,9 @@ here.
     window read 68.2 audio frames a second on both the installed build (43c23b4, saved at 367)
     and the build with the checks for issue #5 (saved at 355). The fourth window read 204.7
     and 204.5 respectively. Whether it also happens outside a scripted replay is open.
+25. Android builder signing (issue #11, 2026-12-20). The two published builders have
+    different certificates (see `docs/toolchain.md`). Release packaging now requires the
+    v0.0.2 signer. On the RG DS, two clean profiles with one disposable signer updated
+    versionCode 2 to 3 with the same first install time and data directory inode.
+    Open before publication: locate the original v0.0.2 key and repeat with the published
+    APK and the release candidate. A replacement key would require a migration decision.

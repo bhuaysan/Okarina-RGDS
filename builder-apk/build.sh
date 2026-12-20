@@ -1,7 +1,6 @@
 #!/bin/sh
-# The builder APK (ROADMAP item 155, D58), built without Gradle like app/build.sh (aapt2 -> javac ->
-# d8 -> zip -> zipalign -> apksigner with the SDK's debug keystore). It carries the game's template
-# (app/build.sh --template's oot3d-template.apk) STORED as assets/template.apk and no game data.
+# Build the builder APK without Gradle. See docs/toolchain.md for release signing.
+# The game template is stored unchanged as assets/template.apk.
 # Usage: sh builder-apk/build.sh [--debug] <template.apk> <out-dir>
 #   release (default): not debuggable; the template must be dev.okarina.game's.
 #   --debug: android:debuggable="true" (aapt2 --debug-mode); the template must be the development
@@ -10,6 +9,11 @@
 #            app/build.sh whose TEMPLATE_PACKAGE is dev.okarina.s36game.
 # Prints "BUILDER APK: PASS <out-dir>/oot3d-builder[-debug].apk".
 set -eu
+fail() { echo "BUILDER APK: FAIL $1" >&2; exit 1; }
+
+# dev.okarina.builder v0.0.2, apksigner verify --print-certs. Changing this
+# breaks in-place updates unless Android also accepts the new signing lineage.
+RELEASE_SHA256=3d7c49b6081c4d1f8e2365e8940c534857c684370ac626826dadbf70218680c2
 DEBUG=0
 if [ "${1:-}" = --debug ]; then
   DEBUG=1
@@ -35,6 +39,15 @@ print(json.loads(zipfile.ZipFile(sys.argv[1]).read("assets/template.json"))["pac
   { echo "BUILDER APK: FAIL the template is $HAVE's; a $( [ "$DEBUG" -eq 1 ] && echo debug || echo release) builder builds only $WANT"; exit 1; }
 
 rm -rf "$OUT/classes" "$OUT/dex" "$OUT/apk" "$OUT/base.apk" "$OUT/unsigned.apk" "$OUT/aligned.apk" "$OUT/$NAME.apk"
+if [ "$DEBUG" -eq 0 ]; then
+  [ -f "${BUILDER_KEYSTORE:-}" ] && [ -r "$BUILDER_KEYSTORE" ] ||
+    fail "release requires a readable BUILDER_KEYSTORE"
+  [ -n "${BUILDER_KEY_ALIAS:-}" ] || fail "release requires BUILDER_KEY_ALIAS"
+  [ -f "${BUILDER_STORE_PASS_FILE:-}" ] && [ -s "$BUILDER_STORE_PASS_FILE" ] &&
+    [ -r "$BUILDER_STORE_PASS_FILE" ] || fail "release requires a readable, nonempty BUILDER_STORE_PASS_FILE"
+  [ -f "${BUILDER_KEY_PASS_FILE:-}" ] && [ -s "$BUILDER_KEY_PASS_FILE" ] &&
+    [ -r "$BUILDER_KEY_PASS_FILE" ] || fail "release requires a readable, nonempty BUILDER_KEY_PASS_FILE"
+fi
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/apk/assets" "$OUT/apk/lib/arm64-v8a"
 # The native half (builder-apk/jni/dump.cpp, item 155 step 4): the dump's check, code.elf and
 # icon by romtool's core, compiled as app/build.sh compiles it into the app (NDK aarch64,
@@ -68,13 +81,28 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
   zip -q -0 ../unsigned.apk assets/template.apk)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
-KS=$HOME/.android/debug.keystore
-if [ ! -f "$KS" ]; then
-  mkdir -p "$HOME/.android"
-  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+# Publish only a verified APK. Never fall back to a developer key for release.
+SIGNED=$OUT/signed.apk
+trap 'rm -f "$SIGNED"' EXIT
+if [ "$DEBUG" -eq 1 ]; then
+  KS=$HOME/.android/debug.keystore
+  if [ ! -f "$KS" ]; then
+    mkdir -p "$HOME/.android"
+    keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+  fi
+  set -- --ks "$KS" --ks-pass pass:android --key-pass pass:android
+else
+  set -- --ks "$BUILDER_KEYSTORE" --ks-key-alias "$BUILDER_KEY_ALIAS" \
+    --ks-pass "file:$BUILDER_STORE_PASS_FILE" --key-pass "file:$BUILDER_KEY_PASS_FILE"
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT/$NAME.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify "$OUT/$NAME.apk"
+"$BT/apksigner" sign "$@" --v4-signing-enabled false --out "$SIGNED" "$OUT/aligned.apk" ||
+  fail "signing failed (check keystore, alias and password files)"
+certs=$("$BT/apksigner" verify --print-certs "$SIGNED") || fail "signature verification failed"
+if [ "$DEBUG" -eq 0 ]; then
+  # Exact comparison also rejects extra signers.
+  actual=$(printf '%s\n' "$certs" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+  [ "$actual" = "$RELEASE_SHA256" ] || fail "release certificate SHA-256 mismatch (expected $RELEASE_SHA256)"
+fi
+mv "$SIGNED" "$OUT/$NAME.apk"
 echo "BUILDER APK: PASS $OUT/$NAME.apk"

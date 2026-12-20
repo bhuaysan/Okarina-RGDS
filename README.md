@@ -53,7 +53,10 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 6. Tap **Build and install**. The build takes approximately 15 seconds.
 7. Confirm the install. The game is now an app.
 
-You can remove the builder after the install.
+Keep the builder installed and update it in place. Removing it or clearing its data deletes
+the key it uses to sign your game. You may then need to reinstall the game to change settings
+or update it. If Android refuses a builder update, keep the installed version. The v0.0.1
+and v0.0.2 builders were signed with different keys.
 
 ### RG DS Plus
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/builder-apk: the builder APK's core (builder-apk/src, ROADMAP item 155, D58) on the host
+# tests/builder-apk: the builder APK's core (builder-apk/src) on the host
 # JVM, judged by the SDK's apksigner and zipalign and compared byte for byte with the PC builder
 # (builder/oot3d_builder, the reference) on synthetic inputs (tests/builder-apk/pyref.py; no ROM
 # data). Run by tests/run.sh, or alone: sh tests/builder-apk/run.sh
@@ -16,7 +16,7 @@ BT=$SDK/build-tools/35.0.0
 { [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ]; } ||
   { echo "FAIL: no apksigner/zipalign at $BT (ANDROID_SDK): the signature cannot be judged"; fail=1; }
 
-# (1) The core runs on the host JVM and on the device: no android.* import in it (D58 round 263).
+# (1) The core runs on the host JVM and on the device: no android.* import in it.
 if grep -rn '^import android\.' "$CORE" >"$W/android.txt"; then
   echo "FAIL: the core imports android.* (it must compile on the host JVM):"; sed 's/^/      /' "$W/android.txt"; fail=1
 else
@@ -163,10 +163,49 @@ fi
 # and the driver activity only the adb shell may start (android.permission.DUMP).
 A=$W/builder-out
 badging() { "$BT/aapt2" dump badging "$1" 2>/dev/null; }
-if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
-   tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS ' &&
+# Use a private copy of the build script with a disposable pin. The real release
+# pin must reject this same key. Never read a developer's signing configuration.
+unset BUILDER_KEYSTORE BUILDER_KEY_ALIAS BUILDER_STORE_PASS_FILE BUILDER_KEY_PASS_FILE
+S=$(realpath "$W")/signing
+mkdir -p "$S/home-a" "$S/home-b"
+export ANDROID_SDK="$SDK"
+export HOME="$S/home-a"
+if sh builder-apk/build.sh "$W/in/template.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'FAIL .*BUILDER_KEYSTORE' "$W/r.txt" || [ -e "$W/refused/oot3d-builder.apk" ]; then
+  echo "FAIL: release must require explicit signing configuration"; fail=1
+fi
+printf '%s\n' disposable >"$S/password"
+export BUILDER_KEYSTORE="$S/test.jks" BUILDER_KEY_ALIAS=test
+cp "$S/password" "$S/key-password"
+export BUILDER_STORE_PASS_FILE="$S/password" BUILDER_KEY_PASS_FILE="$S/key-password"
+keytool -genkeypair -keystore "$BUILDER_KEYSTORE" -alias test -storepass:file "$S/password" \
+  -keypass:file "$S/password" -keyalg RSA -dname CN=Fixture >"$W/keytool.txt" 2>&1
+keytool -exportcert -keystore "$BUILDER_KEYSTORE" -alias test -storepass:file "$S/password" -file "$S/cert.der"
+pin=$(sha256sum "$S/cert.der" | cut -d' ' -f1)
+cp -R builder-apk "$S/"
+ln -s "$PWD/app" "$PWD/romtool" "$S/"
+sed -i "s/^RELEASE_SHA256=.*/RELEASE_SHA256=$pin/" "$S/builder-apk/build.sh"
+release_fixture() {
+  sh "$S/builder-apk/build.sh" "$W/in/template.apk" "$(realpath -m "$1")"
+}
+certificate() {
+  "$BT/apksigner" verify --print-certs "$1" >"$W/certs.txt" 2>&1 || return 1
+  sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$W/certs.txt"
+}
+if sh builder-apk/build.sh "$W/in/template.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'FAIL release certificate SHA-256 mismatch' "$W/r.txt" ||
+   [ -e "$W/refused/oot3d-builder.apk" ] || [ -e "$W/refused/signed.apk" ]; then
+  echo "FAIL: release accepted a foreign certificate or left a signed APK"; fail=1
+fi
+if release_fixture "$A" >"$W/ba.txt" 2>&1 &&
+   [ "$(certificate "$A/oot3d-builder.apk")" = "$pin" ] &&
+   HOME="$S/home-b" release_fixture "$S/second" >>"$W/ba.txt" 2>&1 &&
+   [ "$(certificate "$S/second/oot3d-builder.apk")" = "$pin" ] &&
+   [ ! -e "$S/home-a/.android/debug.keystore" ] && [ ! -e "$S/home-b/.android/debug.keystore" ] &&
    sh builder-apk/build.sh --debug "$W/in/template-dev.apk" "$A" >>"$W/ba.txt" 2>&1 &&
+   [ "$(certificate "$A/oot3d-builder-debug.apk")" != "$pin" ] &&
    tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS '; then
+  echo "ok:   two clean release profiles use the pinned certificate, debug signs separately"
   verify "the release builder APK" "$A/oot3d-builder.apk"
   verify "the debug builder APK" "$A/oot3d-builder-debug.apk"
   if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.okarina.builder'" &&
