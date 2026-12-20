@@ -86,6 +86,34 @@ boundary::Input sample() {
   check(boundary::read_input(*g_c, &in), "a whole sample read");
   return in;
 }
+// Exercise the shared input core synchronously so we see the sample at each menu transition.
+template <class Contact>
+void menu_contact(Contact contact, uint32_t xy, bool finger = false) {
+  auto expect = [](uint32_t down, uint32_t pos, const char* what) {
+    const boundary::Input in = sample();
+    check(in.touch_down == down && in.touch_xy == pos, what);
+  };
+  contact(true);
+  expect(1, xy, "contact before opening the menu");
+  input::menu_button(true);
+  expect(0, 0, "opening the menu releases the contact and clears its coordinates");
+  input::menu_button(false);
+  g_menu.store(false);  // Resume on the render thread
+  input::pad(0);        // first event after Resume
+  expect(0, 0, "the held contact stays released after Resume");
+  input::touch(true, 514, 384);
+  if (finger) {
+    expect(0, 0, "moving the held finger does not start a new touch");
+  } else {
+    input::touch(false, 514, 384);
+    expect(0, 0, "lifting a finger cannot restore a held trigger");
+  }
+  contact(false);
+  contact(true);
+  expect(1, xy, "a new contact after release reaches the game");
+  contact(false);
+}
+
 // Waits up to 2 s for `ok`.
 template <class F>
 bool until(F ok) {
@@ -172,6 +200,12 @@ int main() {
   input_attach(g_c);
   // The ship layout's bottom image: 320x240 at 2x, centred on the 1024x768 panel.
   input_place(192, 144, 640, 480, 320);
+
+  input_triggers(kTriggerSlot1, kTriggerSlot2);
+  menu_contact([](bool down) { input::touch(down, 512, 384); }, 160u | 120u << 16, true);
+  menu_contact([](bool down) { input::trigger(0, down); }, 292u | 27u << 16);
+  menu_contact([](bool down) { input::trigger(1, down); }, 292u | 212u << 16);
+  input_triggers(kTriggerOff, kTriggerOff);
 
   evdev::Reader r;
   evdev::Caps joy;

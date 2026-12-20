@@ -1,17 +1,17 @@
-// The app's input half (round 082, ROADMAP item 68), without the platform: the platform's input
+// The app's input half, without the platform: the platform's input
 // events (Android: Input.java through the JNI entry points of input.cpp; okarina-linux: the evdev
 // reader, app/linux/evdev.cpp) become one sample in the boundary's input block
 // (runtime/shared/boundary.h, "Input"), written by the platform's input thread and (its angles)
 // the sensor thread, one at a time under g_mu (below). The guest copies the latest sample into
 // HID's shared memory once per frame (runtime/hle/ipc_hid.cpp).
 //
-// A touch is mapped to the 3DS bottom screen as the app draws it (app.cpp, present(): since
-// round 149 the image at the largest size its surface holds, centred, blit.h; on the RG DS 2.0x,
+// A touch is mapped to the 3DS bottom screen as the app draws it (app.cpp, present():
+// the image at the largest size its surface holds, centred, blit.h; on the RG DS 2.0x,
 // the whole lower panel): input.h, touch_pixel. A finger off the image, or before the first
 // frame placed it, is no touch: the 3DS has no touch outside its screen, and nothing is clamped
 // onto the edge.
 //
-// Round 096: the left stick is the circle pad (input.h, stick_cpad), and every sample goes
+// The left stick is the circle pad (input.h, stick_cpad), and every sample goes
 // through boundary::write_sample, whose latch keeps a press shorter than one guest frame for the
 // next frame the guest reads.
 //
@@ -20,7 +20,7 @@
 // flight, and the render thread may unmap it - as it does between the runs of a savestate's load
 // (app.cpp, run()) while the input thread goes on taking events.
 //
-// ROADMAP item 128: the sensor thread (motion.cpp) writes the sample's angles (input_gyro). The
+// The sensor thread (motion.cpp) writes the sample's angles (input_gyro). The
 // sample's two writers take turns under g_mu: each changes its own fields of g_sample and writes
 // the whole sample (boundary::write_sample) inside the lock, so the boundary's input block still
 // has one writer at a time (its sequence lock needs no more), every sample holds the newest
@@ -115,6 +115,7 @@ bool menu_has_input() {
     publish([](boundary::Input& in) {
       in.pad = 0;
       in.cpad = 0;
+      in.touch_xy = 0;
       in.touch_down = 0;
     });
     LOG("input: the menu is open: the buttons, the stick and the touch released for the game");
@@ -193,7 +194,7 @@ void menu_button(bool down) {
   menu_has_input();
 }
 
-// ROADMAP item 131 (chord.h): L3 (0) and R3 (1), pressed or released: a mark, R3's counter, or a
+// L3 (0) and R3 (1), pressed or released: a mark, R3's counter, or a
 // savestate's save or load for the render thread (app.cpp, state_want), which asks the guest at
 // its next frame.
 void thumb(int which, bool down) {
@@ -267,7 +268,7 @@ void stick(float x, float y) {
   publish([cpad](boundary::Input& in) { in.cpad = cpad; });
 }
 
-// ROADMAP item 146: the platform's buttons stopped reaching the app (Android: the window lost the
+// The platform's buttons stopped reaching the app (Android: the window lost the
 // focus). What is held now would stay held for the game until the same control moves again:
 // every button (SELECT included) is released, the stick centred and both clicks counted as up
 // with no action (chord.h, release), and so are L2 and R2. The finger is left alone: its own end (Android's
@@ -288,7 +289,7 @@ void lost(const char* why) {
   LOG("input: %s: %s", why, held ? "the buttons and the stick released" : "nothing held");
 }
 
-// Round 150 (ROADMAP item 104): L3 - the app_mark word's one writer: one mark more for the
+// L3 - the app_mark word's one writer: one mark more for the
 // guest, which logs it and writes it into the run's recording at the frame it reads it
 // (runtime/shared/boundary.h, "Marks"). Before the boundary exists there is no run to mark.
 void mark() {
@@ -302,7 +303,7 @@ void mark() {
   LOG("input: mark %u written for the guest", unsigned(boundary::load(c->app_mark)));
 }
 
-// Round 138 (ROADMAP item 74): the app_event word's one writer, as for the input block: HOME
+// The app_event word's one writer, as for the input block: HOME
 // (boundary::kEventHome) or SLEEP (kEventSleep) for the game, taken by the guest at a later frame
 // once APT can take a notification (runtime/shared/boundary.h, "System events"). Before the
 // boundary exists there is no game to tell; after the run's end the word is written and nobody

@@ -322,8 +322,13 @@ here.
     the menu's page, and a change there at once in play.
     The maintainer then played it on the RG DS (2026-12-18, the 100 % save) and reports that all of it
     works.
-    Open:
-    - The RG DS Plus has not run it.
+   On the RG DS Plus (2026-12-20, issue #1, injected evdev events), opening the menu with a finger
+   down stopped the guest at frame 203 with a released touch at (160, 120). With the coordinates
+   cleared on menu entry, the guest read a release at (0, 0) for the finger, L2 (slot I) and R2
+   (slot II). Each stayed released through resume until a fresh press. All three menu transitions
+   ran to END ok in one run, 1501 frames, no guest or PICA STOP (`build/plus-runs/issue1-f01`).
+   Open:
+   - The boots on the d-pad and changing the mappings in play still need a check on the RG DS Plus.
     - The d-pad's up and down are free.
     - EUR and JPN have no address for the boots' hook; L2 and R2 work there.
 22. Fixed on 2026-12-19, not yet played on the Plus: the game's ending ran at about half speed there
