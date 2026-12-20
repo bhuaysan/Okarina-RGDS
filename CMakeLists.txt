@@ -346,6 +346,7 @@ target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni ru
 target_compile_definitions(app_t_app PRIVATE ROMTOOL_NO_MAIN)  # romtool's core, as the APK has it
 target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_app PRIVATE pthread)
+target_link_options(app_t_app PRIVATE -Wl,--wrap=malloc,--wrap=realloc,--wrap=free)
 set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 # ROADMAP item 158 (D59): the same, built as the release build is (app/build.sh --template sets
@@ -360,6 +361,7 @@ target_include_directories(app_t_app_player PRIVATE tests/app/fake tests/app app
 target_compile_definitions(app_t_app_player PRIVATE ROMTOOL_NO_MAIN OOT3D_PLAYER_MODE=1)
 target_compile_options(app_t_app_player PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_app_player PRIVATE pthread)
+target_link_options(app_t_app_player PRIVATE -Wl,--wrap=malloc,--wrap=realloc,--wrap=free)
 set_target_properties(app_t_app_player PROPERTIES OUTPUT_NAME t_app_player
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 

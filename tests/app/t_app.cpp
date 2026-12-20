@@ -354,6 +354,37 @@ extern "C" void Java_dev_okarina_app_Main_resume(JNIEnv*, jclass, jlong, jobject
 
 namespace {
 
+// Watch the timing buffers in this process only. The compiler can fold realloc(nullptr, n)
+// into malloc(n). The old unconditional reservation must also fail the unmeasured cases.
+constexpr size_t timing_bytes = (60 * 17 + 1) * sizeof(uint64_t);
+std::atomic<int> timing_calls{0};
+std::atomic<void*> first_buffer{nullptr};
+int fail_timing = 0;
+
+extern "C" void* __real_malloc(size_t);
+extern "C" void* __real_realloc(void*, size_t);
+extern "C" void __real_free(void*);
+
+extern "C" void* __wrap_malloc(size_t bytes) {
+  if (bytes != timing_bytes && bytes != (8u << 20)) return __real_malloc(bytes);
+  const int call = ++timing_calls;
+  if (call == fail_timing) return nullptr;
+  void* p = __real_malloc(bytes);
+  if (call == 1) first_buffer = p;
+  return p;
+}
+
+extern "C" void* __wrap_realloc(void* ptr, size_t bytes) {
+  if (!ptr) return __wrap_malloc(bytes);
+  if (fail_timing == 3 && bytes == 2 * 61 * sizeof(uint64_t)) return nullptr;
+  return __real_realloc(ptr, bytes);
+}
+
+extern "C" void __wrap_free(void* ptr) {
+  if (ptr && ptr == first_buffer) first_buffer = nullptr;
+  __real_free(ptr);
+}
+
 int failures = 0;
 const char* g_case = "";
 char g_files[1200], g_libs[1200];
@@ -362,6 +393,22 @@ void check(bool ok, const char* what) {
   if (ok) return;
   printf("FAIL %s: %s\n", g_case, what);
   ++failures;
+}
+
+void check_frame_times() {
+  const char* m = fake::log_wait("MEASURE interval 1: ", 0);
+  const char* t = m ? strstr(m, "frame time p50 ") : nullptr;
+  const char* w = fake::log_wait("MEASURE frame work without the display (", 0);
+  double median, p95, maximum;
+  check(t && sscanf(t, "frame time p50 %lf ms p95 %lf ms max %lf ms", &median, &p95, &maximum) == 3 &&
+            median > 0 && median <= p95 && p95 <= maximum && strstr(t, "fps p50 ") &&
+            strstr(t, "mean ") && strstr(t, "RSS app "),
+        "missing frame times or invalid percentiles");
+  unsigned count;
+  check(w && sscanf(w, "MEASURE frame work without the display (%u frames): p50 %lf ms p95 %lf ms max %lf ms",
+                    &count, &median, &p95, &maximum) == 4 &&
+            count > 0 && median >= 0 && median <= p95 && p95 <= maximum,
+        "missing frame work or invalid percentiles");
 }
 
 jstring js(const char* s) { return reinterpret_cast<jstring>(const_cast<char*>(s)); }
@@ -796,12 +843,38 @@ int main(int argc, char** argv) {
           "the wrong guest was started");
     check((fake::log_wait("guest: the 32-bit guest does not execute here", 0) != nullptr) == (foreign || missing),
           "the try's line");
+  } else if (strcmp(g_case, "timing-grow") == 0 || strcmp(g_case, "timing-grow-fails") == 0) {
+    // The unpaced guest outgrows the initial one-second window before the route ends.
+    Args a;
+    a.measure = 1;
+    a.frames = 100;
+    if (strcmp(g_case, "timing-grow-fails") == 0) fail_timing = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    if (fail_timing) {
+      check(end && strstr(end, "END FAIL") && strstr(end, "cannot grow frame"), "missing growth failure");
+      check(fake::log_lines("MEASURE interval") == 0, "reported an incomplete sample set");
+    } else {
+      check(end && strstr(end, "END ok"), "unpaced measurement failed");
+      check(fake::log_lines("MEASURE frame work without the display (99 frames)") == 1,
+            "lost samples on growth");
+    }
+  } else if (strcmp(g_case, "timing-first") == 0 || strcmp(g_case, "timing-second") == 0) {
+    Args a;
+    a.measure = 17;
+    fail_timing = strcmp(g_case, "timing-first") == 0 ? 1 : 2;
+    start(a);
+    const char* end = fake::log_wait("END FAIL", 5000);
+    check(end && strstr(end, "cannot allocate frame timing samples"), "missing timing failure");
+    check(timing_calls == fail_timing && !first_buffer.load(), "allocation count or leaked buffer");
+    check(fake::log_lines("guest started:") == 0, "guest started after allocation failure");
   } else if (strcmp(g_case, "normal") == 0) {
     start(Args());
     const char* end = fake::log_wait("END ", 5000);
     check(end != nullptr && strncmp(end, "END ok: frames read 5, published 5,", 35) == 0,
           "the run did not end ok with 5 frames read");
     check(end != nullptr && strstr(end, "guest exit 4;") != nullptr, "the guest did not exit 4");
+    check(timing_calls == 0, "timing allocation in normal play");
     check(fake::frames_replayed() == 5, "not 5 frames replayed");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
@@ -3006,6 +3079,7 @@ int main(int argc, char** argv) {
     start(a);
     const char* end = fake::log_wait("END ", 20000);
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check_frame_times();
     const char* m = fake::log_wait("MEASURE interval 1: ", 0);
     const char* q = fake::log_wait("MEASURE pictures: ", 0);
     unsigned presents = 0, total = 0, b[5] = {};
@@ -4093,6 +4167,7 @@ int main(int argc, char** argv) {
               sscanf(early, "MEASURE window ended early: the run ended %lf s into the %d s window",
                      &part, &window) == 2 && window == 20 && part > 1.5 && part < 4.0,
           "no line says the window ended early, after the 2.5 s of the route");
+    check_frame_times();
     const char* m = fake::log_wait("MEASURE interval 1: ", 0);
     unsigned n = 0;
     int secs = -1;
@@ -4488,6 +4563,7 @@ int main(int argc, char** argv) {
       usleep(500000);
       check(fake::scissor_clears() == after, "digits drawn after R3 hid the counter");
     } else {
+      check(timing_calls == 0, "timing allocation without a measurement window");
       check(fake::log_wait("counter: not in a measurement run", 0) != nullptr,
             "R3 was not refused by name in a measurement run");
       check(fake::log_lines("counter: shown") == 0 && drawn == 0, "the counter showed in a measurement run");

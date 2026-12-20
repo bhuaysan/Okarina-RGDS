@@ -3028,8 +3028,44 @@ struct PairThread {
   }
 };
 
+// A window normally sees one guest frame per VBlank (60 Hz) plus the first timestamp.
+// Allow faster runs to grow up to the previous per-series limit.
+struct FrameSamples {
+  static constexpr size_t limit = 1u << 20;
+  uint64_t* data = nullptr;
+  size_t size = 0, capacity = 0;
+
+  FrameSamples() = default;
+  FrameSamples(const FrameSamples&) = delete;
+  FrameSamples& operator=(const FrameSamples&) = delete;
+  ~FrameSamples() { free(data); }
+
+  bool reserve(size_t n) {
+    void* next = realloc(data, n * sizeof(*data));
+    if (!next) return false;
+    data = static_cast<uint64_t*>(next);
+    capacity = n;
+    return true;
+  }
+
+  bool append(uint64_t sample) {
+    if (capacity == 0) return false;
+    if (size == limit) return true;
+    if (size == capacity && !reserve(std::min(limit, 2 * capacity))) return false;
+    data[size++] = sample;
+    return true;
+  }
+};
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
+  const bool measuring = g_opt.measure_s > 0;
+  FrameSamples shown_times, frame_work;
+  if (measuring) {
+    const size_t initial = std::min<uint64_t>(FrameSamples::limit, 60ull * g_opt.measure_s + 1);
+    if (!shown_times.reserve(initial) || !frame_work.reserve(initial))
+      return end(r, "start-up: cannot allocate frame timing samples");
+  }
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
   const bool has_romfs =
       g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0' || g_opt.game_romfs[0] != '\0';
@@ -3399,12 +3435,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 
   // --- the frames --------------------------------------------------------------------------
   boundary::Control& c = *m.control;
-  const size_t max_times = 1u << 20;
-  uint64_t* times = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
-  // The work of a frame without the display: from the slot found to the slot freed (the replay
-  // through runtime/pica and the GL calls it queues, not their completion on the GPU).
-  uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
-  size_t ntimes = 0, nwork = 0;
   // The measured frames' app stages (ns): the wait for the frame, the screens' textures (the
   // turn until round 081), the present before the swaps, the swaps; the replay's own are
   // profile::ns.
@@ -3442,6 +3472,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (partial)
       LOG("MEASURE window ended early: the run ended %.1f s into the %d s window; the MEASURE "
           "lines cover that part", part_s, g_opt.measure_s);
+    const size_t ntimes = shown_times.size, nwork = frame_work.size;
+    uint64_t *times = shown_times.data, *work = frame_work.data;
     if (ntimes < 2 || nwork == 0) {
       LOG("MEASURE window: fewer than two frames shown in it, no numbers");
       return;
@@ -3783,8 +3815,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       acc.queries += profile::query_count - q0, acc.query_ns += profile::query_ns - qns0;
     }
     boundary::done(m, k);
-    if (!stopping && measure_from != 0 && w0 >= measure_from && nwork < max_times)
-      work[nwork++] = now_ns() - w0;
+    // From finding the slot to freeing it, excluding the display and GPU completion.
+    if (measuring && counted && !frame_work.append(now_ns() - w0)) {
+      end(r, "cannot grow frame work samples");
+      boundary::request_stop(m);
+      stopping = true;
+      break;
+    }
     if (rc != 0) {
       LOG("%s%s", rc == 2 ? "FAIL " : "", session_line(session));
       snprintf(r.stop, sizeof r.stop, "%s%s", rc == 2 ? "FAIL " : "", session_line(session));
@@ -3933,21 +3970,28 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       measure_to = measure_from + uint64_t(g_opt.measure_s) * 1000000000ull;
       LOG("first frame shown");
     }
-    if (!stopping && t >= measure_from && ntimes == 0) measured_from_k = k - 1;
-    if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
+    if (measuring && !stopping && t >= measure_from) {
+      if (shown_times.size == 0) measured_from_k = k - 1;
+      if (!shown_times.append(t)) {
+        end(r, "cannot grow frame presentation samples");
+        boundary::request_stop(m);
+        stopping = true;
+        break;
+      }
+    }
     if (counted && g_opt.profile != 0) {
       causes.shown(t);
       window.shown(t);
       if (changed) causes.picture(t);
     }
-    if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
+    if (!stopping && measuring && t >= measure_to) {
       report(false);
       stopping = true;
       snprintf(r.ended, sizeof r.ended, "the measurement ended: the app asked the guest to stop");
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
-  if (counting && !stopping && g_opt.measure_s > 0) report(true);  // round 151
+  if (counting && !stopping && measuring) report(true);  // round 151
   if (g_quit) {
     // Round 141 (item 99): BACK (the activity ending) is a normal exit, not a failure; a run
     // another activity took over keeps its FAIL. The frames the stop leaves unread are counted
@@ -3959,8 +4003,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   sched.stop();  // round 153
   clock.late_on = false;
-  free(times);
-  free(work);
 }
 
 // Ends whatever play() got as far as, then logs the END line with why the run ended.
