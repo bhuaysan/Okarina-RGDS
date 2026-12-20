@@ -41,7 +41,7 @@ constexpr GLenum kBlendEquations[5] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_RE
                                        GL_MIN, GL_MAX};
 constexpr char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
 
-// Round 118 (Pipeline::Sent): each uniform a draw sets, in Pipeline::Uniform's order - its name in
+// Pipeline::Sent: each uniform a draw sets, in Pipeline::Uniform's order - its name in
 // the shaders (vshader.cpp, combiner.cpp, texunit.cpp, fog.cpp), its GL type and count, the
 // way vshader::set_uniforms, fshader::set_uniforms, set_fog_uniforms and textures::set_uniforms
 // send it.
@@ -229,7 +229,7 @@ bool Pipeline::make_tag(UnknownAlpha* u) {
   return glGetError() == GL_NO_ERROR;
 }
 
-// Round 152: the draw's fixed-function state but the blend's, each item sent only when it
+// The draw's fixed-function state but the blend's, each item sent only when it
 // differs from what this class sent last or is not known (pipeline.h, State); nothing is known
 // after a Targets pass.
 void Pipeline::draw_state(const pica::Draw& d) {
@@ -439,7 +439,7 @@ bool Pipeline::fetch(const pica::Draw& d, uint32_t* lo_out, uint32_t* hi_out, ui
       if (d.buffer[b].used) all += uint64_t(hi - lo + 1) * d.buffer[b].stride;
     if (!reserve(0, GL_ARRAY_BUFFER, all)) return false;
   }
-  // Round 121: the arrays are checked first, then mapped as one range and copied: on the RG DS
+  // The arrays are checked first, then mapped as one range and copied: on the RG DS
   // a draw's map and unmap pairs were a fifth of its array time. Each array keeps the offset
   // stream() gave it before (after the one before, at a multiple of 4).
   const uint8_t* from[12] = {};
@@ -508,7 +508,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   *stop = 0x111;  // a GL failure of a held draw (ours)
   if (held_failed_) return false;
-  std::optional<profile::Scope> part;  // round 119: the draw's parts (profile.h)
+  std::optional<profile::Scope> part;  // the draw's parts (profile.h)
   part.emplace(profile::kDrawArrays);
   uint32_t lo, hi;  // the vertices: from the smallest to the largest index
   if (!fetch(d, &lo, &hi, stop)) return false;
@@ -542,7 +542,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
   // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows, window
   // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
-  // Round 100: a depth buffer over a colour buffer of unknown alpha, or a colour buffer laid
+  // A depth buffer over a colour buffer of unknown alpha, or a colour buffer laid
   // over one another way, would take those bytes for depth, stencil or colour (A292).
   part.reset();
   part.emplace(profile::kDrawConfig);
@@ -563,10 +563,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   part.reset();
   part.emplace(profile::kDrawGl);
-  *stop = targets_.bind(gpu);
+  *stop = targets_.prepare(gpu);
   if (*stop != pica::kNumRegs) return false;
   draw_state(d);
-  // The colour mask, set again just before the draw (round 118: the blend's count writes nothing).
+  // The colour mask, set again just before the draw (the blend's count writes nothing).
   bool mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
   // The vertex shader (card 070-b): from the cache, or translated and compiled. Every input
   // register it reads must be fed by an attribute of the draw: another would read GL's current
@@ -577,7 +577,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   *stop = pica::vsh_config(gpu, &v);
   if (*stop != pica::kNumRegs) return false;
   uint32_t shader, inputs, fed = 0;
-  shaders_.set_lazy(fshader::binary_dir_set());  // round 123: compiled only to link
+  shaders_.set_lazy(fshader::binary_dir_set());  // compiled only to link
   *stop = shaders_.get(gpu, v, &shader, &inputs);
   if (*stop != pica::kNumRegs) return false;
   for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
@@ -600,11 +600,12 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // fails it and writes neither colour nor depth (A156), and fragment_ops() stops at what else
   // could write (stencil, early depth, gas). Such a draw changes no pixel whatever its combiner
   // computes, so no texture unit is read and nothing is drawn: the game's draw in the title's
-  // attract demo modulates with texture 0 while TEXUNIT_CONFIG disables unit 0 (round 093,
-  // A230). The targets stay bound and marked as above, as for any draw.
+  // attract demo modulates with texture 0 while TEXUNIT_CONFIG disables unit 0 (A230).
+  // Keep the usual write marks for an accepted draw.
   if (pica::Fragment never; pica::fragment_config(gpu, &never) == pica::kNumRegs &&
                             never.alpha_func == 0) {
     *stop = pica::fragment_ops(gpu);
+    if (*stop == pica::kNumRegs) targets_.mark_draw();
     return *stop == pica::kNumRegs;
   }
   const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
@@ -651,7 +652,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::Fog fog;  // fragment_ops() passed it (card 076)
   pica::fog_config(gpu, &fog);
   c.fog = fog.on;
-  // Round 100 (A291, A292). The blend's colour channels read the source alpha with the function
+  // A291, A292: The blend's colour channels read the source alpha with the function
   // values 6, 7 ("Source alpha", "One minus source alpha") and the destination alpha with 8, 9
   // (14, "Source alpha saturate", stopped in fragment_config()); its alpha half writes only the
   // alpha (A154). What else fragment_ops() lets through reads no alpha but the alpha test: the
@@ -659,7 +660,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   auto colour_reads = [&f](uint8_t lo, uint8_t hi) {
     return f.blend && ((f.src[0] >= lo && f.src[0] <= hi) || (f.dst[0] >= lo && f.dst[0] <= hi));
   };
-  // Round 118 (A360): over a listed buffer the destination alpha's blend is counted first, per
+  // A360: over a listed buffer the destination alpha's blend is counted first, per
   // pixel, below.
   const bool count = same != kUnknownBuffers && colour_reads(8, 9);
   static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
@@ -673,7 +674,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (unknowns_ == kUnknownBuffers)
         return refuse(0x11D, "is a fifth colour buffer left with an unknown alpha", stop);
       UnknownAlpha& u = unknown_[unknowns_];
-      // The record is at the buffer's GL size (targets.h, tag()): bind() ran above.
+      // The record is at the buffer's GL size (targets.h, tag()): prepare() ran above.
       u = {fb.colour_addr, fb.width, fb.height, 0, 0, targets_.bound_gl_width(),
            targets_.bound_gl_height()};
       same = unknowns_++;
@@ -709,7 +710,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
-  // the program's record of what it was sent last (round 118, sent()). Round 126: the program is
+  // the program's record of what it was sent last (sent()). The program is
   // a pipeline of two separate programs (fshader.h), each with its own record, the vertex one's
   // shared by every pipeline of that vertex shader. glUseProgram(0): a program in use would
   // override the pipeline (glBindProgramPipeline - Khronos (OpenGL ES 3).html), and targets.cpp's
@@ -726,7 +727,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (hud_on) set(vs, kUSquash, squash);
     Sent& s = sent(p.linked != 0 ? p.linked : p.fragment);
     set(s, kUConst, &c.constant[0][0]);
-    set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
+    set(s, kUBuffer, c.buffer_colour);  // none where no stage reads the buffer
     if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
       set(s, kULit, c.lit_primary);
       set(s, kULight, &c.lit_light[0][0]);
@@ -753,15 +754,15 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   part.reset();
   part.emplace(profile::kDrawGl);
   uniforms(program);
-  // Round 152: a Targets pass since draw_state() (a sync of this draw's textures) put back what
+  // A Targets pass since draw_state() (a sync of this draw's textures) put back what
   // it saved, but not attachment 1's blend: then all of it is sent again. From here to the draw
   // call nothing runs a pass (every sync of the draw came before), so what is known stays so.
   if (targets_.state_restores() != restores_seen_) draw_state(d);
   const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
-  // Round 121: the indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
+  // The indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
   // the minimum array index contained in indices", "end ... the maximum" (glDrawRangeElements -
   // Khronos (OpenGL ES 3).html). Told so, GL need not find them itself: on the RG DS the draw
-  // call was most of a draw's time (docs/perf.md, round 121).
+  // call was most of a draw's time.
   const GLuint last = d.count != 0 ? GLuint(hi - lo) : 0;
   // A draw whose colour channels depend on the lighting's output with lighting off
   // (pica::Combiner::unknown_rgb; ledger A291: no page gives that value). It is run with nothing
@@ -813,7 +814,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (glGetError() != GL_NO_ERROR) return false;
     if (any != 0) return refuse(c.unknown_reg, "with lighting off reaches a colour", stop);
     *stop = pica::kNumRegs;
-    if (!zero) return true;
+    if (!zero) {
+      targets_.mark_draw();
+      return true;
+    }
     bind(program);
   }
   // The blend (card 075, A154): the equations and the function values as GL's of the same
@@ -854,7 +858,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   state_.blend = f.blend;
   have_ |= kHaveBlend;
-  // Round 118 (A360): the record of a listed buffer is attachment 1; any other buffer has none.
+  // A360: the record of a listed buffer is attachment 1; any other buffer has none.
   const uint32_t tag = same != kUnknownBuffers ? unknown_[same].tag : 0;
   targets_.tag(tag);
   if (count) {
@@ -884,7 +888,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                         reinterpret_cast<const void*>(uintptr_t(index_at_)));
     glEndQuery(GL_ANY_SAMPLES_PASSED);
     GLuint any = 0;
-    // Round 153 (profile.h): the wait for the result (the GPU runs the draw first) is counted.
+    // profile.h: the wait for the result (the GPU runs the draw first) is counted.
     const uint64_t q0 = profile::on ? profile::now_ns() : 0;
     glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
     if (profile::on) profile::query_ns += profile::now_ns() - q0, ++profile::query_count;
@@ -953,13 +957,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       h.width = fb.width, h.height = fb.height;
       h.top = hud_on && fb.height == 400 && (fb.width == 240 || fb.width == 480);
       if (slot != nullptr && program.linked != 0) snapshot(h, sent(program.linked));
+      targets_.mark_draw();
       return true;
     }
   }
   const uint64_t t0 = profile::on ? profile::now_ns() : 0;
   gl_.draw_range_elements(mode, 0, last, int32_t(d.count), GL_UNSIGNED_SHORT, index_at_);
   if (profile::on) add_call_time(changed, profile::now_ns() - t0);
-  return glGetError() == GL_NO_ERROR;
+  if (glGetError() != GL_NO_ERROR) return false;
+  targets_.mark_draw();
+  return true;
 }
 
 void Pipeline::add_call_time(uint32_t changed, uint64_t ns) {

@@ -4,7 +4,7 @@
 // type, size, stride and offset or its fixed value, the colour and depth buffers bound, the
 // viewport, culling, depth test and write masks set, and then the vertex shader's configuration,
 // which these draws do not set: they stop at VSH_ENTRYPOINT (card 070-b; g_glsl draws on to the
-// fragment stage). Also the memory a draw cannot place, a register Targets::bind names, and a
+// fragment stage). Also the memory a draw cannot place, a register Targets::prepare names, and a
 // vertex array read from a render target that a flush left unwritten.
 #include <GLES3/gl32.h>
 
@@ -50,7 +50,7 @@ void draw(pica::Gpu& g) {
 }
 
 // The `n` bytes of GL buffer `buffer` (bound to `target`) equal `want`.
-// Round 118: the arrays are in the pipeline's streams, at an offset (pipeline.h).
+// The arrays are in the pipeline's streams, at an offset (pipeline.h).
 bool holds(GLenum target, uint32_t buffer, uint32_t offset, const void* want, size_t n) {
   glBindBuffer(target, buffer);
   GLint size = 0;
@@ -156,7 +156,7 @@ int main() {
   CHECK(dm == GL_TRUE && cm[0] && cm[1] && cm[2] && cm[3]);
   CHECK(glGetError() == GL_NO_ERROR);
 
-  // Round 152: the state is sent only when it differs from what the pipeline sent last or is not
+  // The state is sent only when it differs from what the pipeline sent last or is not
   // known. Changed behind its back, the same draw again leaves it so; after forget_gl_state(),
   // or after a pass of the targets (here the depth buffer's read-back), the draw sends it all.
   {
@@ -193,6 +193,9 @@ int main() {
       pica::Gpu h;
       setup(h);
       uint32_t stop = 0;
+      // The refused shaders left both buffers clean. Simulate an accepted draw for read-back.
+      CHECK(t.save_refusal() == nullptr);
+      t.mark_draw();
       CHECK(t.flush(h, &stop));  // owes the buffers to VRAM; the sync reads them back
     }
     CHECK(t.sync(0x18030000, 16 * 16 * 4, false) && t.state_restores() > restores);
@@ -244,7 +247,7 @@ int main() {
     }
   }
 
-  // Round 121: only the enables that change are sent (pipeline.cpp), so an array the draw before
+  // Only the enables that change are sent (pipeline.cpp), so an array the draw before
   // fed and this one does not is off. Attribute 0 now feeds v4 (VSH_ATTRIBUTES_PERMUTATION_LOW
   // 0x2134): v0's array goes off, v4's comes on, v3 and v1 stay.
   {
@@ -280,7 +283,7 @@ int main() {
     CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), p.vertex_offset(2), want, 32));
   }
 
-  // Round 118: the streams. Draws of indices 0, 65535, 1 fetch 65536 vertices of each array
+  // The streams. Draws of indices 0, 65535, 1 fetch 65536 vertices of each array
   // (786,432 bytes of buffer 0, 524,288 of buffer 2, both in FCRAM here): they go one after
   // another into the vertex stream until one would not fit, which starts again at 0 in new
   // storage; every draw's arrays hold their source's bytes, first and last.
@@ -331,11 +334,13 @@ int main() {
     CHECK(line_is(i.status(), "pica: STOP INDEXBUFFER_CONFIG (0x227) frame 0"));
   }
 
-  // The register Targets::bind names: the colour buffer moved while the draw before changed it.
+  // Only an accepted write prevents moving the colour buffer before a flush.
   {
     pica::Gpu h;
     h.set_renderer(&p);
     setup(h);
+    CHECK(t.save_refusal() == nullptr);
+    t.mark_draw();
     put(h, 0x11D, (kColour + 0x4000) >> 3);
     draw(h);
     CHECK(line_is(h.status(), "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"));
