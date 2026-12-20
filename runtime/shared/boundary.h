@@ -229,7 +229,7 @@ struct Control {              // offset 0, one page
   uint32_t guest_state;       // 0x400 guest: its answer to app_state, count << 8 | kStateSaved,
                               //       kStateRefused or kStateLoading
   uint8_t pad13[0x440 - 0x404];
-  uint32_t renderer_ask;      // 0x440 guest: count << 8 | 1, the renderer's part of a state wanted
+  uint32_t renderer_ask;      // 0x440 guest: count << 8 | kStateSave or kStateLoad
   uint32_t renderer_frame;    // 0x444 guest: that state's frame (the app has finished every one before)
   uint8_t pad14[0x480 - 0x448];
   uint32_t app_busy_us;       // 0x480 app: its render thread's CPU time in microseconds
@@ -563,8 +563,11 @@ inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 //    app asked for a load ...") and the app starts a new guest with --state-load <dir>, a new
 //    boundary file (create() with first_frame the state's frame) and its session from the
 //    state's renderer.bin. The guest answers kStateLoading only for a directory holding a
-//    guest.bin of its image and format and a renderer.bin.
-//  - renderer_ask (guest): count << 8 | 1, renderer_path (the directory, absolute) and
+//    validated guest.bin and a renderer.bin checked by the app at the same saved frame.
+//  - For a load, renderer_ask has kind kStateLoad. The app checks app_state_path without
+//    writing anything. Only kRendererChecked permits handoff. An older writer sees an empty
+//    renderer_path and cannot overwrite the slot or acknowledge the check.
+//  - For a save, renderer_ask is count << 8 | kStateSave, renderer_path (the directory, absolute) and
 //    renderer_frame (the state's frame) written first; then guest_signal is bumped. next()
 //    returns kAsk while it is open and no frame is waiting; the app writes
 //    <renderer_path>/renderer.bin and answers with renderer_done (renderer_answer()), which bumps
@@ -577,7 +580,7 @@ inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 // threads cannot be replaced inside a running process (docs/savestate.md, the load is at start).
 constexpr uint32_t kStateSave = 1, kStateLoad = 2;
 constexpr uint32_t kStateSaved = 1, kStateRefused = 2, kStateLoading = 3;
-constexpr uint32_t kRendererWritten = 1, kRendererNotWritten = 2;
+constexpr uint32_t kRendererWritten = 1, kRendererNotWritten = 2, kRendererChecked = 3;
 constexpr uint32_t kStatePathBytes = 512;
 
 // The app's part of a state in shared memory (memfd_create(2); the guest inherits the descriptor):
@@ -626,31 +629,37 @@ inline bool app_gone(const Map& m);   // the guest's, below
 // `dir` (absolute, shorter than kStatePathBytes; "": in the shared memory, StatePart). False, with
 // nothing asked, when `dir` is too long. ask_wait() then waits for the answer (above); the guest
 // may copy its own part between the two.
-inline bool ask_begin(Map& m, uint32_t frame, const char* dir) {
+inline bool ask_begin(Map& m, uint32_t frame, const char* dir, uint32_t kind = kStateSave) {
   Control& c = *m.control;
   const size_t n = strlen(dir);
   if (n >= kStatePathBytes) return false;
   memcpy(c.renderer_path, dir, n + 1);
   store(c.renderer_frame, frame);
   const uint32_t count = ((__atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED) >> 8) + 1) & 0xFFFFFFu;
-  store(c.renderer_ask, count << 8 | 1);
+  store(c.renderer_ask, count << 8 | kind);
   signal(c.guest_signal);
   return true;
 }
 inline Ask ask_wait(Map& m) {
   Control& c = *m.control;
-  const uint32_t count = __atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED) >> 8;   // the guest's own
+  const uint32_t ask = __atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED);
+  const uint32_t count = ask >> 8;
+  const uint32_t success = (ask & 0xFF) == kStateLoad ? kRendererChecked : kRendererWritten;
   for (;;) {
     const uint32_t seen = load(c.app_signal);
     const uint32_t done = load(c.renderer_done);
     if ((done >> 8) == count)
-      return (done & 0xFF) == kRendererWritten ? Ask::kWritten : Ask::kNotWritten;
+      return (done & 0xFF) == success ? Ask::kWritten : Ask::kNotWritten;
     if (load(c.app_request) == kStop) return Ask::kStop;
     if (!wait(c.app_signal, seen, c.wait_ms)) {
       store(c.guest_timeouts, c.guest_timeouts + 1);
       if (app_gone(m)) return Ask::kGone;
     }
   }
+}
+
+inline bool checking_renderer(const Control& c) {
+  return (load(c.renderer_ask) & 0xFF) == kStateLoad;
 }
 
 inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
@@ -662,14 +671,15 @@ inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
 inline uint32_t renderer_asked(const Control& c, uint32_t* frame, char* dir) {
   const uint32_t word = load(c.renderer_ask);
   *frame = load(c.renderer_frame);
-  memcpy(dir, c.renderer_path, kStatePathBytes);
+  memcpy(dir, (word & 0xFF) == kStateLoad ? c.app_state_path : c.renderer_path, kStatePathBytes);
   dir[kStatePathBytes - 1] = '\0';
   return word >> 8;
 }
 
-// The app: answers ask `count`: renderer.bin was written into its directory, or not.
-inline void renderer_answer(Map& m, uint32_t count, bool written) {
-  store(m.control->renderer_done, count << 8 | (written ? kRendererWritten : kRendererNotWritten));
+// The app: answers ask `count` with the result of writing or checking renderer.bin.
+inline void renderer_answer(Map& m, uint32_t count, bool ok) {
+  const uint32_t success = checking_renderer(*m.control) ? kRendererChecked : kRendererWritten;
+  store(m.control->renderer_done, count << 8 | (ok ? success : kRendererNotWritten));
   signal(m.control->app_signal);
 }
 

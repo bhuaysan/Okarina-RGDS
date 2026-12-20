@@ -196,8 +196,20 @@ int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse,
     boundary::answer_state(m, w, boundary::kStateSaved);
     return 0;
   }
-  if (!is_file(dir, "fake.txt") || !is_file(dir, "renderer.bin")) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/fake.txt", dir);
+  FILE* f = fopen(path, "r");
+  unsigned frame = 0;
+  const bool valid = f && fscanf(f, "fake state %u", &frame) == 1;
+  if (f) fclose(f);
+  if (!valid || !is_file(dir, "renderer.bin")) {
     fprintf(stderr, "guest: STATE load refused at frame %u: %s: its guest.bin is missing or not a state of this image and format\n", k, dir);
+    boundary::answer_state(m, w, boundary::kStateRefused);
+    return 0;
+  }
+  if (!boundary::ask_begin(m, frame, "", boundary::kStateLoad) ||
+      boundary::ask_wait(m) != boundary::Ask::kWritten) {
+    fprintf(stderr, "guest: STATE load refused at frame %u: renderer.bin failed validation\n", k);
     boundary::answer_state(m, w, boundary::kStateRefused);
     return 0;
   }

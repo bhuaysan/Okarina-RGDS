@@ -109,6 +109,8 @@ bool session_save(Session* session, FILE* f);
 // replayed before the save, in *frame. nullptr, the reason in session_line(), when the file is
 // not one this build wrote or is malformed.
 Session* session_open_state(const char* path, uint32_t* frame);
+// Read and check the whole file against the guest frame without opening a session.
+bool session_check_state(const char* path, uint32_t expected);
 // Between two frames, with none waiting: work ahead for later frames, about `budget_ns` of it
 // (textures.h, Cache::idle). Needs the session's GLES context current.
 void session_idle(Session* session, uint64_t budget_ns);

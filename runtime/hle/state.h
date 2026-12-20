@@ -164,6 +164,8 @@ void threads_state_load(const StateSched& sched, const StateThread* threads, uin
 
 // --- the modules -----------------------------------------------------------------------------
 uint32_t memory_state_ranges(StateRange* out);                      // state_memory.cpp
+void memory_state_start();
+bool memory_state_initial(const StateRange& range);
 const char* memory_state_check(const StateRange* r, uint32_t n);
 const char* memory_state_map(const StateRange* r, uint32_t n);
 const char* memory_state_seal(const StateRange* r, uint32_t n, uint32_t commit);
@@ -235,6 +237,7 @@ uint8_t* capture_shadow_at(uint32_t offset);
 bool capture_boundary_on();
 uint32_t capture_boundary_state_request(char* dir);
 void capture_boundary_state_answer(uint32_t result);
+bool capture_boundary_check_renderer(uint32_t frame);
 bool capture_boundary_ask_begin(uint32_t frame, const char* dir);
 bool capture_boundary_ask_wait();
 [[noreturn]] void capture_boundary_load_end(const char* dir);

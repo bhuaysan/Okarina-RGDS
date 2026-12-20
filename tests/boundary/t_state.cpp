@@ -73,6 +73,15 @@ int main(int argc, char** argv) {
   check((word & 0xFF) == boundary::kStateLoad && (word >> 8) == 1 && strcmp(dir, "/data/st/one") == 0,
         "the guest did not read the request as written");
 
+  // An older app's successful write cannot authorize a load.
+  check(boundary::ask_begin(app, 99, "", boundary::kStateLoad), "check request failed");
+  uint32_t saved = 0;
+  const uint32_t count = boundary::renderer_asked(c, &saved, dir);
+  check(boundary::checking_renderer(c) && saved == 99 && strcmp(dir, "/data/st/one") == 0 &&
+            c.renderer_path[0] == 0, "load check exposed a writable path or lost its saved frame");
+  boundary::store(c.renderer_done, count << 8 | boundary::kRendererWritten);
+  check(boundary::ask_wait(app) == boundary::Ask::kNotWritten, "a save answer authorized a load");
+
   const pid_t child = fork();
   if (child == 0) {
     boundary::Map g;

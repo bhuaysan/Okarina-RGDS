@@ -192,6 +192,54 @@ grep -aq "^guest: STOP boundary state request: app_state's kind 7 is not one the
   grep -qx 'pica-live: command exit 3' "$T/rk.txt" && ok ||
   bad "request: a request of kind 7 did not stop the guest by name: $(grep -a '^pica-live\|^guest: \(STOP\|END\)' "$T/rk.txt" | tail -n 2 | tr '\n' ' ')"
 
+# --- load requests before handoff -------------------------------------------------------------
+# A bad pair must leave the live guest drawing the uninterrupted pictures. Use
+# regular files with intact headers, and a valid renderer from a different frame.
+for fault in guest renderer mismatch old; do
+  d=$T/broken-$fault
+  cp -R "$T/q3" "$d"
+  case $fault in
+    guest|renderer)
+      head -c 32 "$T/q3/$fault.bin" >"$d/$fault.bin"
+      if [ "$fault" = guest ]; then reason='file ends early'; else reason='GPU record'; fi ;;
+    mismatch)
+      cp "$T/q5/renderer.bin" "$d/renderer.bin"
+      reason='frame 5 differs from guest frame 3' ;;
+    old)
+      # Format 3 ends the HID record before the gyroscope fields.
+      python3 - "$d/guest.bin" <<'PY'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, 'rb').read())
+data[8] = 3
+at = 24
+while at < len(data):
+    kind, size = struct.unpack_from('<II', data, at)
+    if kind == 12:
+        struct.pack_into('<I', data, at + 4, 88)
+        del data[at + 8 + 88:at + 8 + size]
+        break
+    at += 8 + size
+open(path, 'wb').write(data)
+PY
+      mkdir -p "$T/old.sd/savedata"
+      echo live >"$T/old.sd/savedata/keep.bin"
+      live old --request 1 load "$d" -- --frames 12
+      grep -qx "pica-live: restarted from $d at frame 3" "$T/old.txt" &&
+        grep -qx 'pica-live: command exit 4' "$T/old.txt" &&
+        echo live | cmp -s - "$T/old.sd/savedata/keep.bin" && ok || bad "request: format 3 did not restart"
+      continue ;;
+  esac
+  mkdir -p "$T/pair-$fault.sd/savedata"
+  echo live >"$T/pair-$fault.sd/savedata/keep.bin"
+  live "pair-$fault" --request 1 load "$d" -- --frames 6
+  grep -aq "$reason" "$T/pair-$fault.txt" && grep -aq '^guest: STATE load refused' "$T/pair-$fault.txt" &&
+    grep -qx 'pica-live: state request answered 2' "$T/pair-$fault.txt" &&
+    grep -qx 'pica-live: command exit 4' "$T/pair-$fault.txt" &&
+    cmp -s "$T/la/digests.txt" "$T/pair-$fault/digests.txt" &&
+    echo live | cmp -s - "$T/pair-$fault.sd/savedata/keep.bin" && ok || bad "request: $fault did not preserve the run and live save"
+done
+
 # --- a damaged renderer.bin ------------------------------------------------------------------
 # renderer <name> <reason> <python on d, a bytearray of renderer.bin>: refused naming <reason>.
 R=$T/r3.bin

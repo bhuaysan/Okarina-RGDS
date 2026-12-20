@@ -24,7 +24,7 @@
 //                   On a load answered kStateLoading the guest ends (exit 7) and pica-live does
 //                   what the app does: a new boundary file from the state's frame, the session
 //                   from <dir>/renderer.bin, and <cmd...> started again with "--state-load
-//                   <dir>" appended ("pica-live: restarted from <dir> at frame <n>").
+//                   <dir> --state-saves live" appended ("pica-live: restarted from <dir> at frame <n>").
 //   --part          as the app: "--state-part-fd <n>" appended to <cmd...>, shared memory the
 //                   renderer's part goes into, so the guest writes a requested save behind the game
 // Whenever the guest asks for the renderer's part of a state (a save with --boundary), it is
@@ -125,9 +125,9 @@ int main(int argc, char** argv) {
     }
   }
   if (wait_ms == 0 || i >= argc || i + 1 >= argc) return usage();
-  // The command, with room for the "--state-load <dir>" of a restart and the terminating NULL.
+  // The command, with room for --state-part-fd, --state-load, --state-saves and the terminating NULL.
   int cmd_n = argc - i - 1;
-  char** cmd = static_cast<char**>(calloc(size_t(cmd_n) + 5, sizeof(char*)));
+  char** cmd = static_cast<char**>(calloc(size_t(cmd_n) + 7, sizeof(char*)));
   if (cmd == nullptr) return 2;
   for (int j = 0; j < cmd_n; ++j) cmd[j] = argv[i + 1 + j];
   int part_fd = -1;
@@ -195,6 +195,12 @@ int main(int argc, char** argv) {
       const uint32_t count = boundary::renderer_asked(c, &frame, dir);
       char bin[boundary::kStatePathBytes + 16];
       snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
+      if (boundary::checking_renderer(c)) {
+        const bool valid = session_check_state(bin, frame);
+        if (!valid) printf("pica-live: load refused: %s\n", session_line(session));
+        boundary::renderer_answer(m, count, valid);
+        continue;
+      }
       bool written = false;
       const char* part_why = "";
       if (frame != k) printf("pica-live: renderer state for frame %u not written: the session is at frame %u\n", frame, k);
@@ -239,6 +245,8 @@ int main(int argc, char** argv) {
         }
         cmd[cmd_n] = const_cast<char*>("--state-load");
         cmd[cmd_n + 1] = const_cast<char*>(request_dir);
+        cmd[cmd_n + 2] = const_cast<char*>("--state-saves");
+        cmd[cmd_n + 3] = const_cast<char*>("live");
         child = spawn(cmd);
         printf("pica-live: restarted from %s at frame %u\n", request_dir, k);
         requested = false;

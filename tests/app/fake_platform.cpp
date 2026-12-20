@@ -841,18 +841,30 @@ bool session_save(Session* s, const char* path) {
   ++g_renderer_saves;
   return true;
 }
-Session* session_open_state(const char* path, uint32_t* frame) {
+static bool read_state(const char* path, uint32_t* frame) {
   FILE* f = fopen(path, "r");
   unsigned n = 0;
   const bool ok = f != nullptr && fscanf(f, "fake renderer %u", &n) == 1;
   if (f != nullptr) fclose(f);
   if (!ok) {
     g_session_why = "renderer state: not a renderer state of this version (fake)";
-    return nullptr;
+    return false;
   }
+  *frame = n;
+  return true;
+}
+bool session_check_state(const char* path, uint32_t expected) {
+  uint32_t frame;
+  if (!read_state(path, &frame)) return false;
+  if (frame == expected) return true;
+  g_session_why = "renderer state: frame differs from guest frame (fake)";
+  return false;
+}
+Session* session_open_state(const char* path, uint32_t* frame) {
+  if (!read_state(path, frame)) return nullptr;
   ++g_sessions;
   Session* s = new Session;
-  s->first = *frame = n;
+  s->first = *frame;
   return s;
 }
 uint32_t session_screen_texture(Session*, int screen, uint32_t* rows, uint32_t* gl_w,
