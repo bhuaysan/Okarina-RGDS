@@ -32,6 +32,15 @@ else
   echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
 fi
 
+# The release game has one launcher entry. The builder opens its settings.
+if sed -n '/^## Settings$/,/^## /p' README.md | grep -qF '**Game settings**' &&
+   ! grep -qiF 'Okarina RGDS Settings' README.md; then
+  echo "ok:   README points to Game settings without a separate launcher entry"
+else
+  echo "FAIL: check the Android settings instructions in README.md"
+  fail=1
+fi
+
 # HLE status lives at the handler: every SVC() line of runtime/hle/svc_list.inc ends
 # with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
 # kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.

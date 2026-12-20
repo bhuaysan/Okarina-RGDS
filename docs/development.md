@@ -162,12 +162,14 @@ Add these options to the `build` command. Use `--help` to see all options.
 
 ### Signing key
 
-The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key. A new build with the same key installs as an update.
+The first CLI build creates a signing key in `~/.config/oot3d-builder/` by default. Keep this key. A new build with the same key installs as an update.
 
-A game that the builder APK on the device installed has a different key. Remove that game before you install your own build. Your saves stay:
+Only uninstall the game if its signing key differs from the CLI key, for example when
+switching from the Android builder. Back up `Okarina-RGDS` first and keep it in place.
+Saves and save states stay there. This command removes the game and its private settings.
 
 ```bash
-adb uninstall dev.oot3dnative.game
+adb uninstall dev.okarina.game
 ```
 
 ## Where to read next
@@ -184,10 +186,6 @@ adb uninstall dev.oot3dnative.game
 | `docs/device-rgds.md` | measured hardware facts of the RG DS: RK3568, Mali-G52, two independent 640×480 displays |
 | `docs/rom-layout.md` | verified `.cci` offsets, ExeFS/RomFS/FST structure |
 | `docs/toolchain.md` | what a host needs and how each tool must be invoked |
-
-Older text and code comments name `ROADMAP.md`, `AGENTS.md`, review files and round numbers.
-Those belonged to an earlier way of working and are not in this repository. We fix such a
-reference when we touch the file it is in.
 
 ## Target hardware
 

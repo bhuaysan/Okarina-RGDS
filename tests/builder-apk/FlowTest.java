@@ -98,6 +98,7 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.WAITING, "a first install: Android's Install dialog");
         f.report("INSTALLED", "dev.okarina.game versionCode=1");
         check(f.screen() == Flow.Screen.DONE && f.rebuild(), "installed: done, and a later build is a rebuild");
+        check(f.gameSettings(), "Game settings is available immediately after the first install");
         f.refresh(env(true, ONE, true, ROOM, true));
         check(f.screen() == Flow.Screen.DONE, "back from the game: done stays");
         f.back();
@@ -217,7 +218,11 @@ final class FlowTest {
 
         // The game's own settings button (the owner's decision 2026-12-12: not a launcher entry).
         final Flow gs = new Flow();
-        gs.refresh(env(true, ONE, true, ROOM, true));
+        gs.refresh(env(true, List.of(), true, ROOM, true));
+        check(gs.screen() == Flow.Screen.NO_DUMP && !gs.gameSettings(), "restore the dump to reach Game settings");
+        gs.refresh(env(true, TWO, true, ROOM, true));
+        check(gs.screen() == Flow.Screen.PICK && !gs.gameSettings(), "pick a dump before Game settings");
+        gs.pick("b.cci");
         check(gs.screen() == Flow.Screen.READY && gs.gameSettings(), "game settings offered where the game is installed");
         final Flow gn = new Flow();
         gn.refresh(env(true, ONE, true, ROOM, false));

@@ -47,11 +47,23 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 2. Install the builder on the handheld.
 3. Make a folder with the name `Okarina-RGDS` in the device storage.
 4. Copy your game file into this folder.
-5. Open the builder. Android asks for two permissions. Allow them:
-   - **All files access**: the builder reads your game file.
-   - **Install unknown apps**: the builder installs the game.
-6. Tap **Build and install**. The build takes approximately 15 seconds.
-7. Confirm the install. The game is now an app.
+5. Open the builder and grant **All files access**. If it finds several game files, choose one.
+6. Tap **Build and install**. Allow **Install unknown apps** for the builder when Android asks.
+7. Confirm the installation. Tap **Play** or launch **Okarina RGDS** from the app list.
+
+Keep the builder and your game file for [Game settings](#settings) and updates.
+The builder stores your game's signing key in its private app data. With that key,
+**Rebuild with these settings** updates the installed game in place.
+
+If you uninstall the builder or clear its data, the game still runs and its in-game
+menu still works. You lose the signing key. Reinstalling the builder restores access
+to **Game settings** with your game file, but the next build uses a new key.
+Android then requires a one-time reinstall of the game. You can cancel and keep playing
+the installed version.
+
+Before choosing **Reinstall**, back up the entire `Okarina-RGDS` folder and leave it in
+place. Your saves and save states stay in that shared folder. Reinstalling the game
+resets its private settings.
 
 #### Upgrading from builder v0.0.1 or v0.0.2
 
@@ -63,7 +75,7 @@ you can keep the installed game and builder.
    Make sure you still have your game file.
 2. Uninstall the old **builder**. Leave the game installed. Removing the builder
    deletes the separate key it used to sign your game.
-3. Install the new builder and grant both permissions again.
+3. Install the new builder and grant the permissions again when prompted.
 4. When you next build the game, the new builder uses a new game key. Android
    requires reinstalling the game too. Confirm the replacement only after checking
    your backup. Keep the shared `Okarina-RGDS` folder in place.
@@ -110,16 +122,27 @@ To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbe
 
 ## Settings
 
-On the RG DS and the RG DDS, open **Okarina RGDS Settings** in the app list. You can change these settings:
+On the RG DS and RG DDS, the game has one app-list entry, **Okarina RGDS**.
+Open **Game settings** from the builder in either of these ways.
+
+- Just after installation, tap **Game settings** on the screen with **Play**.
+- Later, open the builder with your game file in `Okarina-RGDS`. Choose the file
+  if asked. Tap **Game settings** on the screen with **Rebuild with these settings**.
+
+Tap **Done** when finished. Changes take effect the next time you start the game.
+You can change the following without rebuilding.
 
 - Resolution. The RG DS has 2×, the panel's size and the 3DS size; the RG DDS has 3×, which is its panels' size, and the 3DS size.
 - Top screen, on the RG DS only: full panel (4:3), or the 3DS shape. The RG DDS's top panel has the 3DS shape (5:3).
 - Aim by motion: on or off, sensitivity, direction.
 - Frame counter at start.
+- Game language.
 
-A change applies at the next start of the game.
+Use **Build settings** to choose defaults for the next APK you build.
 
-You can also set these in the builder and build again. The game installs as an update. Your saves stay.
+Even without the builder, press the key with Anbernic's mark during play to change
+controls, game language or frame rate and to save or load states. R3 toggles the
+frame counter.
 
 ## Problems
 
@@ -140,7 +163,7 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
 - `cmake`, `ninja` and a C++20 compiler.
 - Python 3.11 or newer, with the package `cryptography`.
 - The Android SDK and NDK. See [docs/toolchain.md](docs/toolchain.md).
-- `adb`, and USB debugging on the RG DS.
+- `adb`, and USB debugging on the RG DS or RG DDS.
 - Your game file, as given in [What you need](#what-you-need).
 
 ### Steps
@@ -164,13 +187,17 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
    python3 builder/oot3d-builder build --rom game.cci --out okarina.apk
    ```
 
-4. Install the game APK on the handheld:
+4. The CLI keeps its own signing key on your computer (by default in
+   `~/.config/oot3d-builder/`). Keep it for updates. If the installed game was
+   signed with another key, including the Android builder's, back up
+   `Okarina-RGDS` and [uninstall the game](docs/development.md#signing-key) first.
+   Leave the shared folder in place for your saves and save states.
+
+   Install the game APK on the handheld:
 
    ```bash
    adb install -r okarina.apk
    ```
-
-The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key.
 
 The first start of the game builds its shaders, which takes about 20 seconds. The game builds the
 rest while you play and keeps it for later starts. You can take the result to a later installation
