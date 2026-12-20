@@ -31,14 +31,23 @@ open(sys.argv[1], 'wb').write(bytes(r.randrange(256) for _ in range(4096)))" "$T
   esac
   cp "$T/$1/savedata/keep.bin" "$T/$1.keep"
 }
-completed() {
-  [ "$1" -eq 0 ] && grep -aqx 'debug: PASS state_services' "$2" &&
-    grep -aqx 'guest: EXIT ExitProcess' "$2" && ! grep -aEq 'guest: (STOP|FAIL)|debug: FAIL' "$2"
+completed() {  # exit status, log, expected state operation
+  [ "$1" -eq 0 ] && awk -v operation="$3" '
+    /guest: (STOP|FAIL)|debug: FAIL/ { failed = 1 }
+    /^guest: STATE saved at frame 3 / && operation == "save" { state = NR }
+    /^guest: STATE loaded from / && operation == "load" { state = NR }
+    /^debug: read back .* a=00000001 b=00000008 / { readback = NR }
+    /^debug: PASS state_services$/ { pass = NR }
+    END {
+      if (failed || !state || state >= readback || readback >= pass) exit 1
+      if (pass >= NR || $0 != "guest: EXIT ExitProcess") exit 1
+    }
+  ' "$2"
 }
 
 mkdir -p "$T/a.sd"
 guest --save-dir "$T/a.sd" --state-save-at 3 "$T/s3" >"$T/a.log" 2>&1
-completed "$?" "$T/a.log" && grep -aq '^guest: STATE saved at frame 3 ' "$T/a.log" && [ -f "$T/s3/savedata/st.bin" ] && ok ||
+completed "$?" "$T/a.log" save && [ -f "$T/s3/savedata/st.bin" ] && ok ||
   { bad "no state at frame 3: $(grep -a '^guest: STATE\|^guest: STOP' "$T/a.log")"; echo "STATE-LIVE: FAIL"; exit 1; }
 # Check the entire file, including the untouched bytes on either side of the writes.
 for size in 64 80; do
@@ -57,12 +66,33 @@ for frame in range(1, 9):
 PYTHON
   guest --save-dir "$T/$name" --state-load "$T/s3" --state-saves live >"$T/$name.log" 2>&1
   rc=$?
-  completed "$rc" "$T/$name.log" && grep -aq '^guest: STATE loaded from ' "$T/$name.log" && ok ||
+  completed "$rc" "$T/$name.log" load && ok ||
     bad "$name: did not finish (exit $rc): $(grep -a 'FAIL\|STOP' "$T/$name.log" | head -n 2)"
   cmp -s "$T/$name.keep" "$T/$name/savedata/keep.bin" && ok || bad "$name: keep.bin changed"
   cmp -s "$T/$name.expected" "$T/$name/savedata/st.bin" && ok || bad "$name: wrong live bytes or writes"
   [ "$(ls "$T/$name/savedata" | tr '\n' ' ')" = "keep.bin st.bin " ] && ok || bad "$name: unexpected files"
 done
+
+# Keep the successful run's files and change one piece of evidence at a time.
+# A load followed by a STOP used to pass even with exit 3.
+rejected() {
+  if completed "$1" "$2" load; then bad "live: accepted $3"; else ok; fi
+}
+rejected 3 "$T/live.log" "a nonzero exit"
+sed '/^guest: STATE loaded from /a\
+guest: STOP FSFile Write 0x4 bytes at 0xc beyond the save file (0x0 bytes)
+' "$T/live.log" >"$T/stop.log" || exit 1
+rejected 0 "$T/stop.log" "a STOP after loading"
+sed '/^debug: read back /a\
+debug: FAIL t_state_services.c:174 same
+' "$T/live.log" >"$T/mismatch.log" || exit 1
+rejected 0 "$T/mismatch.log" "a failed readback"
+sed '/^debug: read back /s/a=00000001/a=00000000/' "$T/live.log" >"$T/readback.log" || exit 1
+rejected 0 "$T/readback.log" "a readback mismatch despite PASS"
+sed '/^debug: PASS state_services$/d' "$T/live.log" >"$T/no-pass.log" || exit 1
+rejected 0 "$T/no-pass.log" "a missing fixture verdict"
+sed '$d' "$T/live.log" >"$T/no-exit.log" || exit 1
+rejected 0 "$T/no-exit.log" "a missing ExitProcess"
 
 # --- copy and the default -------------------------------------------------------------------------
 for mode in copy default; do
