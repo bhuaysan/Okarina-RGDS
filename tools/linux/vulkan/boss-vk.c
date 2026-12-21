@@ -91,12 +91,32 @@ static VkBlendFactor factor(int x) {
     return VK_BLEND_FACTOR_ZERO;
   case 1:
     return VK_BLEND_FACTOR_ONE;
+  case 768: return VK_BLEND_FACTOR_SRC_COLOR;
+  case 769: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+  case 772: return VK_BLEND_FACTOR_DST_ALPHA;
+  case 773: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+  case 774: return VK_BLEND_FACTOR_DST_COLOR;
+  case 775: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+  case 32769: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+  case 32770: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+  case 32771: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+  case 32772: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
   case 770:
     return VK_BLEND_FACTOR_SRC_ALPHA;
   case 771:
     return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
   default:
     TEST(0);
+  }
+}
+static VkBlendOp blend_op(int op) {
+  switch (op) {
+  case 32774: return VK_BLEND_OP_ADD;
+  case 32778: return VK_BLEND_OP_SUBTRACT;
+  case 32779: return VK_BLEND_OP_REVERSE_SUBTRACT;
+  case 32775: return VK_BLEND_OP_MIN;
+  case 32776: return VK_BLEND_OP_MAX;
+  default: TEST(0);
   }
 }
 static VkSamplerAddressMode wrap(int x) {
@@ -111,6 +131,90 @@ static VkSamplerAddressMode wrap(int x) {
     TEST(0);
   }
 }
+static void upload_texture(VkDevice device, const VkPhysicalDeviceMemoryProperties *mem,
+                         VkCommandBuffer command, VkBuffer buf, Texture t,
+                         Image *src, VkDescriptorImageInfo *images, int i) {
+  TEST((t.mag == 9728 || t.mag == 9729) &&
+       t.min >= 9984 && t.min <= 9987);
+  VkSamplerCreateInfo si = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      // GL minification modes 9984..9987 encode the texel filter
+      // in bit zero and the mip filter in bit one.
+      .minFilter = (t.min & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+      .magFilter = t.mag == 9729 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+      .mipmapMode = (t.min & 2) ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                : VK_SAMPLER_MIPMAP_MODE_NEAREST,
+      .minLod = t.lo,
+      .maxLod = t.hi,
+      .addressModeU = wrap(t.s),
+      .addressModeV = wrap(t.t)};
+  CHECK(vkCreateSampler(device, &si, NULL, &images[i].sampler));
+  src[i] =
+      make_image(device, mem, t.w, t.h,
+                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                 t.hi + 1, VK_FORMAT_R8G8B8A8_UNORM, 0);
+  images[i].imageView = src[i].view;
+  images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = src[i].image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t.hi + 1, 0, 1}};
+  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
+                       &barrier);
+  for (int j = 0; j <= t.hi; j++) {
+    int w = t.w >> j, h = t.h >> j;
+    VkBufferImageCopy copy = {
+        .bufferOffset = t.offset,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, j, 0, 1},
+        .imageExtent = {w, h, 1}};
+    vkCmdCopyBufferToImage(command, buf, src[i].image, barrier.newLayout, 1,
+                           &copy);
+    t.offset += w * h * 4;
+  }
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  barrier.oldLayout = barrier.newLayout;
+  barrier.newLayout = images[i].imageLayout;
+  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
+                       NULL, 1, &barrier);
+}
+
+static void bind_material(VkDevice device, VkDescriptorPool pool, VkDescriptorSetLayout layout,
+                        VkBuffer buf, const Draw *d, const VkDescriptorImageInfo *images,
+                        VkDescriptorSet *sets, int i, int instanced, int sequence) {
+  VkDescriptorSetAllocateInfo sa = {
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      .descriptorPool = pool,
+      .descriptorSetCount = 1,
+      .pSetLayouts = &layout};
+  CHECK(vkAllocateDescriptorSets(device, &sa, &sets[i]));
+  VkDescriptorBufferInfo uniform = {buf, d->uniform,
+                                    instanced ? Batch * Block : Block};
+  VkWriteDescriptorSet writes[4];
+  for (int k = 0; k < 4; k++) {
+    writes[k] = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = sets[i],
+        .dstBinding = k,
+        .descriptorCount = 1,
+        .descriptorType = k < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                            : sequence ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+                                       : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
+    if (k == 3)
+      writes[k].pBufferInfo = &uniform;
+    // Inactive sampler bindings are never accessed by the shader.
+    else
+      writes[k].pImageInfo = &images[d->tex[k] < 0 ? 0 : d->tex[k]];
+  }
+  vkUpdateDescriptorSets(device, 4, writes, 0, NULL);
+}
+
 static const VkFormat packed_formats[8] = {
     VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R8G8B8A8_SSCALED,
     VK_FORMAT_R8G8B8A8_USCALED, VK_FORMAT_R16G16_SSCALED,
@@ -131,8 +235,7 @@ static VkPipeline make_pipeline(VkDevice device,
                                 VkRenderPass pass, State s, int instanced,
                                 uint32_t packed_stride) {
   TEST(s.mode == 4 || s.mode == 5);
-  TEST(s.eq == 32774 && s.ae == 32774);
-  TEST(s.depth == 513 || s.depth == 518 || s.depth == 519);
+  TEST(s.depth >= 512 && s.depth <= 519);
   VkVertexInputBindingDescription vb = {
       0, packed_stride ? packed_stride : Stride, VK_VERTEX_INPUT_RATE_VERTEX};
   VkVertexInputAttributeDescription va[8];
@@ -150,7 +253,14 @@ static VkPipeline make_pipeline(VkDevice device,
     size_t len;
     const char *suffix = instanced ? (i ? "frag.inst.spv" : "vert.inst.spv")
                                    : (i ? "frag.spv" : "vert.spv");
-    void *code = source(s.program, suffix, &len);
+    void *file = NULL;
+    const void *code;
+#ifdef PLUS_VULKAN
+    if (s.program)
+      code = play_spirv(s.program, i, &len);
+    else
+#endif
+      code = file = source(s.program, suffix, &len);
     VkShaderModuleCreateInfo sc = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = len,
@@ -160,7 +270,7 @@ static VkPipeline make_pipeline(VkDevice device,
     stages[i].stage =
         i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
     CHECK(vkCreateShaderModule(device, &sc, NULL, &stages[i].module));
-    free(code);
+    free(file);
   }
   VkPipelineVertexInputStateCreateInfo vi = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -185,7 +295,7 @@ static VkPipeline make_pipeline(VkDevice device,
   VkPipelineRasterizationStateCreateInfo rs = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
       .frontFace = VK_FRONT_FACE_CLOCKWISE,
-      .cullMode = s.cull ? VK_CULL_MODE_BACK_BIT : 0,
+      .cullMode = s.cull == 2 ? VK_CULL_MODE_FRONT_BIT : s.cull ? VK_CULL_MODE_BACK_BIT : 0,
       .lineWidth = 1};
   VkPipelineMultisampleStateCreateInfo ms = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -193,6 +303,8 @@ static VkPipeline make_pipeline(VkDevice device,
   VkPipelineColorBlendAttachmentState blend = {
       .colorWriteMask = s.mask,
       .blendEnable = s.blend,
+      .colorBlendOp = blend_op(s.eq),
+      .alphaBlendOp = blend_op(s.ae),
       .srcColorBlendFactor = factor(s.sr),
       .dstColorBlendFactor = factor(s.dr),
       .srcAlphaBlendFactor = factor(s.sa),
@@ -201,11 +313,16 @@ static VkPipeline make_pipeline(VkDevice device,
       .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
       .attachmentCount = 1,
       .pAttachments = &blend};
-  VkDynamicState viewport_state = VK_DYNAMIC_STATE_VIEWPORT;
+  VkDynamicState dynamic_states[] = {
+      VK_DYNAMIC_STATE_VIEWPORT,
+#ifdef PLUS_VULKAN
+      VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+#endif
+  };
   VkPipelineDynamicStateCreateInfo dynamic = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-      .dynamicStateCount = 1,
-      .pDynamicStates = &viewport_state};
+      .dynamicStateCount = sizeof dynamic_states / sizeof *dynamic_states,
+      .pDynamicStates = dynamic_states};
   VkGraphicsPipelineCreateInfo ci = {
       .pDynamicState = dual ? &dynamic : NULL,
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -276,6 +393,16 @@ static int draw_range(DrawContext *ctx, VkCommandBuffer c, int first, int end,
     Draw *d = &scene.d[i];
     VkDeviceSize offset = ctx->out.offsets[i];
     int slot = sequence ? seq.slot[i] : i;
+#ifdef PLUS_VULKAN
+    instanced = 0;
+    if (i == first || memcmp(scene.blend[i], scene.blend[i - 1], sizeof scene.blend[i]))
+      vkCmdSetBlendConstants(c, scene.blend[i]);
+    const int32_t *vp = scene.viewport[i];
+    if (i == first || memcmp(vp, scene.viewport[i - 1], sizeof scene.viewport[i])) {
+      VkViewport viewport = {vp[0], vp[1], vp[2], vp[3], 0, 1};
+      vkCmdSetViewport(c, 0, 1, &viewport);
+    }
+#endif
     int n = instanced ? instances(i, ctx->out.offsets) : 1;
     // Instancing requires the same cache offset, hence the same layout.
     int key = slot + (ctx->out.packed[i] ? MaxDraws : 0);
@@ -408,7 +535,11 @@ static int submit(int i) {
 // and buffer handles. Instances depend only on adjacent slots and offsets.
 // Bytes may change without changing the commands. In overlap mode the
 // CPU writes a different bank until the last submission completes.
+#ifdef PLUS_VULKAN
+typedef uint32_t CommandDraw[14];
+#else
 typedef uint32_t CommandDraw[6];
+#endif
 typedef struct {
   CommandDraw draws[MaxDraws];
   int count, acquire, calls, dst;
@@ -416,6 +547,9 @@ typedef struct {
 } Recording;
 static Recording recordings[2][2];
 static int keep_commands, recent[2];
+#ifdef PLUS_VULKAN
+#include "play-resources.h"
+#endif
 
 #ifdef BOSS_GAME
 // A changed mesh address alone invalidates a whole primary. Give moving
@@ -533,6 +667,10 @@ static int replay_commands(ReplayTimes *times, int first, int screen) {
     next[i][3] = d->count;
     next[i][4] = d->index;
     next[i][5] = d->uniform;
+#ifdef PLUS_VULKAN
+    memcpy(next[i] + 10, scene.blend[i], sizeof scene.blend[i]);
+    memcpy(next[i] + 6, scene.viewport[i], sizeof scene.viewport[i]);
+#endif
   }
   size_t bytes = count * sizeof *next;
   for (int i = 0; i < keep_commands; ++i) {
@@ -577,6 +715,10 @@ void export_screen(int i, int slot, ReplayBuffers *out) {
 
 void record_screen(int screen, int slot, int first, ReplayTimes *times) {
   TEST(slot >= 0 && slot < panel_images(screen));
+#ifdef PLUS_VULKAN
+  flush_uploads();
+  prepare_pipelines(first);
+#endif
   panel_slot[screen] = slot;
   double start = now();
   TEST(dual && !screens.recorded[screen]);
@@ -691,7 +833,17 @@ int run_native(void) {
   TEST(!getenv("LOWER_CACHE") || direct_panel);
   fprintf(stderr, "DIRECT_PANEL %d\n", direct_panel);
 #endif
+#ifdef PLUS_VULKAN
+  TEST(dual && direct_panel && !getenv("LOWER_CACHE") && !getenv("PARTS"));
+  memset(&scene, 0, sizeof scene);
+  memset(&seq, 0, sizeof seq);
+  memset(&screens, 0, sizeof screens);
+  memset(recordings, 0, sizeof recordings);
+  data = NULL;
+  instanced = 0;
+#else
   load_assets();
+#endif
 #else
 int main(int argc, char **argv) {
   TEST(argc == 2 || argc == 3);
@@ -735,6 +887,9 @@ int main(int argc, char **argv) {
       }
     }
   uint32_t bytes = output_offset + Width * Height * 4 * (dual ? 2 : 1);
+#ifdef PLUS_VULKAN
+  bytes += UploadBytes;
+#endif
   int shared = 0;
 #ifdef BOSS_REPLAY
   shared = getenv("DMA_RGBA") != NULL;
@@ -829,7 +984,7 @@ int main(int argc, char **argv) {
   CHECK(vkBindBufferMemory(device, buf, allocation, 0));
   void *mapped;
   CHECK(vkMapMemory(device, allocation, 0, bytes, 0, &mapped));
-  memcpy(mapped, data, scene.bytes);
+  if (scene.bytes) memcpy(mapped, data, scene.bytes);
   if (!sequence && !stream && (linear || !indexed))
     expand(mapped, offsets, linear);
   if (!sequence && !stream)
@@ -915,6 +1070,9 @@ int main(int argc, char **argv) {
   VkDescriptorSetLayout layout;
   CHECK(vkCreateDescriptorSetLayout(device, &lc, NULL, &layout));
   int set_count = scene.draws + (dual ? 2 : 0);
+#ifdef PLUS_VULKAN
+  set_count += MaxDraws;
+#endif
   VkDescriptorPoolSize sizes[] = {{bindings[0].descriptorType, 3 * set_count},
                                   {bindings[3].descriptorType, set_count}};
   VkDescriptorPoolCreateInfo pc = {
@@ -934,54 +1092,7 @@ int main(int argc, char **argv) {
   VkDescriptorImageInfo images[MaxTextures];
   for (int i = 0; i < scene.textures; i++) {
     Texture t = scene.t[i];
-    TEST((t.mag == 9728 || t.mag == 9729) &&
-         t.min >= 9984 && t.min <= 9987);
-    VkSamplerCreateInfo si = {
-        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-        // GL minification modes 9984..9987 encode the texel filter
-        // in bit zero and the mip filter in bit one.
-        .minFilter = (t.min & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
-        .magFilter = t.mag == 9729 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
-        .mipmapMode = (t.min & 2) ? VK_SAMPLER_MIPMAP_MODE_LINEAR
-                                  : VK_SAMPLER_MIPMAP_MODE_NEAREST,
-        .maxLod = t.hi,
-        .addressModeU = wrap(t.s),
-        .addressModeV = wrap(t.t)};
-    CHECK(vkCreateSampler(device, &si, NULL, &images[i].sampler));
-    src[i] =
-        make_image(device, &mem, t.w, t.h,
-                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                   t.hi + 1, attachment.format, 0);
-    images[i].imageView = src[i].view;
-    images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkImageMemoryBarrier barrier = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = src[i].image,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t.hi + 1, 0, 1}};
-    vkCmdPipelineBarrier(cmd[0], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
-                         &barrier);
-    for (int j = 0; j <= t.hi; j++) {
-      int w = t.w >> j, h = t.h >> j;
-      VkBufferImageCopy copy = {
-          .bufferOffset = t.offset,
-          .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, j, 0, 1},
-          .imageExtent = {w, h, 1}};
-      vkCmdCopyBufferToImage(cmd[0], buf, src[i].image, barrier.newLayout, 1,
-                             &copy);
-      t.offset += w * h * 4;
-    }
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = barrier.newLayout;
-    barrier.newLayout = images[i].imageLayout;
-    vkCmdPipelineBarrier(cmd[0], VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
-                         NULL, 1, &barrier);
+    upload_texture(device, &mem, cmd[0], buf, t, src, images, i);
   }
   uint32_t packed_stride = 0;
 #ifdef BOSS_REPLAY
@@ -1014,29 +1125,7 @@ int main(int argc, char **argv) {
                                   : make_pipeline(device, pipeline_layout, pass,
                                                   d->state, 1, stride);
     }
-    VkDescriptorSetAllocateInfo sa = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = pool,
-        .descriptorSetCount = 1,
-        .pSetLayouts = &layout};
-    CHECK(vkAllocateDescriptorSets(device, &sa, &sets[i]));
-    VkDescriptorBufferInfo uniform = {buf, d->uniform,
-                                      instanced ? Batch * Block : Block};
-    VkWriteDescriptorSet writes[4];
-    for (int k = 0; k < 4; k++) {
-      writes[k] = (VkWriteDescriptorSet){
-          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-          .dstSet = sets[i],
-          .dstBinding = k,
-          .descriptorCount = 1,
-          .descriptorType = bindings[k].descriptorType};
-      if (k == 3)
-        writes[k].pBufferInfo = &uniform;
-      // Inactive sampler bindings are never accessed by the shader.
-      else
-        writes[k].pImageInfo = &images[d->tex[k] < 0 ? 0 : d->tex[k]];
-    }
-    vkUpdateDescriptorSets(device, 4, writes, 0, NULL);
+    bind_material(device, pool, layout, buf, d, images, sets, i, instanced, sequence);
   }
   Image color = make_image(device, &mem, Width, Height, color_usage, 1,
                            attachment.format, shared);
@@ -1176,7 +1265,14 @@ int main(int argc, char **argv) {
   live = &draws;
   CHECK(vkEndCommandBuffer(cmd[0]));
   submit(0);
+#ifdef PLUS_VULKAN
+  resources = (Resources){.mem = &mem, .src = src, .images = images, .layout = layout,
+                          .pool = pool, .staging = bytes - UploadBytes};
+#endif
   replay_boss(&draws.out);
+#ifdef PLUS_VULKAN
+  end_resources();
+#endif
 #ifdef BOSS_GAME
   fprintf(stderr, "PARTS %d hits %u of %u\n", parts, parts_hit, parts_total);
 #endif

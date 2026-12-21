@@ -713,7 +713,8 @@ struct DisplayClock {
 #ifdef BOSS_GAME
   struct Flip { uint32_t frame; int screen; int64_t time, target; };
   // Allocate the full trace off the render thread's stack, before playback.
-  const unsigned trace_size = getenv("FULL_FIGHT") ? FightRecords : 200;
+  const unsigned trace_size =
+      getenv("OKARINA_VULKAN_PLAY") ? 0 : (getenv("FULL_FIGHT") ? FightRecords : 200);
   std::vector<Flip> flips = std::vector<Flip>(2 * trace_size);
   unsigned flip_count = 0;
   struct Sample { uint32_t frame, newer, changes, underruns; uint64_t silent, work; };
@@ -1561,6 +1562,10 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindSampler(0, filter == 2 ? linear : filter == 0 ? nearest : 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
+#ifdef BOSS_GAME
+  if (getenv("DIRECT_PANEL"))
+    glUniform1f(glGetUniformLocation(program, "visible_width"), float(tex_w) / boss::kPanelWidth);
+#endif
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
   // --ei native 2 (ROADMAP item 111): the top's 800x480 on its 640x384 place, box-filtered (blit.h).
   glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
@@ -2402,6 +2407,13 @@ void state_step(Run& r, boundary::Control& c) {
   const int slot = request.slot;
   if (!want) return;
   const char* what = want == boundary::kStateSave ? "save" : "load";
+#ifdef PLUS_VULKAN
+  // Vulkan attachments are not part of the GLES renderer snapshot.
+  if (getenv("DUAL_SCREEN")) {
+    toast("Vulkan: use in-game saves.");
+    return note("state %s refused: Vulkan renderer snapshots unavailable", what);
+  }
+#endif
   if (r.state_req != 0) {
     toast("%s refused. Loading.", want == boundary::kStateSave ? "Save" : "Load");
     return note("%s refused: the last request is not answered yet", what);
@@ -2722,6 +2734,9 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   s.set.counter = g_counter.load() ? 1 : 0;  // R3 may have changed it
   s.finger = false;
   s.sizes = platform::chooses_size();
+#ifdef PLUS_VULKAN
+  if (getenv("DUAL_SCREEN")) s.sizes = false;
+#endif
   const uint64_t t0 = now_ns();
   const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
   LOG("MENU opened after frame %u: no frame is read until it closes; the guest waits on the full "
@@ -2732,7 +2747,11 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   auto show = [&] {
     for (int i = 0; i < 2; ++i) {
       uint32_t rows = 0, tex_w = 0, tex_h = 0;
-      const GLuint image = session_screen_texture(r.session, i, &rows, &tex_w, &tex_h);
+      GLuint image = 0;
+#ifdef BOSS_GAME
+      image = boss::game_texture(i, &rows, &tex_w, &tex_h);
+#endif
+      if (!image) image = session_screen_texture(r.session, i, &rows, &tex_w, &tex_h);
       if (image == 0) continue;
       uint64_t swap = 0, buffer = 0;
       if (!present(display, context, screen[i], image, rows, tex_w, tex_h, program, vao, i, &swap,

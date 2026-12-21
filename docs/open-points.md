@@ -390,6 +390,20 @@ here.
       experimental. A sustained 60 Hz and general Vulkan support remain
       open. See
       [Guest work](../tools/linux/vulkan/README.md#guest-work-before-the-next-dsp-write-on-the-plus).
+    - The separate [Vulkan player](../tools/linux/vulkan/README.md#free-play-on-the-plus)
+      on the Plus starts from boot without a captured catalogue or an input script.
+      The two panels showed the title and Start prompt with live input devices open.
+      The recorded Hyrule run from boot through guest frame 10300 averaged about
+      57.6 upper FPS including transitions. It logged 2.36 s of inserted silence
+      with a partially warm Mesa cache. Shader compilation on first visits,
+      renderer snapshots and reads of pending colour attachments are still open.
+      The maintainer played twice on the Plus (2026-12-21, recordings
+      `20261221-232353` and `20261221-232821`). Both runs ended cleanly.
+      The first stuttered and the second felt much smoother. The sink inserted
+      14.88 s and 2.49 s of silence respectively (714188 and 119478 frames
+      at 48 kHz). The inputs differed. These logs do not measure displayed
+      FPS or attribute the stalls to shader compilation. Replay the same route
+      with cold and warm caches before judging the first visit.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

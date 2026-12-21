@@ -4,15 +4,17 @@
 #include "fight.h"
 
 namespace boss {
+constexpr int kPanelWidth = 480;
 // The direct attachments keep Vulkan row order. Fold the vertical
 // reversal of the DisplayTransfer into the sharp panel blit.
 constexpr const char *kDirectVertex = R"(#version 300 es
+uniform highp float visible_width;
 out vec2 uv;
 out vec2 tc;
 void main() {
   vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   uv = vec2(p.x, 1.0 - p.y);
-  tc = vec2(p.y, 1.0 - p.x);
+  tc = vec2(p.y * visible_width, 1.0 - p.x);
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }
 )";

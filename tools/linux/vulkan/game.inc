@@ -9,12 +9,17 @@ static bool in_flight, defer_idle, check_images, direct;
 static int writing[2];
 static uint32_t idle_records;
 static unsigned upper_hits;
+#ifndef PLUS_VULKAN
 struct CpuRecord {
   double ms;
   int upper, lower, reused;
 };
 static CpuRecord work_cpu[FightRecords];
-static uint32_t first_record, last_record;
+#endif
+static uint32_t first_record;
+#ifndef PLUS_VULKAN
+static uint32_t last_record;
+#endif
 static unsigned frames, top_frames, bottom_frames, calls[2];
 
 void with_game(void (*play)(void *), void *arg) {
@@ -24,16 +29,33 @@ void with_game(void (*play)(void *), void *arg) {
     return;
   }
   TEST(!play_callback);
+#ifdef PLUS_VULKAN
+  sources.clear();
+  texture_pages.reset();
+  meshes.new_store();
+  used = end = 0;
+  play_pixels.clear();
+  memset(output, 0, sizeof output);
+  memset(cropped, 0, sizeof cropped);
+  frames = idle_records = top_frames = bottom_frames = upper_hits = 0;
+  calls[0] = calls[1] = 0;
+  pending = 0;
+  drawing = -1;
+#endif
   play_callback = play;
   play_data = arg;
   dual = true;
+#ifndef PLUS_VULKAN
   const bool fight = getenv("FULL_FIGHT") != nullptr;
   first_record = fight ? (getenv("LATE_FIGHT") ? 15301 : FightFirst) : 9901;
   last_record = fight ? FightLast : 10079;
   variant = getenv("VS_BENCH");
   TEST(variant && !strcmp(variant, "both"));
   read_guards();
+#endif
   TEST(run_native() == 0);
+  play_callback = nullptr;
+  play_data = nullptr;
 }
 
 static void drain_game() {
@@ -70,7 +92,7 @@ static void play_game(ReplayBuffers *b) {
   TEST(!defer_idle || overlap);
   check_images = getenv("BOSS_PATTERN") != nullptr;
   direct = getenv("DIRECT_PANEL") != nullptr;
-  lower_cache.enabled = panel_images(1) > 2;
+  lower_cache.enabled = getenv("LOWER_CACHE") != nullptr;
   TEST(!lower_cache.enabled || (overlap && direct && !mixed));
   fprintf(stderr, "DEFER_IDLE %d\n", defer_idle);
   for (int i = 0; i < 2; ++i)
@@ -96,18 +118,20 @@ static void play_game(ReplayBuffers *b) {
           top_frames, bottom_frames, calls[0], calls[1]);
   fprintf(stderr, "STABLE_MESH %d hits %u of %u\n", stable, upper_hits,
           top_frames);
-  for (unsigned j = 0; j < frames; ++j) {
+#ifndef PLUS_VULKAN
+  for (unsigned j = 0; j < frames && j < FightRecords; ++j) {
     auto &c = work_cpu[j];
     fprintf(stderr, "DRAWCPU %u %.5f %d %d %d\n", j + first_record, c.ms, c.upper,
             c.lower, c.reused);
   }
   if (section_times)
-    for (unsigned j = 0; j < frames; ++j) {
+    for (unsigned j = 0; j < frames && j < FightRecords; ++j) {
       fprintf(stderr, "PASSES %u", j + first_record);
       for (auto v : sections[j])
         fprintf(stderr, " %.4f %.4f", v.wall, v.cpu);
       fprintf(stderr, "\n");
     }
+#endif
   delete[] b->shadow;
   b->shadow = nullptr;
   buffers = nullptr;
@@ -123,11 +147,38 @@ int game_frame(Session *s, const uint8_t *record, uint32_t size, uint32_t k) {
   }
   if (!dual)
     return session_frame(s, record, size, k, nullptr);
+#ifdef PLUS_VULKAN
+  // Bound retained resources across scene changes. Evict only before the
+  // first draw, never while a deferred screen is still using a slot.
+  auto &scene = *buffers->frame;
+  if (scene.textures > MaxTextures / 2 || buffers->states > MaxDraws / 2 ||
+      sources.size() > 2048 || play_pixels.size() > (32u << 20)) {
+    drain_game();
+    play_clear_textures();
+    play_pixels.clear();
+    sources.clear();
+    texture_pages.reset();
+  }
+  if (!scene.textures) {
+    // All four layout bindings must be valid even for an untextured draw.
+    // The shader only declares and reads the actual PICA sampler units.
+    add_image({1, 1, GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST, GL_REPEAT,
+               GL_REPEAT, 0, 0, 0}, {0, 0, 0, 0});
+  }
+  if (used > 1400 || end > buffers->capacity / 2u) {
+    drain_game();
+    meshes.new_store();
+    used = end = 0;
+  }
+#else
   TEST(k == first_record + frames && k <= last_record);
+#endif
   // Sample only the renderer. KMS presentation, the producer and the
   // audio thread are outside this interval. Log after the final flip.
+#ifndef PLUS_VULKAN
   const double start_cpu = Measure::read().cpu;
-  section = sections[frames];
+#endif
+  section = sections[frames % FightRecords];
   // With two banks the CPU can decode while the GPU reads the other
   // bank. expand() protects geometry from this frame and the last.
   // display_transfer waits before reusing commands or output images.
@@ -151,6 +202,10 @@ int game_frame(Session *s, const uint8_t *record, uint32_t size, uint32_t k) {
   }
   const uint8_t *initial[2] = {};
   for (int i = 0; i < 2; ++i) {
+    if (!session_screen_loaded(s, i)) {
+      shown[i] = -1;
+      continue;
+    }
     uint32_t rows;
     auto *address = session_screen(s, i, &rows);
     TEST(address && rows == (i ? 320u : 400u));
@@ -199,8 +254,10 @@ int game_frame(Session *s, const uint8_t *record, uint32_t size, uint32_t k) {
       fprintf(stderr, "IMAGE %u %d %016llx\n", k, i, (unsigned long long)hash);
     }
   }
+#ifndef PLUS_VULKAN
   work_cpu[frames] = {Measure::read().cpu - start_cpu, int(times.calls),
                       int(lower.calls), int(times.reused)};
+#endif
   upper_hits += times.reused;
   ++frames;
   top_frames += times.calls != 0;
@@ -212,10 +269,10 @@ int game_frame(Session *s, const uint8_t *record, uint32_t size, uint32_t k) {
 
 uint32_t game_texture(int i, uint32_t *rows, uint32_t *width,
                       uint32_t *height) {
-  if (!dual)
+  if (!dual || !frames || shown[i] < 0)
     return 0;
   *rows = i ? 320 : 400;
-  *width = Width;
+  *width = shown[i] < ScreenSlots && cropped[i][shown[i]] ? Width / 2 : Width;
   *height = i ? int(BottomHeight) : int(Height);
   TEST(panel[i][shown[i]]);
   return panel[i][shown[i]];

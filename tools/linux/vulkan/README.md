@@ -6,8 +6,74 @@ The two list trials in [the full comparison](#full-encounter-with-the-same-build
 delivered 59.89 and 59.88 FPS with no logged audio loss. This meets
 the target for this recording. The worst seconds had 54 and 52 new
 pictures. Both screens use Vulkan for rendering and transfers, with
-GLES for the final scale and blit. The prototype is opt-in and its
-resource catalogue only covers the recording.
+GLES for the final scale and blit. The fixed benchmark's catalogue only covers the
+recording. The separate free play build below starts with empty
+resource tables and has its own performance characteristics.
+
+## Free play on the Plus
+
+Use the Nintendo 3DS shelf entry `Okarina-Vulkan`. The usual CCI
+entry still runs the installed GLES player. The Vulkan launcher
+starts from boot with live controls, both panels at 2x, the normal
+menu and ALSA. It requests adaptive 60 FPS. Hold HOME for 1.5 s to
+return to BananaOS. Use the game's own save function. The port's
+savestates do not capture Vulkan attachments and are disabled here.
+
+This experiment needs the installed USA Rev 1 game, one CCI on the
+shelf and a working private PanVK directory for this BananaOS build.
+Keep the system libraries unchanged. From the repository root, set
+CC, CXX and GAME_LDFLAGS for the Linux ARM64 target as for the fixed
+player. Add glslang development files and SPIRV-Tools to the target
+sysroot (tested with Debian arm64 glslang 15.1.0 and glibc 2.41).
+The host needs glslangValidator and the guest's Android NDK.
+
+```sh
+BOSS_GAME=1 sh tools/build-guest.sh build/vk/play
+PLUS_VULKAN=1 TUNE_PLUS=1 bash tools/linux/vulkan/game-build.sh
+sh tools/linux/vulkan/install-play.sh /path/to/private-panvk
+```
+
+Omit the final argument to reuse the private library directory on
+the device from the earlier Vulkan trials. The installer copies the
+game's save and settings on first installation. Subsequent installs
+preserve the independent copy. No saves are synced back. The root
+is `/data/okarina/replay/vulkan-play`. The launcher keeps the two
+latest logs in `player/app.log` and `player/previous.log`. Automated
+launches use `play.sh --test` with a separate `test/` files directory.
+
+The live renderer translates each new pair from guest state, compiles
+the GLSL to SPIR-V on the Plus and builds graphics pipelines on demand.
+Texture writes invalidate decoded mip chains. When a cache fills, the
+renderer drains outstanding work before recycling the storage and any
+recorded bindings. The title uses multiple transfers per record,
+cropped outputs, smaller viewports and constant blend factors. Each
+display address retains its own crop until the next transfer to it.
+The final rotation, scale and overlays use GLES. PanVK warns that
+this driver is non-conformant. New shader combinations can stall the
+first visit and cause audible gaps. A TextureCopy reading a pending
+Vulkan colour attachment stops by name. General attachment readback,
+including the sepia ending, remains open.
+
+### Boot checks on the Plus, 2026-12-21
+
+All checks started the game code from boot. The no-script check used
+a copy of the player's save and settings with only a frame limit and
+a panel grab. Both displays showed the title sequence at frame 440,
+including the Start prompt and the FPS counter. It reached END ok
+after 1501 records. This did not test a human button press.
+
+The recording `20261213-170224-hyrule` exercised file selection,
+lighting, walking and riding. With a partially warm driver cache,
+the longer run reached END ok after 10301 records. The 173.4 s
+measurement included startup, scene changes and the frame 6450
+panel grab. The top displayed 9993 new pictures (about 57.6 FPS),
+the bottom 5120. ALSA reported 113374 inserted frames at 48 kHz
+(2.36 s), zero xruns and zero guest audio drops. The renderer
+uploaded 297 images and used 332 materials and 97 pipeline states.
+The app's sampled VmHWM reached 137016 KiB. No one listened to the
+speakers. These figures are for the free play path, with live shader
+compilation and no recorded specializations. The fixed fight result
+does not predict its speed.
 
 ## RG DS Plus panel experiment
 

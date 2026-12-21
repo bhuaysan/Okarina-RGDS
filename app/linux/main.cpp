@@ -159,7 +159,10 @@ int main(int argc, char** argv) {
   // after the Mesa cache is set (above) and before the run's KMS and GBM surfaces exist, so its
   // text has the panels to itself. Whatever it returns, the run starts (a program not linked
   // ahead links in play), unless a signal came during it.
-  prelink::run(g_device, panels, o.files, o.romfs, o.image, &g_signal);
+#ifdef PLUS_VULKAN
+  if (!getenv("DUAL_SCREEN"))
+#endif
+    prelink::run(g_device, panels, o.files, o.romfs, o.image, &g_signal);
   if (g_signal.load() != 0) {
     LOG("okarina-linux: signal %d before the run: nothing started", g_signal.load());
     kms::device_close(g_device);

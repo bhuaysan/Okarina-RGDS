@@ -4,7 +4,11 @@
 // One bounded generation. Keep the original bytes for exact comparisons and
 // the expanded vertices in the mapped device buffer. The queue is idle at
 // each frame boundary. No entry stores a pointer into the changing input.
+#ifdef PLUS_VULKAN
+enum { Arena = 24 * 1024 * 1024, Entries = 2048 };
+#else
 enum { Arena = 8 * 1024 * 1024, Entries = 2048 };
+#endif
 typedef struct {
   int next, count, span, source, output, frame, bucket;
 } Geometry;

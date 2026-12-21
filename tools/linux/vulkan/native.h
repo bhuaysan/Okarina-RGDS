@@ -5,7 +5,7 @@ extern "C" {
 #endif
 // Register 0 is float3, 1 signed byte4, 3 signed short2. The other
 // inputs use unsigned byte4. Registers 4 and 5 share one checked constant.
-enum { PackedStride = 36, BottomHeight = 640, LowerUniform = 560 };
+enum { PackedStride = 36, BottomHeight = 640, LowerUniform = MaxDraws == 640 ? 560 : 1024 };
 static const uint8_t packed_offset[8] = {0, 12, 16, 20, 24, 24, 28, 32};
 
 // Each screen has its own uniform range and retains all live meshes.
@@ -31,6 +31,13 @@ typedef struct {
   int calls, sync_fd, reused;
 } ReplayTimes;
 
+#ifdef PLUS_VULKAN
+int play_shader(const char *vertex, const char *fragment);
+const uint32_t *play_spirv(int id, int index, size_t *bytes);
+void play_upload(int id, const uint8_t *pixels, size_t size);
+void play_material(int slot, State state, const int tex[3]);
+void play_clear_textures(void);
+#endif
 int run_native(void);
 #ifdef BOSS_GAME
 enum { MaxPanelImages = 12 };

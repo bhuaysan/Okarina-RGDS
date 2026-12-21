@@ -1,9 +1,11 @@
 #!/bin/bash
-# Linux player with the opt-in fixed boss renderer. CC and CXX target
+# The fixed benchmark by default. PLUS_VULKAN=1 builds the free play
+# renderer with glslang and SPIRV-Tools for the target. CC and CXX target
 # aarch64 Linux and provide GLES, GBM, libdrm, ALSA and Vulkan headers.
 set -eu
 src=tools/linux/vulkan
 out=build/vk/game
+if [[ ${PLUS_VULKAN:-0} == 1 ]]; then out=build/vk/play; fi
 mkdir -p "$out/obj" build/vk/sequence
 for stage in vert frag; do
   glslangValidator --quiet -V "$src/transfer.$stage" -o build/vk/sequence/0.$stage.spv
@@ -18,6 +20,11 @@ fi
 files=("$src/replay-native.cpp" app/jni/{app,motion_core,input_core,shader_link}.cpp
        app/linux/{evdev,main,kms,platform_linux,log_ring,drm_ops,cli,standins,audio_alsa,alsa_ops,text,message,message_show,prelink,prelink_run}.cpp
        runtime/pica/*.cpp runtime/pica/replay/*.cpp)
+if [[ ${PLUS_VULKAN:-0} == 1 ]]; then
+  flags+=(-DPLUS_VULKAN)
+  files+=("$src/play-shader.cpp")
+  GAME_LDFLAGS="${GAME_LDFLAGS:-} -lglslang -lglslang-default-resource-limits -lSPIRV -lSPIRV-Tools-opt -lSPIRV-Tools"
+fi
 objects=()
 pids=()
 join_batch() {

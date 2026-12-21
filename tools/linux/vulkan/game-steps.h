@@ -1,5 +1,4 @@
-// Only in the instrumented guest for the short boss state. Keep writes
-// out of the measured loop and use the same binary for every rule.
+// The Vulkan guest. Keep the per-step trace for benchmark runs only.
 #pragma once
 #include <sched.h>
 #include "fight.h"
@@ -16,6 +15,7 @@ struct Sample {
 };
 static Sample samples[(FightRecords + 1) / 2];
 static unsigned count;
+static bool playing;
 static bool ready_only, short_reserve, headroom, rolling;
 static bool ceiling, initialized_only;
 static unsigned guarded_floor;
@@ -43,6 +43,7 @@ static void begin(uint32_t frame, uint32_t backlog, int busy,
       }
       fprintf(stderr, "guest: cpu 2\n");
     }
+    playing = getenv("OKARINA_VULKAN_PLAY") != nullptr;
     initialized_only = getenv("INITIALIZED_BUSY") != nullptr;
     ceiling = getenv("PROBE_CEILING") != nullptr;
     rolling = getenv("ROLLING_BUDGET") != nullptr;
@@ -63,6 +64,12 @@ static void begin(uint32_t frame, uint32_t backlog, int busy,
       fprintf(stderr, "guest: STOP invalid boss comparison pattern\n");
       exit(1);
     }
+  }
+  // Free play only needs the preceding two steps for pacing.
+  if (playing && count == 3) {
+    samples[0] = samples[1];
+    samples[1] = samples[2];
+    count = 2;
   }
   if (count >= sizeof samples / sizeof *samples) {
     fprintf(stderr, "guest: STOP boss step trace full at %u\n", frame);
@@ -142,6 +149,7 @@ static bool skip(bool normal) {
 static void draw() { samples[count - 1].extra = true; }
 
 static void report() {
+  if (playing) return;
   fprintf(stderr, "guest: initialized busy %d\n", initialized_only);
   fprintf(stderr, "guest: queue slots %u\n", boundary::kFrameSlots);
   fprintf(stderr, "guest: ceiling %d\n", ceiling);

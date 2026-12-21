@@ -11,7 +11,12 @@ static int panel_images(int screen) {
 }
 #else
 int panel_images(int screen) {
+#ifdef PLUS_VULKAN
+  (void)screen;
+  return ScreenSlots;
+#else
   return screen && getenv("LOWER_CACHE") ? MaxPanelImages : 2;
+#endif
 }
 #endif
 static struct {

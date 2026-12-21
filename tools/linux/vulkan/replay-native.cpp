@@ -1,5 +1,5 @@
-// Fixed boss window. Only the shader and texture catalogue comes from the
-// offline run. All draws, uniforms, indices and vertex attributes are live.
+// The benchmark looks up captured shaders and textures. PLUS_VULKAN
+// resolves them from the running game, starting with empty caches.
 #include "replay-native.h"
 #ifdef BOSS_GAME
 #include "game.h"
@@ -31,12 +31,13 @@ static bool overlap, record_ahead;
 static void drain_game();
 #endif
 static int submitted;
-static const uint8_t *output[2][2];
+static const uint8_t *output[2][ScreenSlots];
 static int destination[2], shown[2];
+static bool cropped[2][ScreenSlots];
 
 static int screen_slot(int screen, const uint8_t *address,
                        const uint8_t **initial) {
-  for (int slot = 0; slot < 2; ++slot) {
+  for (int slot = 0; slot < ScreenSlots; ++slot) {
     auto &held = output[screen][slot];
     if (held == address)
       return slot;
@@ -47,7 +48,7 @@ static int screen_slot(int screen, const uint8_t *address,
       return slot;
     }
   }
-  fprintf(stderr, "pica: STOP third framebuffer for screen %d\n", screen);
+  fprintf(stderr, "pica: STOP Vulkan framebuffer slots exhausted for screen %d\n", screen);
   exit(1);
 }
 static int drawing = -1;
@@ -70,7 +71,7 @@ struct Constant {
 };
 static std::vector<Constant> constants[MaxPrograms];
 
-static void read_guards() {
+[[maybe_unused]] static void read_guards() {
   FILE *f = fopen("vsbench/guards.txt", "r");
   TEST(f);
   unsigned id, mask, bits;
@@ -179,6 +180,13 @@ static ReplayTimes times;
 static double upload, stage;
 static bool staged;
 static uint32_t pending;
+#ifdef PLUS_VULKAN
+static uint32_t pending_bytes;
+bool pending_colour(uint32_t src, uint32_t bytes) {
+  return pending && src < uint64_t(pending) + pending_bytes &&
+         pending < uint64_t(src) + bytes;
+}
+#endif
 static int rebuilt, vertices;
 static bool mixed, keep_commands, refit;
 static int refitted;
@@ -201,6 +209,20 @@ struct Source {
   int id;
 };
 static std::vector<Source> sources;
+#ifdef PLUS_VULKAN
+static std::vector<uint8_t> play_pixels;
+static int add_image(Texture t, const std::vector<uint8_t> &rgba) {
+  auto &s = *buffers->frame;
+  TEST(s.textures < MaxTextures && play_pixels.size() + rgba.size() <= 64u << 20);
+  t.offset = int(play_pixels.size());
+  play_pixels.insert(play_pixels.end(), rgba.begin(), rgba.end());
+  buffers->textures = play_pixels.data();
+  int id = s.textures++;
+  s.t[id] = t;
+  play_upload(id, rgba.data(), rgba.size());
+  return id;
+}
+#endif
 static int refreshes;
 static bool page_filter;
 // A bit remains set for the lifetime of the renderer. A positive result
@@ -261,8 +283,8 @@ static int wrap(int w) {
                                   : GL_CLAMP_TO_EDGE;
 }
 
-// Resolve a changed texture by comparing every decoded mip to the immutable
-// Vulkan images. A new image outside this recording needs an upload path.
+// Reuse a texture only if its sampling state and every decoded mip match.
+// Free play can also upload a previously unseen image.
 static int texture(const pica::TexUnit &t, const uint8_t *src,
                    size_t *hint) {
   auto same = [&](const Source &s) {
@@ -324,7 +346,7 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
       found->id = id;
     return id;
   }
-#ifdef BOSS_CATALOGUE
+#if defined(BOSS_CATALOGUE) || defined(PLUS_VULKAN)
   const int id = add_image(key, rgba);
   if (found == sources.end()) add_source(t, id);
   else found->id = id;
@@ -371,6 +393,9 @@ static void preload_catalogue() {
 }
 
 static int match_sources(const char *vert, const char *frag) {
+#ifdef PLUS_VULKAN
+  return play_shader(vert, frag);
+#else
   bool seen[MaxPrograms] = {};
   for (int j = 0; j < buffers->states; ++j) {
     int id = buffers->materials[j].state.program;
@@ -392,6 +417,7 @@ static int match_sources(const char *vert, const char *frag) {
 #endif
   fprintf(stderr, "pica: STOP uncatalogued shader pair\n");
   exit(1);
+#endif
 }
 
 // The live non-instanced vertex shader already owns the exact translation.
@@ -473,6 +499,10 @@ static uint32_t vertex_key(const pica::Gpu &gpu, const pica::VshConfig &v,
 struct FragmentKey {
   uint32_t vertex, sources, zeros, semantics;
   pica::TevStage stages[6];
+#ifdef PLUS_VULKAN
+  uint32_t shape;
+  uint8_t lit, normquat[4], view[3];
+#endif
   uint8_t coordinates[3][2], colour[4], buffer[2], alpha, fog;
 };
 struct NativePair {
@@ -496,6 +526,14 @@ static int native_pair(uint32_t vertex, const pica::VshConfig &v,
   memcpy(key.buffer, c.buffer_input, sizeof key.buffer);
   key.alpha = alpha;
   key.fog = c.fog;
+#ifdef PLUS_VULKAN
+  if (c.lit) {
+    key.lit = 1;
+    key.shape = c.lit_shape;
+    memcpy(key.normquat, v.normquat, sizeof key.normquat);
+    memcpy(key.view, v.view, sizeof key.view);
+  }
+#endif
   if (!entries.empty() && !memcmp(&entries[last].key, &key, sizeof key))
     return entries[last].id;
   for (size_t i = 0; i < entries.size(); ++i)
@@ -735,7 +773,8 @@ struct DrawState {
   int material;
   bool valid;
   bool same(const pica::Gpu &gpu) const {
-    return valid &&
+    // Light uniforms and the D0 table can change outside the cached register ranges.
+    return valid && !c.lit &&
            !memcmp(regs, gpu.regs() + 0x047, sizeof regs) &&
            light == gpu.reg(0x1C6) &&
            !memcmp(shader, gpu.regs() + 0x2B0, sizeof shader) &&
@@ -800,16 +839,38 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
   auto drawTime = stamp();
   TEST(frame.draws < MaxDraws && d.count && d.count <= 65536);
   const bool bottom = fb.height == 320;
-  TEST((bottom && dual && fb.width == 240) ||
-       (fb.height == 400 && fb.width == 480));
+  TEST((bottom ? dual : fb.height == 400) && (fb.width == 240 || fb.width == 480));
+#ifdef PLUS_VULKAN
+  // The title can populate both buffers of one screen in a single
+  // record. Complete the old pass before recycling its command buffer.
+  if (!pending && destination[bottom] >= 0) {
+    const uint8_t *initial[2] = {};
+    submit_screens(destination, shown, initial);
+    finish_top();
+    destination[0] = destination[1] = -1;
+    submitted = -1;
+  }
+#else
   TEST(!(bottom ? lower : times).calls);
+#endif
   TEST(drawing == -1 || drawing == int(bottom));
   drawing = bottom;
   TEST(!pending || pending == fb.colour_addr);
+  const int cull = d.cull == 1 ? 2 : int(bool(d.cull));
+#ifdef PLUS_VULKAN
+  auto &vp = frame.viewport[frame.draws];
+  const int xscale = fb.width == 240 ? 2 : 1;
+  vp[0] = d.viewport_x * xscale;
+  vp[1] = d.viewport_y * 2;
+  vp[2] = int(d.viewport_w) * xscale;
+  vp[3] = int(d.viewport_h) * 2;
+  TEST(vp[2] > 0 && vp[3] > 0);
+#else
   TEST(!d.viewport_x && !d.viewport_y && d.viewport_w == fb.width &&
        d.viewport_h == fb.height && d.cull != 1);
+#endif
   if (!pending) {
-    if (early && first_draw) {
+    if (early && first_draw && destination[!bottom] >= 0) {
       double begin = now();
       int other = !bottom;
 #ifdef BOSS_GAME
@@ -821,6 +882,9 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     }
     TEST(dual || targets.bind(gpu) == pica::kNumRegs);
     pending = fb.colour_addr;
+#ifdef PLUS_VULKAN
+    pending_bytes = fb.width * fb.height * 4;
+#endif
   } else
     TEST(dual || targets.redraw(gpu));
   auto at = [&](uint32_t addr, uint32_t bytes) {
@@ -906,10 +970,23 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     TEST(pica::vsh_config(gpu, &v) == pica::kNumRegs);
     TEST(pica::combiner_config(gpu, &c) == pica::kNumRegs);
     TEST(pica::fragment_ops(gpu) == pica::kNumRegs);
-    TEST(pica::fragment_config(gpu, &f) == pica::kNumRegs && f.alpha_func);
+    TEST(pica::fragment_config(gpu, &f) == pica::kNumRegs);
+    // With the Never alpha function every fragment is discarded, including
+    // the title demo's draw whose texture unit is disabled.
+    if (!f.alpha_func) {
+#if defined(BOSS_GAME) || defined(BOSS_CATALOGUE)
+      state.valid = false;
+#endif
+      return;
+    }
     TEST(pica::fog_config(gpu, &fog) == pica::kNumRegs);
     c.fog = fog.on;
-    TEST(!c.lit && !c.unknown_rgb &&
+#ifdef PLUS_VULKAN
+    TEST(!c.lit || !c.lit_light[1][3] || pica::combiner_lit_mapped(c, v));
+#else
+    TEST(!c.lit);
+#endif
+    TEST(!c.unknown_rgb &&
          pica::lighting_off_shown(c, f) == pica::kNumRegs);
     if (native_keys)
       vertex = vertex_key(gpu, v, &inputs);
@@ -979,7 +1056,7 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
                        ? GL_TRIANGLES
                        : GL_TRIANGLE_STRIP) ||
         s.depth != int(d.depth_test ? depth[d.depth_func] : GL_ALWAYS) ||
-        s.cull != bool(d.cull) || s.write != d.depth_write ||
+        s.cull != cull || s.write != d.depth_write ||
         s.blend != f.blend)
       return false;
     return !f.blend ||
@@ -995,10 +1072,10 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     while (slot < buffers->states && !matches(slot))
       ++slot;
   }
-#ifdef BOSS_CATALOGUE
+#if defined(BOSS_CATALOGUE) || defined(PLUS_VULKAN)
   if (slot == buffers->states) {
     State s = {id, d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP,
-               int(bool(d.cull)), int(d.depth_test ? depth[d.depth_func] : GL_ALWAYS),
+               cull, int(d.depth_test ? depth[d.depth_func] : GL_ALWAYS),
                int(d.depth_write), int(f.blend), GL_ONE, GL_ZERO, GL_ONE, GL_ZERO,
                GL_FUNC_ADD, GL_FUNC_ADD, mask};
     if (f.blend) {
@@ -1009,14 +1086,23 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
       s.eq = eq[f.eq[0]];
       s.ae = eq[f.eq[1]];
     }
+#ifdef PLUS_VULKAN
+    play_material(slot, s, tex);
+#else
     add_material(s, tex);
+#endif
   }
+#ifdef BOSS_CATALOGUE
   observe(id, v);
+#endif
 #endif
   TEST(slot < buffers->states);
   if (material_hint)
     *material_hint = slot;
   int i = frame.draws++;
+#ifdef PLUS_VULKAN
+  memcpy(frame.blend[i], f.colour, sizeof f.colour);
+#endif
   buffers->slots[i] = slot;
   buffers->offsets[i] = table[mesh].offset;
   frame.d[i].count = d.count;
@@ -1031,10 +1117,14 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     saved_vertices += d.count - (m.hi - m.lo + 1);
   }
   // Keep the bottom bindings stable when the upper draw count changes.
+#ifdef PLUS_VULKAN
+  int uniform = i;
+#else
   int uniform = i - first_draw + (bottom ? LowerUniform : 0);
   TEST(uniform < (bottom ? int(MaxDraws)
                   : dual ? int(LowerUniform)
                          : int(MaxDraws)));
+#endif
 #ifdef BOSS_GAME
   if (overlap && (frame.frame & 1))
     uniform += MaxDraws;
@@ -1059,6 +1149,15 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
   memcpy(u + 171 * 16, squash, 8);
   memcpy(u + 172 * 16, &v.bools, 4);
   memcpy(u + 173 * 16, &ref, 4);
+#ifdef PLUS_VULKAN
+  memcpy(u + 174 * 16, c.buffer_colour, sizeof c.buffer_colour);
+  if (c.lit) {
+    memcpy(u + 175 * 16, c.lit_primary, sizeof c.lit_primary);
+    memcpy(u + 176 * 16, c.lit_light, sizeof c.lit_light);
+    memcpy(u + 192 * 16, c.lit_spec, sizeof c.lit_spec);
+    memcpy(u + 208 * 16, c.lit_lut, sizeof c.lit_lut);
+  }
+#endif
   drawTime.split(Pack);
 }
 
@@ -1263,10 +1362,14 @@ void display_transfer(const pica::Transfer &t, uint32_t src,
   // At the Plus 2x scale the upper target already has the destination
   // width. Both transfers fetch one texel and reverse the row order.
   bool bottom = t.in_h == 320;
+  // The title crops the first half of a wide attachment. Keep the
+  // visible extent with the address until FBINFO selects it.
+  const bool crop = t.flags == 0x1004 && t.in_w == 480 && t.out_w == 240;
+  const bool full = t.in_w == t.out_w &&
+                    ((t.in_w == 240 && t.flags == 0x1000) ||
+                     (t.in_w == 480 && t.flags == 0x1001000));
   if (!dst || !pending || pending != src || drawing != int(bottom) ||
-      t.in_h != t.out_h || t.in_w != t.out_w ||
-      (bottom ? t.in_w != 240 || t.flags != 0x1000
-              : t.in_h != 400 || t.in_w != 480 || t.flags != 0x1001000)) {
+      (!bottom && t.in_h != 400) || t.in_h != t.out_h || (!crop && !full)) {
     fprintf(stderr,
             "pica: STOP Vulkan DisplayTransfer %ux%u to %ux%u flags %08x src "
             "%08x pending %08x\n",
@@ -1274,6 +1377,7 @@ void display_transfer(const pica::Transfer &t, uint32_t src,
     exit(1);
   }
   destination[bottom] = screen_slot(bottom, dst, nullptr);
+  cropped[bottom][destination[bottom]] = crop;
 #ifdef BOSS_GAME
   // With two recordings a miss always resets the one not submitted
   // last. A hit only selects a buffer. Delay the wait until both the
@@ -1371,7 +1475,11 @@ static void configure(ReplayBuffers *b) {
   if (b && getenv("PRELOAD_GLSL"))
     preload_catalogue();
   reuse_vertex = b && getenv("REUSE_VERTEX_GLSL");
+#ifdef PLUS_VULKAN
+  reuse_vertex = true;
+#else
   TEST(!reuse_vertex || !catalogue.empty());
+#endif
   native_keys = b && getenv("NATIVE_KEYS");
   compare_keys = b && getenv("COMPARE_KEYS");
   TEST(!compare_keys || native_keys);
@@ -1379,9 +1487,13 @@ static void configure(ReplayBuffers *b) {
   refit = b && getenv("REFIT_MESH");
   bool pair = keep_commands && getenv("SECOND_COMMAND");
   TEST(!refit || pair);
+#ifdef PLUS_VULKAN
+  TEST(dual && native_keys && pair && !compare_keys && !refit && !variant);
+#else
   TEST(!native_keys || (variant && pair && !refit));
   TEST(!dual || (native_keys && !compare_keys && !count_gpu &&
                  !getenv("CHECK_HANDOFF") && !strcmp(variant, "both")));
+#endif
   mixed = b && getenv("MIXED_INDEX");
   TEST(!mixed || reuse_vertex);
   bool packing = b && b->packed_stride;
