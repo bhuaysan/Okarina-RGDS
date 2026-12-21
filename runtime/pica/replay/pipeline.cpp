@@ -12,6 +12,9 @@
 #include <optional>
 
 #include "profile.h"
+#ifdef BOSS_REPLAY
+#include "replay-native.h"
+#endif
 
 namespace pipeline {
 
@@ -486,6 +489,21 @@ bool Pipeline::fetch(const pica::Draw& d, uint32_t* lo_out, uint32_t* hi_out, ui
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
+#ifdef BOSS_REPLAY
+  if (boss::buffers || boss::split_gpu) {
+    pica::Framebuffer top;
+    *stop = pica::framebuffer(gpu, &top);
+    if (*stop != pica::kNumRegs) return false;
+    if (boss::split_gpu) boss::gpu_draw(top.height);
+    if (boss::buffers && (top.height == 400 || boss::dual)) {
+      *stop = 0x111;
+      if (!draw_held()) return false;
+      boss::draw(gpu, d, top, vram_, fcram_, targets_, shaders_, programs_, hud_,
+                 kDepthFuncs, kBlendFactors, kBlendEquations);
+      return true;
+    }
+  }
+#endif
   // kLeverDirect (pipeline.h): this draw's GL calls listed, made at the next flush point.
   gl_.set_on(holds_ && (levers & kLeverDirect) == 0);
   // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from

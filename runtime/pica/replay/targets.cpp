@@ -7,6 +7,9 @@
 #include <string.h>
 
 #include "profile.h"
+#ifdef BOSS_REPLAY
+#include "replay-native.h"
+#endif
 #include "texture.h"
 
 namespace targets {
@@ -885,6 +888,13 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   const bool half = (t.flags >> 24 & 3) == 1;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   uint8_t* to = memory(dst, out_bytes);
+#ifdef BOSS_REPLAY
+  if (boss::dual) {
+    boss::display_transfer(t, src, to);
+    *done = true;
+    return true;
+  }
+#endif
   const int i = source_of(src, in_bytes, t.in_w, t.in_h, dst, out_bytes);
   if (i < 0 || to == nullptr || uint64_t(out_w) * t.out_h * 3 != out_bytes) return true;
   // The output is held at the source's scale. With the 2x1 downscale from a source held at
@@ -937,7 +947,13 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(gw), GLsizei(gh));
-  pass_state(pack_vao_, set_[i].colour);
+  GLuint input = set_[i].colour;
+#ifdef BOSS_REPLAY
+  if (boss::buffers && t.in_h == 400)
+    input = boss::transfer(src, input, set_[i].gw, set_[i].gh);
+  boss::gpu_boundary(t.in_h, false);
+#endif
+  pass_state(pack_vao_, input);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   const GLuint program = gl_half ? transfer_program_ : transfer_copy_program_;
   glUseProgram(program);
@@ -958,6 +974,9 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) glClearBufferfv(GL_COLOR, 0, none);
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+#ifdef BOSS_REPLAY
+  boss::gpu_boundary(t.in_h, true);
+#endif
   ok = gl_ok() && ok;
   restore(saved);
   ++restores_;

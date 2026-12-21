@@ -34,8 +34,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "../shared/boundary.h"
 #include "ipc.h"
 #include "svc_handlers.h"
+#ifdef BOSS_GAME
+#include "state.h"
+#include "game-steps.h"
+#endif
 
 namespace {
 
@@ -127,9 +132,12 @@ struct {
   uint64_t steps, between, late, cut, behind, off, models, bones, moved, fresh, jumped;
   uint64_t backlog[kBacklogKinds];
 } g_count;
-uint32_t g_calm = kCalmSteps;   // steps in a row whose backlog was below kBehind
+uint32_t g_calm = kCalmSteps;   // consecutive steps without any overload signal
 uint64_t g_busy_count[kBusyKinds];   // steps by the app's busy share
 uint64_t g_busy_steps = 0;           // steps left out for the busy share alone
+#ifdef BOSS_GAME
+uint64_t g_audio_steps = 0;          // low audio with neither a full queue nor a busy app
+#endif
 struct BusySample {
   uint64_t ns;    // a step's begin, CLOCK_MONOTONIC
   uint32_t busy;  // app_busy_us then
@@ -150,6 +158,11 @@ int busy_percent() {
     if (wall_us > 0 && wall_us < 1000000) share = int(uint64_t(uint32_t(now.busy - oldest.busy)) * 100 / wall_us);
     else g_busy_have = 0;
   }
+#ifdef BOSS_GAME
+  // Before the first completed record the app has not published a CPU
+  // clock reading. Subtracting zero would include player initialization.
+  if (boss_steps::initialized_only && oldest.busy == 0) share = -1;
+#endif
   oldest = now;
   g_busy_next = (g_busy_next + 1) % kBusySteps;
   if (g_busy_have < kBusySteps) ++g_busy_have;
@@ -432,8 +445,19 @@ void interp_begin(GuestCpu* cpu) {
   const int busy = busy_percent();
   if (busy >= 0) ++g_busy_count[uint32_t(busy) / 10 < kBusyKinds ? uint32_t(busy) / 10 : kBusyKinds - 1];
   const bool full = backlog >= kBehind, busy_behind = busy >= int(kBusyPercent);
+#ifdef BOSS_GAME
+  using boundary::InterpAudio;
+  const uint32_t levers = lever_mask();
+  const auto audio = (levers & kLeverNoInterpReserve) ? InterpAudio::kInactive : capture_interp_audio();
+  const bool low = audio == InterpAudio::kLow;
+  boss_steps::begin(capture_state_frame(), backlog, busy, audio);
+  if (busy_behind && !full && !low) ++g_busy_steps;
+  if (low && !full && !busy_behind) ++g_audio_steps;
+  g_calm = full || busy_behind || low ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
+#else
   if (busy_behind && !full) ++g_busy_steps;
   g_calm = full || busy_behind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
+#endif
   if (camera == 0 || !guest_range_writable(camera, kCamEye + sizeof g_now->cam)) return;
   g_now->camera = camera;
   memcpy(g_now->cam, guest(camera + kCamEye), sizeof g_now->cam);
@@ -448,7 +472,14 @@ void interp_begin(GuestCpu* cpu) {
     ++g_count.late;
     return;
   }
-  if (g_calm < kCalmSteps) {   // the app is behind, or was a moment ago
+#ifdef BOSS_GAME
+  const bool eligible = boss_steps::eligible((g_count.steps & 1) == 0, full, audio);
+  const bool alternate = eligible && !boss_steps::busy_limit(busy_behind) &&
+                         !(levers & kLeverNoInterpRecovery);
+  if (boss_steps::skip(g_calm < kCalmSteps && !alternate)) {
+#else
+  if (g_calm < kCalmSteps) {
+#endif
     ++g_count.behind;
     return;
   }
@@ -456,6 +487,9 @@ void interp_begin(GuestCpu* cpu) {
   word(r + kEarliest) = g_earliest - 1;   // one VBlank before the true picture
   g_step = Step::between;
   ++g_count.between;
+#ifdef BOSS_GAME
+  boss_steps::draw();
+#endif
   cpu->r[2] = 1;
 }
 
@@ -502,15 +536,27 @@ const char* interp_state_refusal() {
 
 void interp_report() {
   if (g_vblank_count == 0) return;
+#ifdef BOSS_GAME
+  boss_steps::report();
+#endif
   char busy[160];
   int at = 0;
   for (uint32_t i = 0; i < kBusyKinds && at < int(sizeof busy); ++i)
     at += snprintf(busy + at, sizeof busy - at, "%s%llu", i == 0 ? "" : "/", (unsigned long long)g_busy_count[i]);
+#ifdef BOSS_GAME
+  fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
+          "%llu steps behind by the share alone, %llu low audio signals without CPU or queue pressure\n",
+          kBusySteps, busy, (unsigned long long)g_busy_steps, (unsigned long long)g_audio_steps);
+  fprintf(stderr,
+          "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
+          "%llu behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
+#else
   fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
           "%llu steps behind by the share alone\n", kBusySteps, busy, (unsigned long long)g_busy_steps);
   fprintf(stderr,
           "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
           "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
+#endif
           "models %llu (%llu new, %llu jumped), matrices %llu (%llu blended)\n",
           (unsigned long long)g_count.steps, (unsigned long long)g_count.off,
           (unsigned long long)g_count.between,

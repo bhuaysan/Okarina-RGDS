@@ -14,7 +14,9 @@ NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
 [ -x "$CXX" ] || { echo "GUEST BUILD: FAIL - no NDK compiler at $CXX"; exit 2; }
 mkdir -p "$OUT"
-"$CXX" -std=c++20 -O2 -g -marm -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+spike=
+if [ "${BOSS_GAME:-0}" = 1 ]; then spike="-DBOSS_GAME -Itools/linux/vulkan"; fi
+"$CXX" -std=c++20 $spike -O2 -g -marm -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
   -Wno-c99-designator \
   -static -Wl,--image-base=0x60000000 \
   -o "$OUT/guest" \

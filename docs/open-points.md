@@ -299,6 +299,97 @@ here.
       (16 minutes, 46 % of the steps with a picture in between, no silence after the first 10 s) and
       was not bothered by the changes of rate. On the RG DDS one replay each of the recording above:
       99.47 % of the top pictures on time with the app of 2026-12-17, 99.59 % with this one.
+    - The experimental Linux player on the Plus ran the first flash of recording
+      `20261221-024458` with
+      game logic, ALSA and both panels. Four runs per path with adaptive extra pictures gave
+      38.95 top pictures/s with GLES and 37.99 with Vulkan. At 30 Hz both held the cadence
+      after retaining every change and correcting early presentation. The render thread
+      spent 15.94 and 10.65 ms per step respectively before presentation. The short test
+      uses a fixed resource catalogue and GLES for the final panel blit. Sustained 60 Hz
+      and general Vulkan support remain open. See the [player results](../tools/linux/vulkan/README.md#player-results).
+    - The next Plus trial deferred the Vulkan wait across guest records without draws and
+      let the guest consider an extra picture on every recovery step with sufficient audio
+      and CPU time. In eight short runs per path using the same recovery rule, the upper
+      panel showed 48.97 pictures/s with Vulkan and 41.66 with GLES. During the flash the
+      rates were 46.78 and 39.93. There was no silence in the warm section. The fixed
+      catalogue still limits this comparison to one attack. See [Idle records and extra
+      pictures](../tools/linux/vulkan/README.md#idle-records-and-extra-pictures-on-the-plus-2026-12-21).
+    - Direct Vulkan rendering to both shared screen images removed two separate transfer
+      passes on a two-screen update. With a 4 ms queue margin for both APIs and the normal
+      sound buffers, eight Plus runs per path averaged 57.33 upper pictures/s with Vulkan
+      and 43.52 with GLES. During the first flash alone the figures were 56.33 and 39.87.
+      Neither path inserted silence in the warm section. Vulkan still uses the fixed
+      catalogue and a final GLES blit. A full fight and sustained 60 Hz remain open.
+      See [Direct rendering](../tools/linux/vulkan/README.md#rendering-directly-to-the-shared-images-on-the-plus-2026-12-21).
+    - Recording the next Vulkan command buffer while the GPU finishes the previous one
+      reduced mean render work from 25.96 to 22.17 ms per step. Eight short Plus trials
+      per arm with lighter diagnostics gave 57.94 upper pictures/s against 57.39 with
+      direct Vulkan before and 45.00 with GLES. The slowest second was 55 with the new
+      path. Of 440 steps, 19 lost an extra picture with a low sound reserve and 11 at
+      high render CPU. Relaxing those checks gave no consistent gain. See
+      [Recording while the GPU runs](../tools/linux/vulkan/README.md#recording-while-the-gpu-runs-on-the-plus).
+    - In the Plus Vulkan spike, direct register stores and reuse of decoded draw state
+      reduced render CPU from 12.30 to 11.59 ms on the same regular flash records.
+      Eight runs per path gave 57.80 upper pictures/s against 56.57 for the previous
+      Vulkan path and 45.45 for GLES. A separate mesh stream reduced CPU further to
+      10.87 ms but delivered 57.39 pictures/s. Keep the simpler quickstate path for
+      comparisons. Its 28 missing intermediate poses in 440 steps all coincided with
+      low sound reserve. Sustained 60 Hz with sound remains open. See
+      [Graphics command processing](../tools/linux/vulkan/README.md#processing-fewer-graphics-commands-on-the-plus).
+    - The Plus Vulkan spike now holds 60 Hz through the first boss attack. Eight
+      matched runs showed all 880 upper pictures one refresh apart and all 440 lower
+      pictures two apart. No inserted silence or ALSA xrun occurred in any complete
+      run. The previous Vulkan path gave 57.74 FPS, GLES 45.07. Reserve one frame
+      slot while the DSP is ahead and fill it directly. The first PCM write now
+      waits for 22 blocks (148 ms on average). There were still ten longer upper
+      intervals during startup across eight runs. Keep this experimental. The fixed
+      catalogue in these short tests covered one attack. See
+      [Pacing on the Plus](../tools/linux/vulkan/README.md#pacing-the-guest-renderer-and-audio-on-the-plus).
+    - The Vulkan prototype now covers the recorded Ganondorf encounter from
+      the introduction through victory on the Plus. The previous 22-block
+      reserve gave 59.86 and 59.88 upper FPS. In the first 24-block run all four attack
+      windows reached 60, but the full run averaged 59.90 and the slowest
+      second had 54 new pictures. Ten extra poses were withheld at the
+      audio floor around records 13493 and 15813. Repeating the same setup
+      with CPU cooling active in 101 of 157 samples gave 59.71 FPS and
+      a low of 51. CPU share alone cost 29 poses. All six full runs
+      consumed 32162 DSP blocks each with zero inserted silence or xruns.
+      See
+      [Full encounter](../tools/linux/vulkan/README.md#the-complete-recorded-ganondorf-encounter-on-the-plus).
+      The resource catalogue is recording-specific. The last scale and
+      blit still use GLES. Check perceived sound delay and longer hot runs
+      before considering any change to the player.
+    - On a warm Plus the Vulkan state table and texture page filter cut
+      mean render CPU per regular record from 7.30 to 7.04 ms in the full
+      Ganondorf replay. The combined runs delivered 59.88 and 59.82 upper
+      FPS. The slowest seconds had 54 and 51 pictures. The guest withheld
+      only one extra pose per run due to render CPU alone. Both runs still
+      lost seven extra poses at low audio reserve in records 15750–15989.
+      No audio dropouts were logged in any of nine complete runs. See
+      [Hot CPU runs](../tools/linux/vulkan/README.md#hot-cpu-runs-on-the-plus).
+    - On the Plus the longest gap between DSP writes rose from 19.59 to
+      31.79 ms around 15750 despite a lower mean frame wait. The 40 ms
+      ALSA buffer gave 59.90 and 59.91 upper FPS over the full encounter
+      with 54 pictures in the slowest second. At 30 ms the two runs gave
+      59.87 and 59.86 with lows of 54 and 51. All four had clean audio
+      counters. Peak temperature reached 67.50 C without sampled CPU
+      cooling. Keep 40 ms and the eleven-block rule. Releasing the guest
+      earlier can fill the last frame slot and hurt the next attack.
+      See [Frame waits](../tools/linux/vulkan/README.md#frame-waits-and-dsp-writes-on-the-plus).
+    - On the Plus the late Ganondorf state showed about 16 ms spent
+      publishing the record before a low-reserve decision, against
+      7.7–7.8 ms before a ready decision. Mixing and writing took only
+      about 0.55 ms. Extending write tracking along recent command
+      lists gave 59.89 and 59.88 upper FPS over the full encounter,
+      with 17 and 18 double intervals against 61 and 52 in this build's
+      controls. Both runs reached 60 FPS in all four attack windows.
+      The worst seconds still had 54 and 52 pictures. All five full
+      runs had clean ALSA counters. The earlier controls already reached
+      similar rates. This meets the maintainer's current target of
+      98–99% of 60 FPS on average for this recording. Keep the change
+      experimental. A sustained 60 Hz and general Vulkan support remain
+      open. See
+      [Guest work](../tools/linux/vulkan/README.md#guest-work-before-the-next-dsp-write-on-the-plus).
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

@@ -11,6 +11,7 @@
 //                a broken ring ends the case at once (first torn frame, 10 s at most), not at a kill;
 //     high-water the consumer reads nothing: the guest stops at 8 written and waits (alive, no
 //                timeout); one read lets it write the 9th at once; the same at 32 and 33;
+//     reserve    the Plus's audio reserve distinguishes low sound, enough sound and no playback;
 //     resume     raising the mark wakes a waiting writer without a read or a timeout;
 //     stop       the app's stop request wakes the guest waiting at the high-water mark, at once;
 //     stall      the consumer stops reading for 500 ms (wait_ms 100): one wait times out, the
@@ -373,6 +374,116 @@ void bad() {
   unmap(m);
 }
 
+#ifdef BOSS_GAME
+void frame_pacing(bool notify, bool before_step = false) {
+  Map m;
+  if (!make_file(2000, &m)) return;
+  Control& c = *m.control;
+  c.audio_high_water = 22;
+  c.audio_written = 15;
+  const pid_t p = fork();
+  CHECK(p >= 0);
+  if (p == 0) {
+    pace_reserve = 14;
+    for (uint32_t k = 0; k < 4; ++k) {
+      // Reusing slot zero is legal only once the parent calls done.
+      uint32_t data[4] = {0, k, 16, 0};
+      uint8_t* payload = slot(m, k) + kSlotHeaderBytes;
+      if (k < 3) memcpy(payload, data, sizeof data);
+      if (publish(m, k, k < 3 ? static_cast<void*>(payload) : data, sizeof data) != Publish::kOk)
+        _exit(1);
+    }
+    _exit(0);
+  }
+  if (p > 0) {
+    auto wait_for = [&](uint32_t n) {
+      for (int i = 0; i < 500 && load(c.frame_seq) < n; ++i) sleep_us(1000);
+    };
+    wait_for(2);
+    sleep_us(20000);
+    CHECK(load(c.frame_seq) == 2);
+    notify_below = notify ? 14 : 0;
+    notify_before_step = before_step;
+    int16_t block[kSamples];
+    bool bad;
+    const auto before = load(c.app_signal);
+    CHECK(read_audio(m, block, 1, &bad) == 1 && !bad);
+    CHECK(load(c.app_signal) == before);  // still at the pacing threshold
+    CHECK(read_audio(m, block, 1, &bad) == 1 && !bad);
+    CHECK(load(c.app_signal) == before + unsigned(notify));
+    if (notify) {
+      wait_for(3);
+      CHECK(load(c.frame_seq) == 3 && load(c.frame_done) == 0);
+      // A low reserve must never allow overwriting a full ring.
+      CHECK(read_audio(m, block, 1, &bad) == 1 && !bad);
+      CHECK(load(c.app_signal) == before + (before_step ? 1u : 2u));
+      sleep_us(10000);
+      CHECK(load(c.frame_seq) == 3);
+    }
+    notify_below = 0;
+    notify_before_step = false;
+    done(m, 0);
+    wait_for(4);
+    CHECK(load(c.frame_seq) == 4);  // all three slots after the reserve fell
+    request_stop(m);
+    CHECK(child_exit(p) == 0);
+    for (uint32_t i = 1; i <= 3; ++i) {
+      uint32_t got;
+      memcpy(&got, slot(m, i) + kSlotHeaderBytes + 4, sizeof got);
+      CHECK(got == i);
+    }
+  }
+  unmap(m);
+}
+#endif
+
+void reserve() {
+  Control c{};
+  c.audio_high_water = 16;
+  c.audio_consumer = 1;
+  c.audio_written = 10;
+  CHECK(interp_audio(c) == InterpAudio::kInactive);  // still filling, no read yet
+  c.audio_read = 100;
+  c.audio_written = 116;
+  CHECK(interp_audio(c) == InterpAudio::kReady);
+  c.audio_written = 111;
+  CHECK(interp_audio(c) == InterpAudio::kReady);
+  c.audio_read = 101;
+  CHECK(interp_audio(c) == InterpAudio::kLow);
+  c.audio_read = c.audio_written;
+  CHECK(interp_audio(c) == InterpAudio::kLow);
+  c.audio_consumer = 0;
+  CHECK(interp_audio(c) == InterpAudio::kInactive);
+  c.audio_consumer = 1;
+#ifdef BOSS_GAME
+  for (uint32_t target = 18; target <= 26; target += 2) {
+    set_audio_high_water(c, target);
+    c.audio_written = c.audio_read + target;
+    CHECK(interp_audio(c) == InterpAudio::kReady);
+    c.audio_written = c.audio_read + 11;
+    CHECK(interp_audio(c) == InterpAudio::kReady);
+    --c.audio_written;
+    CHECK(interp_audio(c) == InterpAudio::kLow);
+  }
+  c.audio_written = c.audio_read;
+#endif
+  c.audio_high_water = 8;  // Android
+  CHECK(interp_audio(c) == InterpAudio::kInactive);
+  set_audio_high_water(c, kAudioRingFrames);  // temporary refill on resume
+  c.audio_written += 16;
+  CHECK(interp_audio(c) == InterpAudio::kInactive);
+  ++c.audio_written;
+  set_audio_high_water(c, 16);
+  CHECK(interp_audio(c) == InterpAudio::kInactive);  // one extra block left after refill
+  ++c.audio_read;
+  CHECK(interp_audio(c) == InterpAudio::kReady);
+  c.audio_read = UINT32_MAX - 5;
+  c.audio_written = 4;
+  CHECK(interp_audio(c) == InterpAudio::kLow);  // ten unread across the counter wrap
+  ++c.audio_written;
+  CHECK(interp_audio(c) == InterpAudio::kReady);
+}
+
 int tests(const char* dir) {
   snprintf(g_path, sizeof g_path, "%s/audio.bin", dir);
   layout();
@@ -380,6 +491,12 @@ int tests(const char* dir) {
   wrap(32, 20000);
   high_water(8);
   high_water(32);
+  reserve();
+#ifdef BOSS_GAME
+  frame_pacing(false);
+  frame_pacing(true);
+  frame_pacing(true, true);
+#endif
   resume();
   stop();
   stall();

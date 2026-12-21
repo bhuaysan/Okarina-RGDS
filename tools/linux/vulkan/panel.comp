@@ -1,0 +1,13 @@
+#version 450
+// app/jni/blit.h, fill with reduce == 0. Output rows start at the GL bottom.
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0, binding=0, std430) buffer Pictures { uint pixels[]; };
+void main() {
+    uvec3 p = gl_GlobalInvocationID;
+    uint width = p.z == 0u ? 800u : 640u;
+    uint row = (2u*p.x + 1u) * width / 2048u;
+    uint col = (2u*p.y + 1u) * 480u / 1536u;
+    uint src = p.z * 800u * 480u + row * 480u + col;
+    uint dst = (800u + 640u) * 480u + (p.z * 768u + p.y) * 1024u + p.x;
+    pixels[dst] = pixels[src] | 0xff000000u;
+}

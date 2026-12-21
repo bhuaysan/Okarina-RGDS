@@ -55,6 +55,18 @@ List fog_set() {
 }  // namespace
 
 int main() {
+#ifdef BOSS_GAME
+  pica::quick_store = true;
+#endif
+  // Repeated stores use the final value only, with the original byte mask.
+  for (uint32_t mask = 0; mask < 16; ++mask) {
+    List stores;
+    command(stores, 0x081, 0xF, false, {0x11223344});
+    command(stores, 0x081, mask, false, {1, 2, 0xAA55CCDD});
+    command(stores, 0x081, mask, false, {1, 2, 3, 0x55667788});
+    CHECK(!same({stores}));
+  }
+
   // The forms of the Ganondorf fight, then the same again over what they left.
   List game;
   for (int twice = 0; twice < 2; ++twice) {

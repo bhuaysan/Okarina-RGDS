@@ -1,0 +1,39 @@
+#!/bin/bash
+# Linux player with the opt-in fixed boss renderer. CC and CXX target
+# aarch64 Linux and provide GLES, GBM, libdrm, ALSA and Vulkan headers.
+set -eu
+src=tools/linux/vulkan
+out=build/vk/game
+mkdir -p "$out/obj" build/vk/sequence
+for stage in vert frag; do
+  glslangValidator --quiet -V "$src/transfer.$stage" -o build/vk/sequence/0.$stage.spv
+done
+# Use the developer renderer so an unsupported draw invalidates a trial.
+flags=(-DBOSS_GAME -DBOSS_REPLAY -O2 -Wall -Wextra -Werror
+       -I"$src" -Iapp/jni -Iapp/linux -Iruntime/pica -Iruntime/pica/replay)
+if [[ ${TUNE_PLUS:-0} == 1 ]]; then
+  flags+=(-O3 -mcpu=cortex-a55 -flto=thin)
+  GAME_LDFLAGS="-flto=thin ${GAME_LDFLAGS:-}"
+fi
+files=("$src/replay-native.cpp" app/jni/{app,motion_core,input_core,shader_link}.cpp
+       app/linux/{evdev,main,kms,platform_linux,log_ring,drm_ops,cli,standins,audio_alsa,alsa_ops,text,message,message_show,prelink,prelink_run}.cpp
+       runtime/pica/*.cpp runtime/pica/replay/*.cpp)
+objects=()
+pids=()
+join_batch() {
+  local pid
+  for pid in "${pids[@]}"; do wait "$pid"; done
+  pids=()
+}
+for file in "${files[@]}"; do
+  case "$file" in */replay/main.cpp|*/replay/live.cpp) continue;; esac
+  obj="$out/obj/${file//\//_}.o"
+  objects+=("$obj")
+  ${CXX:-g++} "${flags[@]}" -std=c++20 -fno-exceptions -fno-rtti -c "$file" -o "$obj" &
+  pids+=("$!")
+  if (( ${#pids[@]} >= 6 )); then join_batch; fi
+done
+join_batch
+${CC:-gcc} "${flags[@]}" -Wno-unused-function -c "$src/boss-vk.c" -o "$out/native.o"
+${CXX:-g++} -o "$out/okarina-linux" "$out/native.o" "${objects[@]}" ${GAME_LDFLAGS:-} \
+  -static-libstdc++ -static-libgcc -Wl,--no-undefined -lEGL -lGLESv2 -lgbm -ldrm -lasound -lpthread -lm -l:libvulkan.so.1

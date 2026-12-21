@@ -1,4 +1,4 @@
-// The boundary between the 32-bit guest process and the 64-bit app (ROADMAP D17): one file in
+// The boundary between the 32-bit guest process and the 64-bit app (D17): one file in
 // the app's private storage that both map MAP_SHARED, and the protocol both sides run on it.
 // The layout is spike S11's "Proposed boundary layout" (docs/spikes/S11-frame-handover.md), the
 // P3 part only: a control page and a ring of frame slots, each slot one frame in the --capture
@@ -15,11 +15,11 @@
 // sleeps"; without FUTEX_PRIVATE_FLAG the futex may be "shared with another process" (S11
 // measured that the _PRIVATE form never wakes the other process). A wait therefore only avoids
 // a lost wake-up if every event the waiter waits for changes the word it waits on. S11's sketch
-// made the words the frame counters; then a change of run_state or app_request (review 117:
-// "must wake the waiter, not wait for its 100 ms timeout") would change no futex word and a
+// made the words the frame counters; then a change of run_state or app_request
+// alone would change no futex word and a
 // wake sent between the waiter's check and its FUTEX_WAIT would be lost. So here the futex words
 // are event counters (guest_signal, app_signal), bumped after every change the other side waits
-// for, and the frame counters (frame_seq, frame_done) are plain words beside them (round 078).
+// for, and the frame counters (frame_seq, frame_done) are plain words beside them.
 //
 // Liveness. A waiter that times out counts it (guest_timeouts, app_timeouts; a test fails on
 // any) and checks that the other side still exists. The app holds an exclusive flock(2) on the
@@ -29,34 +29,34 @@
 // opens it itself, can take a shared lock only once the app has died: then the app is gone.
 // The guest's end is what the app sees in run_state, and its exit code in exit_code.
 //
-// Input (round 082, ROADMAP item 68, owner's approval 2026-11-27 for this region only; layout
+// Input (owner's approval 2026-11-27 for this region only; layout
 // version 2): the app's latest buttons and touch, one sample of three words at 0x100 of the
 // control page, on cache lines of its own. One writer (the app's UI thread), one reader (the
 // guest, once per frame); the file size and the frame slots do not move. See "Input" below.
-// Round 096 (ROADMAP item 76, D21: the integrator's approval; layout version 3) adds two words
+// Layout version 3 (approved under D21) adds two words
 // to the sample, the circle pad (0x110) and the buttons pressed since the guest's last read
 // (0x114), and one word the guest writes, the sequence number of the sample it read last
 // (0x140, a cache line of its own): a press and release between two guest frames is then still
 // seen for one frame ("The latch" below).
-// Round 103 (ROADMAP item 75, D21: the integrator's approval; layout version 4) adds the audio
+// Layout version 4 (approved under D21) adds the audio
 // ring (spike S15, Q3): the guest's mixed audio frames, 160 stereo s16 samples each, in a ring
 // of its own after the frame slots, with its indices and constants on the control page at
 // 0x200-0x307. The app says at create() whether it reads the ring; only then does the guest
 // write it and wait on it (D24's back-pressure). See "Audio" below.
-// Round 138 (ROADMAP item 74, D21: the integrator's approval; layout version 5) adds one word the
+// Layout version 5 (approved under D21) adds one word the
 // app writes, app_event (0x180, a cache line of its own): the system's HOME and SLEEP for the
-// game, the app's own leaving the screen. See "System events" below. Round 150 (ROADMAP item
-// 104, the integrator's approval under D21): app_mark (0x1c0, a cache line of its own), the
-// player's marks ("it stutters here"). See "Marks" below. Round 153 (ROADMAP item 113 (d), the
-// integrator's approval under D21; layout version 7): each slot header carries the guest's
+// game, the app's own leaving the screen. See "System events" below.
+// Layout version 6 (approved under D21): app_mark (0x1c0, a cache line of its own), the
+// player's marks ("it stutters here"). See "Marks" below.
+// Layout version 7 (approved under D21): each slot header carries the guest's
 // publish time (publish_ns, 0x08), so the app can tell a frame published after the display
-// needed it from one the app was late with. Round 185 (ROADMAP item 131, D43, the integrator's
-// approval under D21; layout version 8): savestates - the frame a run starts at (first_frame,
+// needed it from one the app was late with.
+// Layout version 8 (D43, approved under D21): savestates - the frame a run starts at (first_frame,
 // a loaded state's), the app's save and load requests and the guest's answers, and the guest's
-// ask for the renderer's part of a state. See "Savestates" below. Round 210 (ROADMAP item 128,
-// D42, the integrator's approval under D21; layout version 9): three more words in the input
+// ask for the renderer's part of a state. See "Savestates" below.
+// Layout version 9 (D42, approved under D21): three more words in the input
 // sample, the device's accumulated turn angles (0x118-0x123), for aiming by motion. See "Motion"
-// below. Round 214 (ROADMAP item 133, the integrator's approval under D21; layout version 10):
+// below. Layout version 10 (approved under D21):
 // three more words in the input sample, the device's gravity (0x124-0x12f), so that the game's
 // accelerometer correction keeps its "up" true. See "Motion" below. 2026-12-17 (the maintainer's
 // approval; layout version 11): app_busy_us (0x480, a cache line of its own), the render
@@ -92,11 +92,11 @@
 
 namespace boundary {
 
-constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
-// 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
-// 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153);
-// 8: savestates, first_frame and the state words (round 185); 9: the gyroscope's angles in the
-// input sample (round 210); 10: the gravity in the input sample (round 214); 11: app_busy_us;
+constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order
+// 2: the input block; 3: stick, latch; 4: the audio ring;
+// 5: app_event; 6: app_mark; 7: a slot's publish_ns;
+// 8: savestates, first_frame and the state words; 9: the gyroscope's angles in the
+// input sample; 10: the gravity in the input sample; 11: app_busy_us;
 // 12: app_boots, guest_boots
 // 13: guest_commit, the normal save queue, independent of savestate requests
 constexpr uint32_t kLayoutVersion = 13;
@@ -113,10 +113,10 @@ constexpr uint32_t kFrameSlots = 3;
 // A larger frame is refused by name (publish(), kTooBig), never cut.
 constexpr uint32_t kFrameSlotBytes = 8u << 20;
 constexpr uint32_t kSlotHeaderBytes = 0x40;
-// The audio ring (round 103, "Audio" below): after the frame slots, so that they and the input
+// The audio ring ("Audio" below): after the frame slots, so that they and the input
 // block do not move. One entry is one audio frame of the DSP: "160 samples per audio frame"
 // (docs/reference/DSP Memory Region - 3dbrew.html) at "32728Hz" (docs/reference/Hardware -
-// 3dbrew.html), stereo s16 interleaved left, right: the stream --audio-out writes (round 098).
+// 3dbrew.html), stereo s16 interleaved left, right: the stream --audio-out writes.
 constexpr uint32_t kAudioFrameSamples = 160;
 constexpr uint32_t kAudioRate = 32728;
 constexpr uint32_t kAudioFrameBytes = kAudioFrameSamples * 2 * 2;   // 640
@@ -179,26 +179,24 @@ struct Control {              // offset 0, one page
   uint32_t input_touch_down;  // 0x10c 1 while the bottom screen is touched, else 0
   uint32_t input_cpad;        // 0x110 the circle pad: X (s16) in bits 0-15, Y (s16) in bits
                               //       16-31, each from -kCpadMax to kCpadMax, Y positive up
-                              //       (round 096)
   uint32_t input_pressed;     // 0x114 PAD bits 0-11 held in any sample the app wrote since the
-                              //       sample the guest acknowledged last (the latch, round 096)
+                              //       sample the guest acknowledged last (the latch)
   uint32_t input_gyro_yaw;    // 0x118 the device's accumulated turn angles ("Motion" below), in
   uint32_t input_gyro_pitch;  // 0x11c kGyroUnitsPerDegree units, each wrapping modulo 2^32
-  uint32_t input_gyro_roll;   // 0x120 (round 210)
+  uint32_t input_gyro_roll;   // 0x120
   int32_t input_grav_x;       // 0x124 the device's gravity ("Motion" below), in kGravityUnitsPerG
   int32_t input_grav_y;       // 0x128 units, in the lower panel's frame, each within
-  int32_t input_grav_z;       // 0x12c +-kGravityMax; all three 0: none (round 214)
+  int32_t input_grav_z;       // 0x12c +-kGravityMax; all three 0: none
   uint8_t pad3[0x140 - 0x130];
-  uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
+  uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read
   uint8_t pad4[0x180 - 0x144];
   uint32_t app_event;         // 0x180 app: the newest system event in bits 0-7 (kEventHome,
                               //       kEventSleep), the count of events written in bits 8-31;
-                              //       0 before the first ("System events" below, round 138)
+                              //       0 before the first ("System events" below)
   uint8_t pad4a[0x1c0 - 0x184];
-  uint32_t app_mark;          // 0x1c0 app: the marks the player has made, in total (round 150,
-                              //       "Marks" below); 0 before the first
+  uint32_t app_mark;          // 0x1c0 app: the marks the player has made, in total ("Marks" below); 0 before the first
   uint8_t pad4b[0x200 - 0x1c4];
-  // 0x200-0x307: the audio ring (round 103, "Audio" below); each counter on a cache line of its
+  // 0x200-0x307: the audio ring ("Audio" below); each counter on a cache line of its
   // own, the app's constants together.
   uint32_t audio_written;     // 0x200 guest: audio frames written in total (frame n is in entry
                               //       n % kAudioRingFrames)
@@ -217,7 +215,7 @@ struct Control {              // offset 0, one page
   uint8_t pad8[0x300 - 0x2d4];
   uint32_t audio_timeouts;    // 0x300 guest: audio waits that ended by their timeout
   uint32_t audio_dropped;     // 0x304 guest: audio frames not written because the app was stalled
-  // Savestates (round 185, ROADMAP item 131, D43; layout version 8; "Savestates" below).
+  // Savestates (D43; layout version 8; "Savestates" below).
   uint8_t pad9[0x340 - 0x308];
   uint32_t first_frame;       // 0x340 app, at create(): the frame the guest publishes first (0, or
                               //       a loaded state's); frame_seq and frame_done start there
@@ -252,7 +250,7 @@ struct SlotHeader {           // at the start of each slot
   uint32_t seq;               // 0x00 guest: the frame this slot holds (frame k: k)
   uint32_t bytes_used;        // 0x04 guest: the frame record's size, at kSlotHeaderBytes
   uint64_t publish_ns;        // 0x08 guest: CLOCK_MONOTONIC ns when publish() made the frame
-                              //       readable (round 153; one clock for both processes)
+                              //       readable (one clock for both processes)
   uint8_t pad[kSlotHeaderBytes - 0x10];
 };
 
@@ -337,18 +335,18 @@ inline bool wait(uint32_t& word, uint32_t seen, uint32_t ms) {
   }
 }
 
-// --- input (round 082) ------------------------------------------------------------------------
+// --- input ------------------------------------------------------------------------
 // One sample: the buttons and the touch the app saw last.
 struct Input {
   uint32_t pad = 0;         // PAD bits 0-11
   uint32_t touch_xy = 0;    // x | y << 16, 0 while not touched
   uint32_t touch_down = 0;  // 1 while touched
-  uint32_t cpad = 0;        // the circle pad: X (s16) | Y (s16) << 16, 0 centred (round 096)
-  uint32_t pressed = 0;     // the latch (round 096): set by write_sample(), not by its caller
-  uint32_t gyro_yaw = 0;    // the accumulated angles (round 210, "Motion" below)
+  uint32_t cpad = 0;        // the circle pad: X (s16) | Y (s16) << 16, 0 centred
+  uint32_t pressed = 0;     // the latch: set by write_sample(), not by its caller
+  uint32_t gyro_yaw = 0;    // the accumulated angles ("Motion" below)
   uint32_t gyro_pitch = 0;
   uint32_t gyro_roll = 0;
-  int32_t grav_x = 0;       // the gravity (round 214, "Motion" below); all 0: none
+  int32_t grav_x = 0;       // the gravity ("Motion" below); all 0: none
   int32_t grav_y = 0;
   int32_t grav_z = 0;
 };
@@ -359,8 +357,8 @@ constexpr uint32_t kTouchWidth = 320, kTouchHeight = 240;  // the 3DS bottom scr
 constexpr int32_t kCpadMax = 0x9C;
 inline uint32_t cpad_word(int32_t x, int32_t y) { return (uint32_t(x) & 0xFFFFu) | uint32_t(y) << 16; }
 
-// A sequence lock, so that a read never mixes two samples and the guest never waits for the app
-// (a design decision of round 082). Its correctness rests on the fence rules of the C++ memory
+// A sequence lock, so that a read never mixes two samples and the guest never waits for the app.
+// Its correctness rests on the fence rules of the C++ memory
 // model ([atomics.fences]: a release fence before a relaxed store synchronises with an acquire
 // fence after a relaxed load that reads it), which no page in docs/reference/ holds, and on the
 // compilers emitting a DMB for those fences on armv7a and aarch64: ledger A178, measured by
@@ -417,14 +415,14 @@ inline bool read_input(const Control& c, Input* out, uint32_t tries = 64, uint32
   return false;
 }
 
-// --- the latch (round 096, ROADMAP item 76) ---------------------------------------------------
+// --- the latch ---------------------------------------------------
 // The guest reads the block once per frame and the app writes it at every event, so a press and
-// release between two reads left no trace (review 181: three 3-7 ms presses lost). Now each
+// release between two reads left no trace. Now each
 // sample also carries `pressed`, the OR of the buttons of every sample the app wrote since the
 // one the guest acknowledged last, and the guest takes `pad | pressed` for a sample it has not
 // taken before and `pad` alone for one it has (take_input): a press shorter than a frame is held
-// for exactly the next frame the guest reads, and a held button is unchanged. A design decision
-// of round 096; the alternative of holding a release back in the app needs a timer and a second
+// for exactly the next frame the guest reads, and a held button is unchanged.
+// The alternative of holding a release back in the app needs a timer and a second
 // writer.
 //
 // Each word still has one writer: the sample's words the app (write_sample, UI/sensor thread), the
@@ -471,7 +469,7 @@ inline uint32_t take_input(Control& c, Reader& r) {
   return buttons;
 }
 
-// --- motion (round 210, ROADMAP item 128, D42) -----------------------------------------------
+// --- motion (D42) -----------------------------------------------
 // Aiming by motion: the app integrates its gyroscope and writes, with every sample, the angles
 // the device has turned through since the app began, one word per axis; the guest takes the
 // difference to the angles of the sample it read before (gyro_delta) and gives the game that
@@ -492,22 +490,22 @@ constexpr int32_t kGyroUnitsPerDegree = 1 << 16;
 // The turn from the angle `before` to the angle `now`, on one axis: the difference modulo 2^32.
 inline int32_t gyro_delta(uint32_t now, uint32_t before) { return int32_t(now - before); }
 
-// Gravity (round 214, ROADMAP item 133): the app also writes, with every sample, the gravity its
+// Gravity: the app also writes, with every sample, the gravity its
 // accelerometer reads, low-passed, so that the guest can give the game the direction of "down"
 // at all times. The vector is the accelerometer's own sense (`docs/reference/SensorEvent -
 // Android Developers.txt`, Sensor.TYPE_ACCELEROMETER: a device lying flat on a table reads
 // +9.81 on z), in the lower panel's frame: x to the right, y up the lower screen (away from the
 // player holding it), z out of the lower screen; kGravityUnitsPerG units, each word within
 // +-kGravityMax. All three words 0 is "no gravity": no accelerometer, aiming by motion off, or
-// no accelerometer event yet; the guest then writes what it wrote before round 214. A design
-// decision of round 214: 1/512 g is fine enough for the game, whose accelerometer reader scales
+// no accelerometer event yet (ipc_hid.cpp, accel_frame).
+// A resolution of 1/512 g is fine enough for the game, whose accelerometer reader scales
 // each unit by 1/512 (0x00301418, the float at 0x00301494) and takes 1 as one g (0x004367DC's
 // window 0.6-1.4; runtime/hle/ipc_hid.cpp, accel_frame), and coarse enough that a still device's noise rarely
 // changes a word; +-kGravityMax (64 g) holds any accelerometer's range.
 constexpr int32_t kGravityUnitsPerG = 512;
 constexpr int32_t kGravityMax = 32767;
 
-// --- system events (round 138, ROADMAP item 74) ----------------------------------------------
+// --- system events ----------------------------------------------
 // A 3DS tells an application when the user presses HOME or closes the shell, and the application
 // pauses and resumes itself (runtime/hle/ipc_apt.cpp). The app tells the game the same when it
 // leaves the screen (app/src/.../Main.java, onPause): HOME, or SLEEP when the screen went off. One
@@ -518,7 +516,7 @@ constexpr int32_t kGravityMax = 32767;
 // taken: the user's last step decides (several HOMEs while the app is away are one HOME). The
 // guest holds a new event, without taking it, for as long as APT cannot take a notification (the
 // game's own HOME or sleep still on its way, or APT not yet started), and takes it at a later
-// frame. A design decision of round 138: a queue would make the guest replay a pause the user
+// frame. A queue would make the guest replay a pause the user
 // has long ended. The word wakes nobody: while the app is away the guest waits on the full frame
 // queue (S11's back-pressure), and the event is taken at the guest's next frame, before or after
 // the app is back.
@@ -535,7 +533,7 @@ inline void send_event(Control& c, uint32_t kind) {
 // The guest: the word as the app wrote it last.
 inline uint32_t load_event(const Control& c) { return load(c.app_event); }
 
-// --- marks (round 150, ROADMAP item 104) -------------------------------------------------------
+// --- marks -------------------------------------------------------
 // The player presses the mark key (the app's L3) where the game stutters; the guest writes the
 // mark into its log and its input record at the frame it reads it, so the place can be found in
 // the replay. One writer, the app's UI thread (send_mark), one reader, the guest, once per frame
@@ -547,7 +545,7 @@ inline void send_mark(Control& c) { store(c.app_mark, __atomic_load_n(&c.app_mar
 // The guest: the count as the app wrote it last.
 inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 
-// --- savestates (round 185, ROADMAP item 131, D43; docs/savestate.md) -----------------------
+// --- savestates (D43; docs/savestate.md) -----------------------
 // A state has two parts: the guest's (guest.bin and the save files) and the renderer's
 // (renderer.bin, what the app's replay session holds that the next frame depends on: the PICA's
 // register file and shader memory, VRAM and the linear heap as it has them, the screens). The
@@ -580,7 +578,7 @@ inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 //    With --state-part-fd the guest names no directory (renderer_path is ""): the app writes its
 //    part into that shared memory (StatePart), the game goes on once both parts are in memory, and
 //    a thread of the guest writes the whole state to the disk, answering app_state then.
-// A design decision of round 185: the app restarts the guest for a load, because a guest's
+// The app restarts the guest for a load, because a guest's
 // threads cannot be replaced inside a running process (docs/savestate.md, the load is at start).
 constexpr uint32_t kStateSave = 1, kStateLoad = 2;
 constexpr uint32_t kStateSaved = 1, kStateRefused = 2, kStateLoading = 3;
@@ -718,18 +716,18 @@ inline bool map_new(uint32_t wait_ms, Map* m, const char** why, bool audio_consu
 // Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the
 // sizes, and takes the exclusive lock that tells the guest the app is alive. Before the guest is
 // started.
-// audio_consumer (round 103): the app reads the audio ring (read_audio) and so paces the guest
+// audio_consumer: the app reads the audio ring (read_audio) and so paces the guest
 // (D24); high_water: the guest's wait mark, 1 to kAudioRingFrames.
-// first_frame (round 185): the frame the guest publishes first, a loaded state's (0 for a run
+// first_frame: the frame the guest publishes first, a loaded state's (0 for a run
 // from the start); the frames before it count as published and read.
 inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
                    bool audio_consumer = false, uint32_t high_water = kAudioHighWater,
                    uint32_t first_frame = 0) {
-  // Round 107 (ROADMAP item 85): the file at `path` is opened without O_TRUNC, and a create on a
+  // The file at `path` is opened without O_TRUNC, and a create on a
   // path that an earlier run's app still holds (the app's next activity before the last one's
-  // run is released, review 197 N4) fails by the lock and changes nothing; truncated at open(2),
+  // run is released) fails by the lock and changes nothing; truncated at open(2),
   // the file shrank under that run's mappings and their next access raised SIGBUS.
-  // ROADMAP item 124 part B (reviews 188, 197): the lock says only that the earlier *app* is
+  // The lock says only that the earlier *app* is
   // gone - its guest may still run, mapping the file, until its next wait times out and it ends
   // by name ("the app is gone", app_gone()). So the earlier file is never shrunk at all: the new
   // run's file is made beside it (<path>.new, sized, locked) and renamed over `path` - rename(2)
@@ -785,7 +783,7 @@ inline bool create_in_memory(char* path, size_t path_size, uint32_t wait_ms, Map
   return map_new(wait_ms, m, why, audio_consumer, high_water, first_frame);
 }
 
-// What the app's wait for the next frame found. kAsk (round 185): no frame k yet, and the guest
+// What the app's wait for the next frame found. kAsk: no frame k yet, and the guest
 // asks for the renderer's part of a state (renderer_asked(), "Savestates" below).
 enum class Next { kFrame, kStopped, kTimeout, kAsk };
 
@@ -805,7 +803,7 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   *bad = false;
   for (;;) {
     const uint32_t seen = load(c.guest_signal);
-    // run_state before frame_seq (review 178, falsification): the guest stores its last frame_seq
+    // run_state before frame_seq: the guest stores its last frame_seq
     // and then run_state, both with release order, so a reader that sees kStopped here also sees
     // the last frame below. Loaded the other way round, a publish and a stop falling between the
     // two loads ended the read one frame short with no error.
@@ -848,7 +846,7 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   }
 }
 
-// Round 153: when the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns), read
+// When the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns), read
 // between next()'s kFrame for k and done(m, k), while the slot is the app's.
 inline uint64_t published_ns(const Map& m, uint32_t k) {
   uint64_t t;
@@ -863,7 +861,7 @@ inline void done(Map& m, uint32_t k) {
 }
 
 // The app asks the guest to end; the guest sees it at its next publish or wait, the audio
-// ring's wait too (its own futex word, so it is bumped as well: round 103).
+// ring's wait too (its own futex word, so it is bumped as well).
 inline void request_stop(Map& m) {
   store(m.control->app_request, kStop);
   signal(m.control->app_signal);
@@ -873,7 +871,7 @@ inline void request_stop(Map& m) {
 // --- the guest --------------------------------------------------------------------------------
 // Opens and maps the file the app created, refusing one whose identity or sizes are not this
 // header's (two builds from different headers stop at start instead of corrupting frames), or
-// whose first frame is not `first_frame`, the guest's own (round 185: 0, or a loaded state's).
+// whose first frame is not `first_frame`, the guest's own (0, or a loaded state's).
 inline bool attach(const char* path, Map* m, const char** why, uint32_t first_frame = 0) {
   *why = "cannot open the boundary file";
   m->fd = open(path, O_RDWR | O_CLOEXEC);
@@ -908,6 +906,27 @@ inline void set_state(Map& m, uint32_t state, int32_t code) {
   signal(m.control->guest_signal);
 }
 
+#ifdef BOSS_GAME
+// Guest-side waits only. Sample cumulative time at the start of each
+// logic step, without logging in the audio or frame publish paths.
+inline uint64_t frame_wait_ns, audio_wait_ns;
+inline uint32_t pace_reserve;
+// App-side experiment. Only the sound consumer sets and reads this knob.
+inline thread_local uint32_t notify_below;
+inline thread_local bool notify_before_step;
+struct BossWait {
+  uint64_t& total;
+  uint64_t start;
+  static uint64_t now() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+  }
+  explicit BossWait(uint64_t& counter) : total(counter), start(now()) {}
+  ~BossWait() { total += now() - start; }
+};
+#endif
+
 enum class Publish { kOk, kStop, kGone, kTooBig };
 
 // Publishes frame k (the frame record `record` of `size` bytes, k frames published before it).
@@ -921,7 +940,15 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   for (;;) {
     const uint32_t seen = load(c.app_signal);
     if (load(c.app_request) == kStop) return Publish::kStop;
+#ifdef BOSS_GAME
+    // Keep a slot for the next record when the DSP is ahead. If the
+    // reserve falls, allow the guest to use all slots again.
+    const bool pace = pace_reserve && load(c.audio_written) - load(c.audio_read) >= pace_reserve;
+    if (k - load(c.frame_done) < kFrameSlots - unsigned(pace)) break;
+    BossWait timer(frame_wait_ns);
+#else
     if (k - load(c.frame_done) < kFrameSlots) break;
+#endif
     if (!wait(c.app_signal, seen, c.wait_ms)) {
       store(c.guest_timeouts, c.guest_timeouts + 1);
       if (app_gone(m)) return Publish::kGone;
@@ -929,10 +956,15 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   }
   uint8_t* s = slot(m, k);
   SlotHeader* h = reinterpret_cast<SlotHeader*>(s);
-  memcpy(s + kSlotHeaderBytes, record, size);
+#ifdef BOSS_GAME
+  // The producer may have filled the free slot itself. The header and
+  // frame_seq below still publish it only once the record is complete.
+  if (record != s + kSlotHeaderBytes)
+#endif
+    memcpy(s + kSlotHeaderBytes, record, size);
   h->seq = k;
   h->bytes_used = size;
-  // Round 153: the time it becomes readable, after the copy and any wait for a free slot.
+  // The time it becomes readable, after the copy and any wait for a free slot.
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
@@ -941,7 +973,7 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   return Publish::kOk;
 }
 
-// --- audio (round 103, ROADMAP item 75, D24) -------------------------------------------------
+// --- audio (D24) -------------------------------------------------
 // One producer, the guest, at each audio frame it raises (an idle: no guest thread runs), and one
 // consumer, the app's audio thread. The guest writes entry audio_written % kAudioRingFrames and
 // then stores audio_written + 1 (release); the app loads audio_written (acquire), copies the
@@ -961,7 +993,7 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
 // (audio_dropped), for as long as audio_read stays where the timeout found it, and waits again
 // once the app has read. The newest frame is the one dropped, not the oldest unread: the app may
 // be copying the oldest at that moment, and only the drop keeps every entry with one writer at a
-// time. A design decision of round 103 (ledger A309).
+// time. See ledger A309.
 inline int16_t* audio_entry(const Map& m, uint32_t n) {
   return reinterpret_cast<int16_t*>(m.base + kAudioRingOffset + (n % kAudioRingFrames) * kAudioFrameBytes);
 }
@@ -974,6 +1006,31 @@ inline void set_audio_high_water(Control& c, uint32_t mark) {
   if (mark == old) return;
   store(c.audio_high_water, mark);
   if (mark > old) signal(c.audio_signal);
+}
+
+// Guest side, before drawing a picture in between. In the RG DS Plus boss replay (2026-12-21)
+// the ring fell from 14 to 10 unread blocks in one step and ran dry three steps later. Ten
+// blocks leave about 49 ms of sound. Judge the reserve only at the tested fill target of 16,
+// after playback starts and any extra sound from a resume refill has drained.
+enum class InterpAudio { kInactive, kLow, kReady };
+
+inline InterpAudio interp_audio(const Control& c) {
+#ifdef BOSS_GAME
+  // Test larger DSP reserves with the same eleven-block recovery floor.
+  // Keep the 32-block resume refill outside the experiment.
+  const uint32_t target = load(c.audio_high_water);
+  if (!c.audio_consumer ||
+      (target != 16 && target != 18 && target != 20 && target != 22 && target != 24 &&
+       target != 26))
+    return InterpAudio::kInactive;
+#else
+  constexpr uint32_t target = 16;
+  if (!c.audio_consumer || load(c.audio_high_water) != target) return InterpAudio::kInactive;
+#endif
+  const uint32_t read = load(c.audio_read);
+  const uint32_t unread = load(c.audio_written) - read;
+  if (read == 0 || unread > target) return InterpAudio::kInactive;
+  return unread <= 10 ? InterpAudio::kLow : InterpAudio::kReady;
 }
 
 // The app: copies up to `max` unread audio frames (2 x kAudioFrameSamples s16 each, left, right)
@@ -991,6 +1048,16 @@ inline uint32_t read_audio(Map& m, int16_t* out, uint32_t max, bool* bad) {
     memcpy(out + i * 2 * kAudioFrameSamples, audio_entry(m, r + i), kAudioFrameBytes);
   store(c.audio_read, r + n);   // release: the copies are done before the guest may reuse them
   signal(c.audio_signal);
+#ifdef BOSS_GAME
+  // publish() can be asleep on app_signal despite a free physical slot.
+  // Wake it when audio consumption may have removed the pacing restriction.
+  // This is a hint only. The producer still rechecks both queue counters.
+  // In the recorded encounter each STEP starts on an odd record.
+  // frame_seq names the next publication, even just before a step.
+  if (notify_below && unread - n < notify_below &&
+      (!notify_before_step || !(load(c.frame_seq) & 1u)))
+    signal(c.app_signal);
+#endif
   return n;
 }
 
@@ -1022,6 +1089,9 @@ inline Audio write_audio(Map& m, AudioWriter& w, const int16_t* frame) {
       return Audio::kDropped;
     }
     w.stalled = false;
+#ifdef BOSS_GAME
+    BossWait timer(audio_wait_ns);
+#endif
     if (!wait(c.audio_signal, seen, c.wait_ms)) {
       store(c.audio_timeouts, c.audio_timeouts + 1);
       if (app_gone(m)) return Audio::kGone;

@@ -1,4 +1,4 @@
-// okarina-linux's audio sink (audio.h, audio_linux.h; ROADMAP item 147 slice 4, D63, D24): a
+// okarina-linux's audio sink (audio.h, audio_linux.h; D63, D24): a
 // thread of its own reads the boundary's audio ring, resamples it from 32728 Hz to the device's
 // rate (resample.h) and writes it to an ALSA playback PCM (pcm.h) one period at a time. The write
 // blocks while the device's buffer is full (`alsa-lib - PCM (interface) interface.html`), so the
@@ -33,6 +33,9 @@
 #include <condition_variable>
 #include <mutex>
 
+#ifdef BOSS_GAME
+#include <stdlib.h>
+#endif
 #include "app_log.h"
 #include "audio.h"
 #include "audio_linux.h"
@@ -44,7 +47,7 @@ namespace {
 
 constexpr uint32_t kFrame = boundary::kAudioFrameSamples;
 constexpr unsigned long kMaxChunk = 4096;  // the most frames one write takes (the period, capped)
-constexpr uint32_t kFadeMs = 5;            // audio.cpp's ramp (round 148, the owner's click)
+constexpr uint32_t kFadeMs = 5;            // fade in and out to avoid clicks
 constexpr int kFadeWaitMs = 250;           // pause() waits at most this long for the fade-out
 // ASSUMPTION: SCHED_FIFO priority 10 lets the sink's thread wake for each period ahead of the
 // render thread and the guest (SCHED_OTHER) as AAudio's high-priority callback does on Android;
@@ -203,7 +206,36 @@ void sleep_period(unsigned long frames, uint64_t* next) {
   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr);
 }
 
+#ifdef BOSS_GAME
+// Delay the first PCM write until the DSP has made a reserve. Never
+// wait for the guest once ALSA playback has started. A paused or short
+// guest must still be able to stop. Bound the wait from the first block.
+static void prime(boundary::Control& c) {
+  const uint32_t target = boundary::load(c.audio_high_water);
+  uint64_t first = 0;
+  uint32_t available = 0;
+  for (;;) {
+    available = boundary::load(c.audio_written) - boundary::load(c.audio_read);
+    const uint64_t now = now_ns();
+    if (available && !first) first = now;
+    if (available >= target || boundary::load(c.run_state) == boundary::kStopped ||
+        (first && now - first >= 200000000)) break;
+    std::unique_lock<std::mutex> l(g_mu);
+    if (g_cv.wait_for(l, std::chrono::milliseconds(1), [] { return g_quit || g_pause_req; }))
+      break;
+  }
+  LOG("PRIME %u %u %.3f", target, available, first ? double(now_ns() - first) / 1e6 : 0.);
+}
+#endif
+
 void* thread_main(void*) {
+#ifdef BOSS_GAME
+  boundary::notify_below = getenv("RESERVE_WAKE") ? 14 : 0;
+  boundary::notify_before_step = getenv("STEP_WAKE") != nullptr;
+  LOG("RESERVE_WAKE %u", boundary::notify_below);
+  LOG("STEP_WAKE %d", int(boundary::notify_before_step));
+  if (getenv("PRIME_AUDIO")) prime(*g_map.load(std::memory_order_acquire)->control);
+#endif
   uint64_t next = 0;  // the clock's next period end, when the device is gone
   for (;;) {
     bool fading;
@@ -234,6 +266,25 @@ void* thread_main(void*) {
     if (g_dead) sleep_period(g_chunk, &next);
     else write_all(g_chunk);
   }
+#ifdef BOSS_GAME
+  // Only on a normal guest exit. The producer has stopped, so the ring
+  // cannot refill. Finish any partially resampled block before closing.
+  auto* m = g_map.load(std::memory_order_acquire);
+  if (!g_dead && !g_faded && !c_bad.load() && m &&
+      boundary::load(m->control->run_state) == boundary::kStopped &&
+      m->control->exit_code == 4) {
+    auto remaining = [&] {
+      return g_pos < g_count || boundary::load(m->control->audio_written) !=
+                                   boundary::load(m->control->audio_read);
+    };
+    const unsigned before = c_read.load();
+    while (remaining() && !g_dead && !c_bad.load()) {
+      fill(g_chunk, false);
+      write_all(g_chunk);
+    }
+    LOG("AUDIO tail: %u blocks, pending %u", c_read.load() - before, unsigned(remaining()));
+  }
+#endif
   return nullptr;
 }
 
@@ -262,6 +313,10 @@ bool open() {
   char err[256] = "";
   pcm::Params want;
   want.rate = kRate, want.period = kPeriod, want.buffer = g_want_buffer;
+#ifdef BOSS_GAME
+  // Test smaller wakes without changing total ALSA buffering.
+  if (getenv("HALF_PERIOD")) want.period /= 2;
+#endif
   pcm::Params got;
   const int r = g_ops.open(g_ops.ctx, g_name, want, &got, err, sizeof err);
   if (r < 0) {

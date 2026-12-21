@@ -1,0 +1,50 @@
+#pragma once
+#include "scene.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Register 0 is float3, 1 signed byte4, 3 signed short2. The other
+// inputs use unsigned byte4. Registers 4 and 5 share one checked constant.
+enum { PackedStride = 36, BottomHeight = 640, LowerUniform = 560 };
+static const uint8_t packed_offset[8] = {0, 12, 16, 20, 24, 24, 28, 32};
+
+// Each screen has its own uniform range and retains all live meshes.
+// The player can alternate two banks while decoding the next frame.
+typedef struct {
+  const Draw *materials;
+  int states;
+  const uint8_t *textures;
+  uint8_t *mapped;
+  uint64_t *offsets;
+  int *slots;
+  Scene *frame;
+  int capacity;
+  int fd, pitch, offset; // EGL imports a duplicate of the Vulkan allocation.
+  uint32_t packed_stride;
+  uint8_t packed[MaxDraws];
+#ifdef BOSS_GAME
+  uint8_t *shadow;
+#endif
+} ReplayBuffers;
+typedef struct {
+  double render, copy;
+  int calls, sync_fd, reused;
+} ReplayTimes;
+
+int run_native(void);
+#ifdef BOSS_GAME
+enum { MaxPanelImages = 12 };
+int panel_images(int screen);
+void export_screen(int i, int slot, ReplayBuffers *out);
+#endif
+void record_screen(int screen, int slot, int first, ReplayTimes *times);
+void submit_first(int screen, int slot);
+void submit_screens(int dst[2], int shown[2], const uint8_t *initial[2]);
+const uint8_t *read_screen(int screen, int slot);
+void wait_top(void);
+void finish_top(void);
+void replay_boss(ReplayBuffers *buffers);
+const void *render_top(ReplayTimes *times);
+#ifdef __cplusplus
+}
+#endif
