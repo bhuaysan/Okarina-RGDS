@@ -54,6 +54,139 @@ first visit and cause audible gaps. A TextureCopy reading a pending
 Vulkan colour attachment stops by name. General attachment readback,
 including the sepia ending, remains open.
 
+### Pipeline preparation on the Plus, 2026-12-22
+
+These are **boot samples**, not sustained gameplay or boss fight results.
+Use recording `20261221-232353` from its original save in a new test
+directory per run. Stop with `--frames 720` (721 guest records including
+frame zero). The input file alone does not stop the player at its last
+recorded frame. Keep the BananaOS clock profile, private PanVK libraries,
+audio and interpolation settings fixed. For the warm control copy only
+the cold run's `test/mesa-cache` before launch. The app sets this path
+unless MESA_SHADER_CACHE_DIR is already set.
+
+| Start | Pipeline creation, total ms | Silence at 48 kHz | Underruns | Top / bottom flips per second | Longest top gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Empty Mesa cache | 17864 | 18.81 s | 1894 | 20.87 / 11.69 | 5117 ms |
+| Copied Mesa cache | 62 | 1.89 s | 193 | 46.55 / 26.10 | 900 ms |
+| Empty Mesa and explicit empty VkPipelineCache | 17874 | 18.83 s | 1895 | 20.89 / 11.68 | 5133 ms |
+| Empty Mesa, prepare before play (prototype) | 17603 | 0 s | 0 | 55.89 / 29.03 | 117 ms |
+
+One run per row. The prototype spent 19.21 s preparing 72 states
+(77 layout variants) **before** play. The rate is (completed flips - 1)
+divided by elapsed time between first and last valid KMS events on each
+panel. It excludes preparation and includes title transitions. A flip
+can show an interpolated picture. This trace does not classify the
+pictures by origin. Trace logging itself can affect pacing.
+
+The first two runs each created 78 pipelines including the transfer
+pipeline. Both had 49 new shader stages and 63 stage hits. Cold / warm
+wall time in ms was 5 / 5 for source generation, 2 / 2 for conversion,
+1095 / 1104 for glslang including initialization, 408 / 415 for SPIR-V,
+26 / 23 for module creation, 35 / 34 for texture decode, 78 / 67 for
+upload recording, 21 / 20 for upload queue waits and 43 / 28 for frame
+fences. Upload recording includes any flush triggered by a full buffer.
+The driver pipeline call explains most of the cold penalty. The explicit
+cache reported 2080544 bytes. Reusing its serialized data was not tested.
+A persistent SPIR-V cache alone would leave the cold driver cost in place.
+
+For a development capture set `VK_CAPTURE_RECIPES` to a new absolute
+file path in an isolated replay directory and `VK_SKIP_PREPARE=1`.
+Copy the resulting file under build/ and set `PLAY_RECIPES` to its path
+when building with PLUS_VULKAN=1. Use only a trusted capture from the
+same game, state layout and renderer revision. The capture contains
+game-derived shader text. Keep it, the generated include and the resulting
+private binary out of git and distribution. Omit PLAY_RECIPES for the
+ordinary build. The generated list stores source pairs and fixed state
+including vertex packing. GLES prelink pairs alone lack the latter.
+The player compiles current Vulkan GLSL and creates fresh pipelines
+through the live cache before starting the guest. Different live sources
+or state still take the normal miss path. Mesa owns its driver binaries.
+Regenerate the list after changes to translation or state layout.
+This is a route-specific warmup for the general renderer. It does not
+cover every material. The preparation build uses the Linux message board on the panels before
+the first game present. VK_PARALLEL_BOOT=1 (set by play.sh) creates
+pipelines on two workers after stage compilation. It joins them before
+starting the guest. Capture forces serial preparation. Unset the variable
+for the single-thread control. The ordinary build ignores this flag.
+
+Concatenate matching binary captures under build/ for a combined list.
+The generator deduplicates by source pair, fixed state and vertex packing.
+The five routes below gave 144 distinct sources, 208 fixed states and
+228 pipelines. With an empty Mesa cache the combined list took 56.64 s
+serially and 35.00 s on two workers. Minimum sampled MemAvailable was
+493244 and 422684 KiB respectively, sampled every two seconds after
+the launcher's initial five seconds. Both starts through frame 720
+ended cleanly without underruns. No board failure was logged. Physical
+inspection of the progress text is pending.
+
+Set `VK_PLAY_TRACE=1` for VK_COST (monotonic end ms, operation, elapsed
+ms) and VK_FLIP (panel index, vblank ns, queued id). Use WINDOW and
+LEDGER for audio, CPU and frame waits. Stage hits compare exact sources.
+Pipeline hits count state lookups after the per-material shortcut.
+Neither counter reports internal driver hits. VK_PLAY_PIPELINES=1
+requests the separate empty pipeline cache experiment.
+
+### Full routes with the combined list on the Plus, 2026-12-22
+
+These measurements use the general free-play renderer, including the
+boss row. Each route starts from its own original save and ends at the
+input file's final frame count (pass one less to --frames). The baseline
+prepares the 77 boot variants, starts with a copy of the Mesa cache from
+the boot sample and writes a local capture of every distinct variant
+encountered. The comparison uses the combined 228 variants, two workers
+and no capture. Its first personal replay starts with an empty Mesa cache.
+The other four start with separate copies of that run's Mesa cache.
+These full runs compare configurations. They include capture overhead
+on the baseline side. Use the boot experiment above for the isolated
+driver-cache comparison.
+
+| Route | Guest records | Top before / after | Bottom after | Silence before / after (s) | After underruns | Min available KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 232353 | 14956 | 51.91 / 57.66 | 29.85 | 20.934 / 0 | 0 | 365500 |
+| 232821 | 16907 | 50.97 / 55.74 | 29.83 | 19.639 / 0 | 0 | 414588 |
+| Kokiri | 20172 | 57.00 / 59.48 | 29.91 | 11.402 / 0.0084 | 1 | 430504 |
+| Hyrule | 14103 | 56.00 / 59.34 | 29.89 | 9.352 / 0 | 0 | 443476 |
+| Boss | 13184 | 52.43 / 57.76 | 29.82 | 17.814 / 0 | 0 | 391372 |
+
+The displayed rates here approximate new pictures per second from
+MEASURE pictures on the display (completed intervals on each panel)
+divided by the reported measurement duration rounded to 0.1 s. They
+include transitions. They exclude preparation (35.61 s cold, 3.19 to
+3.21 s warm). Guest records are not a count of displayed pictures.
+The top includes interpolation. The counters do not split out interpolated
+pictures. MemAvailable was sampled after five seconds and then every
+two seconds on the comparison runs. All five ended cleanly without
+guest or app frame timeouts. The Kokiri underrun (402 silence frames)
+fell in guest frames 914-976. No new fixed state beyond the initial
+208 was reported. This count alone cannot rule out a new layout variant.
+
+In the baseline series Hyrule, Boss and 232821 first failed the guest
+quiet timeout at frames 0, 14 and 0 respectively. Retrying after sync
+and a 12 s settling interval after staging the files gave the complete
+runs above. The cause of the failed starts is unknown. The watchdog
+was unchanged. The comparison uses the same settling interval.
+
+Two further passes used the same warm cache seed in separate directories.
+All nine reference runs ended with END ok and no frame timeouts. Neither
+repeat inserted silence. The highest thermal_zone0 sample across the
+six repeats was 63.3 C (Boss, third run). These samples do not isolate
+temperature as a cause of rate differences.
+
+| Upper displayed FPS | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| Kokiri | 59.48 | 59.48 | 59.48 |
+| Hyrule | 59.34 | 59.03 | 58.88 |
+| Boss | 57.76 | 57.89 | 57.69 |
+
+The 232353 replay still had 27 top intervals of at least four refreshes.
+The personal routes and Boss remain below 58.8 FPS. The combined list
+uses the routes under test, so this is not a test of coverage on unseen
+routes. There is no background substitute for missing pipelines. A new
+combination still compiles synchronously before its draw. Visual parity,
+power source, long-term thermal stability and manual acceptance remain
+open.
+
 ### Boot checks on the Plus, 2026-12-21
 
 All checks started the game code from boot. The no-script check used

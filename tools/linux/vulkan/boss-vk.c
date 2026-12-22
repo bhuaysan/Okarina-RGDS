@@ -18,6 +18,12 @@ typedef struct {
 
 #include "dmabuf.h"
 
+#ifdef PLUS_VULKAN
+static VkPipelineCache play_cache;
+#else
+#define play_cache VK_NULL_HANDLE
+#endif
+
 static Image make_image(VkDevice device,
                         const VkPhysicalDeviceMemoryProperties *mem, uint32_t w,
                         uint32_t h, VkImageUsageFlags usage, unsigned levels,
@@ -269,7 +275,9 @@ static VkPipeline make_pipeline(VkDevice device,
     stages[i].pName = "main";
     stages[i].stage =
         i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+    PLAY_START(module);
     CHECK(vkCreateShaderModule(device, &sc, NULL, &stages[i].module));
+    PLAY_END(ModuleCost, module);
     free(file);
   }
   VkPipelineVertexInputStateCreateInfo vi = {
@@ -338,8 +346,10 @@ static VkPipeline make_pipeline(VkDevice device,
       .layout = pipeline_layout,
       .renderPass = pass};
   VkPipeline pipeline;
-  CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ci, NULL,
+  PLAY_START(tPipelineCost);
+  CHECK(vkCreateGraphicsPipelines(device, play_cache, 1, &ci, NULL,
                                   &pipeline));
+  PLAY_END(PipelineCost, tPipelineCost);
 
   for (int i = 0; i < 2; i++)
     vkDestroyShaderModule(device, stages[i].module, NULL);
@@ -493,8 +503,10 @@ static int record(DrawContext *ctx, int sequence, int instanced, int indexed,
 static DrawContext *live;
 static VkSemaphore signal_top;
 void wait_top(void) {
+  PLAY_START(tFenceWait);
   CHECK(
       vkWaitForFences(live->device, 1, &live->fence, VK_TRUE, 30000000000ull));
+  PLAY_END(FenceWait, tFenceWait);
 }
 void finish_top(void) {
   wait_top();
@@ -1266,12 +1278,27 @@ int main(int argc, char **argv) {
   CHECK(vkEndCommandBuffer(cmd[0]));
   submit(0);
 #ifdef PLUS_VULKAN
+  if (getenv("VK_PLAY_PIPELINES")) {
+    VkPipelineCacheCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    CHECK(vkCreatePipelineCache(device, &info, NULL, &play_cache));
+  }
   resources = (Resources){.mem = &mem, .src = src, .images = images, .layout = layout,
                           .pool = pool, .staging = bytes - UploadBytes};
+#endif
+#ifdef PLAY_PREPARE
+  if (!getenv("VK_SKIP_PREPARE") && live->out.packed_stride == PackedStride)
+    prepare_boot();
 #endif
   replay_boss(&draws.out);
 #ifdef PLUS_VULKAN
   end_resources();
+  if (play_cache) {
+    size_t bytes = 0;
+    CHECK(vkGetPipelineCacheData(device, play_cache, &bytes, NULL));
+    fprintf(stderr, "Vulkan: pipeline cache size %zu bytes\n", bytes);
+    vkDestroyPipelineCache(device, play_cache, NULL);
+    play_cache = VK_NULL_HANDLE;
+  }
 #endif
 #ifdef BOSS_GAME
   fprintf(stderr, "PARTS %d hits %u of %u\n", parts, parts_hit, parts_total);

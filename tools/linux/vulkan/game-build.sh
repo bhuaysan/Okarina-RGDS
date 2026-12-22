@@ -22,6 +22,10 @@ files=("$src/replay-native.cpp" app/jni/{app,motion_core,input_core,shader_link}
        runtime/pica/*.cpp runtime/pica/replay/*.cpp)
 if [[ ${PLUS_VULKAN:-0} == 1 ]]; then
   flags+=(-DPLUS_VULKAN)
+  if [[ -n ${PLAY_RECIPES:-} ]]; then
+    python3 "$src/recipes.py" "$PLAY_RECIPES" > "$out/recipes.inc"
+    flags+=(-DPLAY_PREPARE -I"$out")
+  fi
   files+=("$src/play-shader.cpp")
   GAME_LDFLAGS="${GAME_LDFLAGS:-} -lglslang -lglslang-default-resource-limits -lSPIRV -lSPIRV-Tools-opt -lSPIRV-Tools"
 fi

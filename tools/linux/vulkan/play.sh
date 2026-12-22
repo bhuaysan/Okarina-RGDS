@@ -23,6 +23,7 @@ export KEEP_COMMANDS=1 SECOND_COMMAND=1 NATIVE_KEYS=1 OVERLAP=1 RECORD_AHEAD=1
 export DEFER_IDLE=1 DIRECT_PANEL=1 QUICK_STORE=1 REUSE_STATE=1 STATE_TABLE=1 TEXTURE_PAGES=1
 export PANEL_LEAD=4 READY_ONLY=1 PRIME_AUDIO=1 PACE_RESERVE=14 INITIALIZED_BUSY=1
 export DIRECT_RECORD=1 VECTOR_BLOCKS=1 LIST_AHEAD=1
+export VK_PARALLEL_BOOT=1
 cd "$root"
 exec "$root/okarina-linux" --files "$files" --libs "$root" --image code.elf \
   --romfs "$rom" --save save --native 2 --lever 1080 --audio 1 \

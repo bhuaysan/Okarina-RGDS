@@ -32,11 +32,22 @@ typedef struct {
 } ReplayTimes;
 
 #ifdef PLUS_VULKAN
+enum PlayCost { SourceCost, ConvertCost, CompileCost, SpirvCost, ModuleCost,
+                PipelineCost, DecodeCost, UploadCost, UploadWait, FenceWait,
+                StageHit, StageMiss, PipelineHit, PipelineMiss, CostCount };
+double play_clock(void);
+void play_cost(enum PlayCost cost, double start);
+#define PLAY_START(var) double var = play_clock()
+#define PLAY_END(cost, var) play_cost(cost, var)
+void save_recipe(State state, int packed);
 int play_shader(const char *vertex, const char *fragment);
 const uint32_t *play_spirv(int id, int index, size_t *bytes);
 void play_upload(int id, const uint8_t *pixels, size_t size);
 void play_material(int slot, State state, const int tex[3]);
 void play_clear_textures(void);
+#else
+#define PLAY_START(var) ((void)0)
+#define PLAY_END(cost, var) ((void)0)
 #endif
 int run_native(void);
 #ifdef BOSS_GAME

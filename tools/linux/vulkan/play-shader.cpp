@@ -5,6 +5,26 @@
 #include <glslang/Public/resource_limits_c.h>
 #include <string>
 #include <vector>
+#include <time.h>
+
+// One line per sample, including pipeline workers during preparation.
+static bool tracing = getenv("VK_PLAY_TRACE") != nullptr;
+double play_clock() {
+  if (!tracing) return 0;
+  timespec t;
+  TEST(!clock_gettime(CLOCK_MONOTONIC, &t));
+  return 1000. * t.tv_sec + 1e-6 * t.tv_nsec;
+}
+
+void play_cost(PlayCost cost, double start) {
+  if (!tracing) return;
+  static const char *names[] = {"source", "convert", "compile", "spirv", "module",
+    "pipeline", "decode", "upload", "upload_wait", "fence", "stage_hit",
+    "stage_miss", "pipeline_hit", "pipeline_miss"};
+  static_assert(sizeof names / sizeof *names == CostCount);
+  double end = play_clock();
+  fprintf(stderr, "VK_COST %.3f %s %.3f\n", end, names[cost], start ? end - start : 0.);
+}
 
 namespace {
 struct Stage {
@@ -55,11 +75,19 @@ layout(std140, binding=3) uniform DrawData {
 size_t compile(const char *text, int index) {
   auto &cache = stages[index];
   for (size_t i = 0; i < cache.size(); ++i)
-    if (cache[i].source == text)
+    if (cache[i].source == text) {
+      play_cost(StageHit, 0);
       return i;
+    }
+  play_cost(StageMiss, 0);
+  PLAY_START(init);
   static const int initialized = glslang_initialize_process();
   TEST(initialized);
+  PLAY_END(CompileCost, init);
+  PLAY_START(conversion);
   auto body = convert(text, !index);
+  PLAY_END(ConvertCost, conversion);
+  PLAY_START(parse);
   glslang_input_t input{};
   input.language = GLSLANG_SOURCE_GLSL;
   input.stage = index ? GLSLANG_STAGE_FRAGMENT : GLSLANG_STAGE_VERTEX;
@@ -85,11 +113,14 @@ size_t compile(const char *text, int index) {
     fprintf(stderr, "pica: STOP Vulkan link: %s\n", glslang_program_get_info_log(program));
     exit(1);
   }
+  PLAY_END(CompileCost, parse);
+  PLAY_START(generate);
   glslang_program_SPIRV_generate(program, input.stage);
   size_t size = glslang_program_SPIRV_get_size(program);
   TEST(size);
   cache.push_back({text, std::vector<uint32_t>(size)});
   glslang_program_SPIRV_get(program, cache.back().words.data());
+  PLAY_END(SpirvCost, generate);
   glslang_program_delete(program);
   glslang_shader_delete(shader);
   return cache.size() - 1;
@@ -110,4 +141,18 @@ const uint32_t *play_spirv(int id, int index, size_t *bytes) {
   auto &words = stages[index][pairs[id - 1].stage[index]].words;
   *bytes = words.size() * sizeof(uint32_t);
   return words.data();
+}
+
+// Development-only recipe capture for matching builds.
+extern "C" void save_recipe(State state, int packed) {
+  static FILE *out = fopen(getenv("VK_CAPTURE_RECIPES"), "wb");
+  TEST(out && state.program > 0);
+  TEST(fwrite(&state, sizeof state, 1, out) == 1);
+  TEST(fwrite(&packed, sizeof packed, 1, out) == 1);
+  for (int i = 0; i < 2; ++i) {
+    auto &s = stages[i][pairs[state.program - 1].stage[i]].source;
+    uint32_t n = s.size();
+    TEST(fwrite(&n, sizeof n, 1, out) == 1 && fwrite(s.data(), 1, n, out) == n);
+  }
+  TEST(!fflush(out));
 }

@@ -219,7 +219,9 @@ static int add_image(Texture t, const std::vector<uint8_t> &rgba) {
   buffers->textures = play_pixels.data();
   int id = s.textures++;
   s.t[id] = t;
+  PLAY_START(beginCost);
   play_upload(id, rgba.data(), rgba.size());
+  PLAY_END(UploadCost, beginCost);
   return id;
 }
 #endif
@@ -320,6 +322,7 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
                  int(t.min_level),
                  int(t.levels) - 1,
                  0};
+  PLAY_START(tDecodeCost);
   auto decode = stamp();
   std::vector<uint8_t> rgba;
   uint32_t off = 0;
@@ -332,6 +335,7 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
     off += pica::texture_bytes(t.format, w, h);
   }
   decode.split(Decode);
+  PLAY_END(DecodeCost, tDecodeCost);
   decoded += rgba.size();
   ++refreshes;
   for (int id = 0; id < buffers->frame->textures; ++id) {
@@ -490,7 +494,9 @@ static uint32_t vertex_key(const pica::Gpu &gpu, const pica::VshConfig &v,
     }
   }
   char *vert;
+  PLAY_START(beginCost);
   TEST(pica::vsh_glsl(gpu, v, &vert, inputs) == pica::kNumRegs);
+  PLAY_END(SourceCost, beginCost);
   vertex_sources.push_back({key, vert, *inputs});
   free(vert);
   return vertex_sources.size() - 1;
@@ -542,11 +548,13 @@ static int native_pair(uint32_t vertex, const pica::VshConfig &v,
       return entries[i].id;
     }
   ++pairs;
+  PLAY_START(sourceStart);
   char text[4096], *frag;
   if (units)
     TEST(pica::texunit_glsl(c, v, units, text, sizeof text));
   TEST(pica::combiner_glsl(c, v, units ? text : nullptr, &frag, alpha,
                            pica::kCountNone) == pica::kNumRegs);
+  PLAY_END(SourceCost, sourceStart);
   int id = match_sources(vertex_sources[vertex].source.c_str(), frag);
   free(frag);
   last = entries.size();

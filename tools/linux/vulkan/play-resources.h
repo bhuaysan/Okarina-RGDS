@@ -27,7 +27,9 @@ static void flush_uploads(void) {
                        .commandBufferCount = 1,
                        .pCommandBuffers = &command};
   CHECK(vkQueueSubmit(live->queue, 1, &info, VK_NULL_HANDLE));
+  PLAY_START(wait);
   CHECK(vkQueueWaitIdle(live->queue));
+  PLAY_END(UploadWait, wait);
   resources.bytes = 0;
 }
 
@@ -63,6 +65,115 @@ void play_material(int slot, State state, const int tex[3]) {
   ++resources.bindings;
 }
 
+// The generated list uses the same lookup as a live miss. A changed
+// shader gets a separate program id, even with identical fixed state.
+static VkPipeline *pipeline_slot(State state, int packed) {
+  int j = 0;
+  while (j < resources.count &&
+         memcmp(&resources.cache[j].state, &state, sizeof state))
+    ++j;
+  if (j == resources.count) {
+    TEST(j < MaxDraws);
+    resources.cache[j].state = state;
+    ++resources.count;
+  }
+  return &resources.cache[j].pipelines[packed];
+}
+
+static VkPipeline prepare_state(State state, int packed) {
+  VkPipeline *cached = pipeline_slot(state, packed);
+  play_cost(*cached ? PipelineHit : PipelineMiss, 0);
+  if (!*cached) {
+    if (getenv("VK_CAPTURE_RECIPES"))
+      save_recipe(state, packed);
+    *cached = make_pipeline(live->device, live->layout, live->render->renderPass,
+                            state, 0, packed ? live->out.packed_stride : 0);
+  }
+  return *cached;
+}
+
+#ifdef PLAY_PREPARE
+void play_progress(unsigned done, unsigned total);
+typedef struct {
+  State state;
+  int packed;
+  const char *vertex, *fragment;
+} BootRecipe;
+
+// Finish all stage and slot allocation on the render thread before
+// workers take immutable references to shader words. Each slot has
+// exactly one writer. No submissions or guest draws until the join.
+#include <pthread.h>
+typedef struct {
+  State state;
+  int packed;
+  VkPipeline *slot;
+} BootJob;
+typedef struct {
+  BootJob *jobs;
+  unsigned total, next, done;
+} BootQueue;
+
+static void *build_boot_pipelines(void *data) {
+  BootQueue *q = data;
+  for (;;) {
+    unsigned i = __atomic_fetch_add(&q->next, 1, __ATOMIC_RELAXED);
+    if (i >= q->total) return NULL;
+    BootJob *job = &q->jobs[i];
+    *job->slot = make_pipeline(live->device, live->layout, live->render->renderPass,
+                               job->state, 0, job->packed ? live->out.packed_stride : 0);
+    __atomic_fetch_add(&q->done, 1, __ATOMIC_RELAXED);
+  }
+}
+
+static void prepare_boot(void) {
+  double start = now();
+#include "recipes.inc"
+  const unsigned total = sizeof recipes / sizeof *recipes;
+  BootJob jobs[sizeof recipes / sizeof *recipes];
+  int parallel = getenv("VK_PARALLEL_BOOT") && !getenv("VK_CAPTURE_RECIPES");
+  double update = start;
+  play_progress(0, total);
+  for (unsigned i = 0; i < total; ++i) {
+    const BootRecipe *r = &recipes[i];
+    State state = r->state;
+    state.program = play_shader(r->vertex, r->fragment);
+    if (parallel) {
+      jobs[i] = (BootJob){state, r->packed, pipeline_slot(state, r->packed)};
+      for (unsigned j = 0; j < i; ++j)
+        TEST(jobs[i].slot != jobs[j].slot);
+      play_cost(PipelineMiss, 0);
+      continue;
+    }
+    prepare_state(state, r->packed);
+    if (now() - update >= 200 && i + 1 < total) {
+      play_progress(i + 1, total);
+      update = now();
+    }
+  }
+  if (parallel) {
+    BootQueue queue = {.jobs = jobs, .total = total};
+    pthread_t workers[2];
+    for (unsigned i = 0; i < 2; ++i)
+      TEST(!pthread_create(&workers[i], NULL, build_boot_pipelines, &queue));
+    unsigned done = 0;
+    while (done < total) {
+      struct timespec delay = {0, 20000000};
+      nanosleep(&delay, NULL);
+      done = __atomic_load_n(&queue.done, __ATOMIC_RELAXED);
+      if (done && done < total && now() - update >= 200) {
+        play_progress(done, total);
+        update = now();
+      }
+    }
+    for (unsigned i = 0; i < 2; ++i)
+      TEST(!pthread_join(workers[i], NULL));
+  }
+  play_progress(total, total);
+  fprintf(stderr, "Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);
+}
+#endif
+
 static void prepare_pipelines(int first) {
   for (int i = first; i < scene.draws; ++i) {
     int packed = live->out.packed[i];
@@ -70,21 +181,7 @@ static void prepare_pipelines(int first) {
     VkPipeline *pipeline = &live->pipelines[slot + packed * MaxDraws];
     if (*pipeline)
       continue;
-    State state = seq.materials[slot].state;
-    int j = 0;
-    while (j < resources.count &&
-           memcmp(&resources.cache[j].state, &state, sizeof state))
-      ++j;
-    if (j == resources.count) {
-      TEST(j < MaxDraws);
-      resources.cache[j].state = state;
-      ++resources.count;
-    }
-    VkPipeline *cached = &resources.cache[j].pipelines[packed];
-    if (!*cached)
-      *cached = make_pipeline(live->device, live->layout, live->render->renderPass,
-                              state, 0, packed ? live->out.packed_stride : 0);
-    *pipeline = *cached;
+    *pipeline = prepare_state(seq.materials[slot].state, packed);
   }
 }
 
