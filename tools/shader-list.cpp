@@ -1,4 +1,4 @@
-// shader-list: the program list of ROADMAP item 141 (runtime/pica/replay/shaderlist.h) on the host.
+// shader-list: the program list (runtime/pica/replay/shaderlist.h) on the host.
 //
 //   shader-list <rom>:<offset>:<size> [--code <code.elf>]
 //       builds the list from the RomFS level-3 image at <offset> of <rom> (`romtool romfs-range`
@@ -56,7 +56,7 @@ uint64_t fnv(const void* p, size_t bytes) {
 
 int usage() {
   fprintf(stderr,
-          "usage: shader-list <rom>:<offset>:<size> [--words | [--code <code.elf>] "
+          "usage: shader-list <rom>:<offset>:<size> [--words | [--code <code.elf> [--materials]] "
           "[--capture <dir>]]\n");
   return 2;
 }
@@ -283,6 +283,12 @@ uint8_t* read_file(const char* path, size_t* size) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Private host export: tab-separated origins followed by NUL-terminated GLSL.
+  const bool export_list = argc == 5 && strcmp(argv[4], "--materials") == 0;
+  if (export_list) {
+    if (strcmp(argv[2], "--code") != 0) return usage();
+    --argc;
+  }
   const char* code = nullptr;
   if (argc >= 4 && strcmp(argv[2], "--code") == 0) {
     code = argv[3];
@@ -306,6 +312,16 @@ int main(int argc, char** argv) {
     return 0;
   }
   static shaderlist::List list;
+  if (export_list) {
+    list.observe = [](const shaderlist::Row& r, uint64_t hash, bool unknown_alpha) {
+      uint32_t blend = 0;
+      for (uint32_t i = 0; i < r.n; ++i)
+        if (r.words[i].reg == 0x101) blend = r.words[i].value;
+      printf("%016llx\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%u\n",
+             (unsigned long long)hash, r.archive, r.model, r.material, r.override,
+             r.cull, r.test, r.write, r.depth, blend, unknown_alpha, r.template_va);
+    };
+  }
   const double t0 = now_ms();
   if (!list.make(fs, err, sizeof err)) return fprintf(stderr, "shader-list: %s\n", err), 2;
   if (code != nullptr) {
@@ -315,6 +331,21 @@ int main(int argc, char** argv) {
     const bool added = list.add_code(elf, n, err, sizeof err);
     free(elf);
     if (!added) return fprintf(stderr, "shader-list: %s\n", err), 2;
+  }
+  if (export_list) {
+    const auto& c = list.counts();
+    fprintf(stderr, "materials %u undecoded %u code %u undecoded %u variants %u\n",
+            c.rows, c.undecoded_rows, list.code_counts().materials,
+            list.code_counts().undecoded, list.variants());
+    if (c.undecoded_rows || list.code_counts().undecoded) return 2;
+    printf("%c%s%c", 0, list.vertex_glsl(), 0);
+    for (uint32_t i = 0; i < list.size(); ++i) {
+      char* src = nullptr;
+      if (!list.glsl(i, &src)) return 2;
+      printf("%016llx%s%c", (unsigned long long)list[i].glsl_hash, src, 0);
+      free(src);
+    }
+    return fflush(stdout) == 0 ? 0 : 2;
   }
   const double t = now_ms() - t0;
   if (argc == 4) return capture(list, argv[3]);

@@ -1,4 +1,4 @@
-// The program list (ROADMAP item 141, spike S29): every fragment program the game's materials can
+// The program list (spike S29): every fragment program the game's materials can
 // make the renderer link, and the one vertex program, known from the RomFS before any play.
 //
 // The RomFS walk and the material decode are tools/material-sweep.py's, in C++ (its format facts
@@ -48,6 +48,10 @@ struct Row {
   const Word* words;
   uint32_t n;
   const char* why;
+  // Raw CMB fields read by sub_003FAD68. Unavailable for code templates.
+  int cull = -1, test = -1, write = -1, depth = -1;
+  // Zero for CMB rows and records built at runtime without a static template.
+  uint32_t template_va = 0;
 };
 using Visit = void (*)(void* ctx, const Row& row);
 
@@ -118,7 +122,7 @@ class List {
   // or the SHBIN cannot be read; a material that cannot be decoded only counts.
   bool make(const RomFs& fs, char* err, size_t err_size);
 
-  // The code's materials (ROADMAP item 141 slice 3; spike S29's misses): the combiners the game
+  // The code's materials (spike S29's misses): the combiners the game
   // builds in code, not in a CMB, read from the bytes of code.elf (`elf`, `size`: the ELF32 the
   // import or the builder writes, its loaded segments) at the addresses its own call sites name
   // (shaderlist.cpp), and listed like a material variant (fog off and on, its count program).
@@ -156,9 +160,13 @@ class List {
   uint32_t texts() const { return ntext_; }
 
   // Internal: one decoded variant (walk()'s visitor).
-  void add(const Word* words, uint32_t n);
+  void add(const Row& row);
+
+  // Optional host inspection before deduplication. Row storage is borrowed.
+  void (*observe)(const Row&, uint64_t hash, bool unknown_alpha) = nullptr;
 
  private:
+  const Row* origin_ = nullptr;
   // One variant's words through the decoders (add()'s body); a variant that makes no program
   // counts in `skips`, and the function returns false.
   bool add_variant(const Word* words, uint32_t n, uint32_t* skips);

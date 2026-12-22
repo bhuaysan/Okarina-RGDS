@@ -446,7 +446,20 @@ here.
       selection of fixed states and vertex layouts at import remains open.
       The subsequent [manual holdout](../tools/linux/vulkan/README.md#manual-holdout-20261222-121725)
       added 12 variants using nine more fragment sources from the same
-      walk. Test prediction on these separately from the original 370.
+      walk. The [ROM recipe experiment](../tools/linux/vulkan/README.md#rom-recipe-experiment-on-the-plus-2026-12-22)
+      predicted 224/228, 139/142 and 12/12 before further template work.
+      The extended catalogue covers 378/382, but the 768-job boot selection
+      covers only 187. [Warming the rest in Mesa](../tools/linux/vulkan/README.md#complete-rom-catalogue-replays-on-the-plus)
+      avoided in-play shader compilation on cold Kokiri and Boss Rush
+      and six warm routes, including the menu and song replay.
+      [Host fragment compilation and four workers](../tools/linux/vulkan/README.md#shorter-cold-preparation-on-the-plus)
+      reduced cold preparation from about 197 s to 153–157 s and warm
+      preparation from 3.6 s to 3.3 s. Sharing fog variants took 77 s
+      but reduced gameplay FPS. Keep the original shaders. Reduce cold
+      driver time further, recheck Boss Rush (58.787 FPS) and the menu
+      replay (-0.312 FPS), check the four unpacked misses and verify inventory and song effects
+      visually before changing the installed player. Investigate the
+      203.5 ms wait around records 11434–11495 separately.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

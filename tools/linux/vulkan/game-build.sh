@@ -22,7 +22,18 @@ files=("$src/replay-native.cpp" app/jni/{app,motion_core,input_core,shader_link}
        runtime/pica/*.cpp runtime/pica/replay/*.cpp)
 if [[ ${PLUS_VULKAN:-0} == 1 ]]; then
   flags+=(-DPLUS_VULKAN)
-  if [[ -n ${PLAY_RECIPES:-} ]]; then
+  if [[ -n ${PLAY_ROM:-} ]]; then
+    if [[ -n ${PLAY_CATALOG:-} || -n ${PLAY_RECIPES:-} ]]; then
+      echo "PLAY_ROM generates its own catalogue" >&2
+      exit 1
+    fi
+    PLAY_CATALOG="$out/rom-catalog"
+    python3 "$src/rom-recipes.py" "$PLAY_ROM" "$PLAY_CATALOG"
+  fi
+  if [[ -n ${PLAY_CATALOG:-} ]]; then
+    [[ -z ${PLAY_RECIPES:-} ]] || { echo "Choose PLAY_CATALOG or PLAY_RECIPES" >&2; exit 1; }
+    python3 "$src/recipes.py" --precompile --catalog "$PLAY_CATALOG" > "$out/recipes.inc"
+  elif [[ -n ${PLAY_RECIPES:-} ]]; then
     python3 "$src/recipes.py" "$PLAY_RECIPES" > "$out/recipes.inc"
   else
     echo 'static const BootRecipe recipes[] = {};' > "$out/recipes.inc"

@@ -45,6 +45,7 @@ void start_learning(void);
 void learn_state(State state, int packed);
 void store_shaders(void);
 void save_recipe(State state, int packed);
+int play_boot_shader(const char *vertex, const char *fragment, const uint32_t *words, size_t count);
 int play_shader(const char *vertex, const char *fragment);
 const uint32_t *play_spirv(int id, int index, size_t *bytes);
 void play_upload(int id, const uint8_t *pixels, size_t size);

@@ -1,6 +1,7 @@
 // Adapt the PICA translator's GLSL at first use. Unlike the benchmark's
 // specializations, every uniform and branch remains live during play.
 #include "native.h"
+#include "play-glsl.h"
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 #include <string>
@@ -35,57 +36,26 @@ std::vector<Stage> stages[2];
 struct Pair { size_t stage[2]; };
 std::vector<Pair> pairs;
 
-std::string convert(const char *text, bool vertex) {
-  std::string body = R"(#version 450
-layout(std140, binding=3) uniform DrawData {
-  vec4 c[96], pica_const[6], pica_fog_lut[64], pica_fog_colour;
-  float pica_bias[3];
-  vec2 pica_depth, pad0, pica_squash, pad1;
-  int pica_b, pad2, pad3, pad4;
-  float pica_alpha_ref;
-  vec4 pica_buffer, pica_lit, pica_light[16], pica_spec[16], pica_lut_d0[64];
-};
-)";
-  TEST(!strncmp(text, "#version 310 es\n", 16));
-  for (const char *p = text + 16; *p;) {
-    const char *end = strchr(p, '\n');
-    std::string line(p, end ? size_t(end - p) : strlen(p));
-    p += line.size() + (end != nullptr);
-    if (line.find("pica_tag") != std::string::npos)
-      continue;
-    if (line.starts_with("uniform sampler2D pica_sampler")) {
-      TEST(line.ends_with(";") && line.size() == 32);
-      body += "layout(binding=" + line.substr(30, 1) + ") ";
-    } else if (line.starts_with("uniform ")) {
-      TEST(line.starts_with("uniform vec4 c[96]") ||
-           line.find(" pica_") != std::string::npos);
-      continue;
-    } else if (line.starts_with("in vec4 pica_o") || line.starts_with("out vec4 pica_o")) {
-      body += "layout(location=" + line.substr(line.find("pica_o") + 6, 1) + ") ";
-    } else if (vertex && line.starts_with("void main()")) {
-      line.replace(5, 4, "guest_main");
-    }
-    body += line + "\n";
-  }
-  if (vertex)
-    body += "void main(){ guest_main(); gl_Position.z = 0.5*(gl_Position.z+gl_Position.w); }\n";
-  return body;
-}
-
-size_t compile(const char *text, int index) {
+size_t compile(const char *text, int index, const uint32_t *words = nullptr, size_t count = 0) {
   auto &cache = stages[index];
   for (size_t i = 0; i < cache.size(); ++i)
     if (cache[i].source == text) {
       play_cost(StageHit, 0);
       return i;
     }
+  if (words) {
+    TEST(index == 1 && count >= 5 && words[0] == 0x07230203);
+    cache.push_back({text, std::vector<uint32_t>(words, words + count)});
+    play_cost(StageHit, 0);
+    return cache.size() - 1;
+  }
   play_cost(StageMiss, 0);
   PLAY_START(init);
   static const int initialized = glslang_initialize_process();
   TEST(initialized);
   PLAY_END(CompileCost, init);
   PLAY_START(conversion);
-  auto body = convert(text, !index);
+  auto body = play_glsl(text, !index);
   PLAY_END(ConvertCost, conversion);
   PLAY_START(parse);
   glslang_input_t input{};
@@ -128,7 +98,11 @@ size_t compile(const char *text, int index) {
 } // namespace
 
 int play_shader(const char *vertex, const char *fragment) {
-  Pair pair{{compile(vertex, 0), compile(fragment, 1)}};
+  return play_boot_shader(vertex, fragment, nullptr, 0);
+}
+
+int play_boot_shader(const char *vertex, const char *fragment, const uint32_t *words, size_t count) {
+  Pair pair{{compile(vertex, 0), compile(fragment, 1, words, count)}};
   for (size_t i = 0; i < pairs.size(); ++i)
     if (pairs[i].stage[0] == pair.stage[0] && pairs[i].stage[1] == pair.stage[1])
       return int(i + 1);

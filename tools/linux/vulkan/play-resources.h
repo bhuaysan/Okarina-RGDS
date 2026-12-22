@@ -99,6 +99,8 @@ typedef struct {
   State state;
   int packed;
   const char *vertex, *fragment;
+  const uint32_t *words;
+  size_t count;
 } BootRecipe;
 
 // Finish all stage and slot allocation on the render thread before
@@ -112,7 +114,8 @@ typedef struct {
 } BootJob;
 typedef struct {
   BootJob *jobs;
-  unsigned total, next, done;
+  const uint16_t *order;
+  unsigned ordered, total, next, done;
 } BootQueue;
 
 static void *build_boot_pipelines(void *data) {
@@ -120,9 +123,14 @@ static void *build_boot_pipelines(void *data) {
   for (;;) {
     unsigned i = __atomic_fetch_add(&q->next, 1, __ATOMIC_RELAXED);
     if (i >= q->total) return NULL;
-    BootJob *job = &q->jobs[i];
-    *job->slot = make_pipeline(live->device, live->layout, live->render->renderPass,
-                               job->state, 0, job->packed ? live->out.packed_stride : 0);
+    BootJob *job = &q->jobs[i < q->ordered ? q->order[i] : i];
+    VkPipeline pipeline = make_pipeline(live->device, live->layout, live->render->renderPass,
+                                        job->state, 0, job->packed ? live->out.packed_stride : 0);
+    // Warm Mesa without using a live slot. No command has referenced this handle.
+    if (job->slot)
+      *job->slot = pipeline;
+    else
+      vkDestroyPipeline(live->device, pipeline, NULL);
     __atomic_fetch_add(&q->done, 1, __ATOMIC_RELAXED);
   }
 }
@@ -131,35 +139,58 @@ static void prepare_boot(void) {
   double start = now();
 #include "recipes.inc"
   const unsigned built = sizeof recipes / sizeof *recipes;
-  const unsigned total = built + load_shaders();
+#ifdef PLAY_RESIDENT_COUNT
+  const unsigned resident = PLAY_RESIDENT_COUNT;
+#else
+  const unsigned resident = built;
+#endif
+  const unsigned learned = load_shaders();
+  const int capture = getenv("VK_CAPTURE_RECIPES") != NULL;
+  const unsigned total = capture ? resident : built + learned;
   if (!total) {
     start_learning();
     return;
   }
-  BootJob jobs[MaxDraws];
-  TEST(total <= MaxDraws);
-  int parallel = getenv("VK_PARALLEL_BOOT") && !getenv("VK_CAPTURE_RECIPES");
+  TEST(resident <= built && resident + learned <= MaxDraws);
+  const int parallel = getenv("VK_PARALLEL_BOOT") != NULL;
+  const int queued = !capture && (parallel || resident < built);
+  BootJob *jobs = queued ? calloc(total, sizeof *jobs) : NULL;
+  TEST(!queued || jobs);
+  unsigned work = 0;
   double update = start;
-  play_progress(0, total, parallel);
+  play_progress(0, total, queued);
   for (unsigned i = 0; i < total; ++i) {
     State state;
     int packed;
     if (i < built) {
       const BootRecipe *r = &recipes[i];
       state = r->state;
-      state.program = play_shader(r->vertex, r->fragment);
+      state.program = play_boot_shader(r->vertex, r->fragment, r->words, r->count);
       packed = r->packed;
     } else {
       state = learned_state(i - built, &packed);
     }
-    if (parallel) {
+    if (queued) {
       if (now() - update >= 200) {
         play_progress(i + 1, total, 1);
         update = now();
       }
-      jobs[i] = (BootJob){state, packed, pipeline_slot(state, packed)};
-      for (unsigned j = 0; j < i; ++j)
-        TEST(jobs[i].slot != jobs[j].slot);
+      VkPipeline *slot = NULL;
+      if (i < resident || i >= built) {
+        slot = pipeline_slot(state, packed);
+        // A live draw may have learned a transient recipe last time.
+        // Promote its queued job instead of compiling the variant twice.
+        unsigned j = 0;
+        for (; j < work; ++j) {
+          if (jobs[j].packed == packed && !memcmp(&jobs[j].state, &state, sizeof state)) {
+            TEST(!jobs[j].slot && i >= built);
+            jobs[j].slot = slot;
+            break;
+          }
+        }
+        if (j < work) continue;
+      }
+      jobs[work++] = (BootJob){state, packed, slot};
       play_cost(PipelineMiss, 0);
       continue;
     }
@@ -169,26 +200,38 @@ static void prepare_boot(void) {
       update = now();
     }
   }
-  if (parallel) {
-    BootQueue queue = {.jobs = jobs, .total = total};
+  if (queued) {
+    BootQueue queue = {.jobs = jobs, .total = work};
+#ifdef PLAY_BOOT_ORDER
+    // Built jobs keep their indices even when promoted. Extra learned jobs
+    // follow them and are outside the generated permutation.
+    TEST(work >= built && sizeof boot_order / sizeof *boot_order == built);
+    queue.order = boot_order;
+    queue.ordered = built;
+#endif
     const char *limit = getenv("VK_BOOT_WORKERS");
-    unsigned count = limit && !strcmp(limit, "2") ? 2 : 3;
-    pthread_t workers[3];
+    unsigned count = !parallel ? 1 : (limit && !strcmp(limit, "2") ? 2 :
+                                     limit && !strcmp(limit, "3") ? 3 : 4);
+    pthread_t workers[4];
     for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_create(&workers[i], NULL, build_boot_pipelines, &queue));
     unsigned done = 0;
-    while (done < total) {
+    while (done < work) {
       struct timespec delay = {0, 20000000};
       nanosleep(&delay, NULL);
       done = __atomic_load_n(&queue.done, __ATOMIC_RELAXED);
-      if (done && done < total && now() - update >= 200) {
-        play_progress(done, total, 0);
+      if (done && done < work && now() - update >= 200) {
+        play_progress(done, work, 0);
         update = now();
       }
     }
     for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_join(workers[i], NULL));
   }
+  if (resident < built && queued)
+    fprintf(stderr, "Vulkan: %u jobs, %u transient, %u learned\n",
+            work, work - resident - learned, learned);
+  free(jobs);
   play_progress(total, total, 0);
   start_learning();
   fprintf(stderr, "Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);

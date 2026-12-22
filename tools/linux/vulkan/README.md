@@ -296,8 +296,8 @@ vkGetPipelineCacheData. Reuse took 30 ms with empty Mesa and 22 ms
 with warm Mesa. It avoided cold driver work but offered only about
 39 ms net over warm Mesa plus the snapshot in one comparison, with
 lower sampled memory headroom. Keep Mesa and omit explicit driver
-persistence. The player defaults to three boot workers. Set
-VK_BOOT_WORKERS=2 for the previous limit. Workers join before play.
+persistence. Parallel boot now defaults to four workers. Set
+VK_BOOT_WORKERS=2 or VK_BOOT_WORKERS=3 for the earlier limits. Workers join before play.
 
 #### Complete runs
 
@@ -354,6 +354,343 @@ union now has 382 variants, 350 program/state combinations, 257
 fragment sources and one vertex source. The installed player still
 embeds 370 variants. Reserve the 12 additions for independent
 validation of automatic selection before tuning against them.
+
+### ROM recipe experiment on the Plus, 2026-12-22
+
+Build the two host tools, then generate a private catalogue and a bounded
+boot list. No recording, prior import or device is needed. The generator
+checks the USA Rev 1 image with romtool and extracts its ELF into a
+temporary directory below the output. An optional --code path checks
+an existing import for byte equality. The SPIR-V pass uses a C++20 compiler
+and glslangValidator. Keep the output and any player built with it under
+build/. This is an experiment, not the installed player's preparation list.
+
+```sh
+cmake --build build --target romtool shader-list
+python3 tools/linux/vulkan/rom-recipes.py "$ROMFILE" build/vk/auto --spirv
+python3 tools/linux/vulkan/recipes.py build/vk/auto/boot.bin >build/vk/auto/recipes.inc
+python3 tests/tools/rom-recipes-check.py
+```
+
+For a single build from the ROM, use the cross environment in Free play
+above after building the host tools. This runs the generator inside the
+build, with no reference files or imported ELF argument.
+
+```sh
+PLAY_ROM="$ROMFILE" PLUS_VULKAN=1 TUNE_PLUS=1 bash tools/linux/vulkan/game-build.sh
+```
+
+The embedded recipes and fragment SPIR-V make this executable private.
+PLAY_CATALOG can point to an existing catalogue. Both build paths run
+recipes.py --precompile with the current converter and glslangValidator.
+They ignore any old spirv/ directory. The host needs a C++20 compiler
+with function sections and a linker supporting --gc-sections.
+To build only the resident prefix for comparison, pass boot.bin as
+PLAY_RECIPES to the free play build. Use --limit to lower
+the default 768 jobs. Repeat --archive PATH with exact RomFS paths from
+archives.json to put their union first within the same limit. This host
+experiment does not detect scene changes at runtime.
+For validation only, append --reference FILE once per
+capture in chronological order. Each group excludes every preceding group.
+The generator finishes selection before reading captures. It compares both
+GLSL strings byte for byte, the twelve State fields after program, and the
+packing bit. A process-local program number is meaningless across runs.
+Repeat --snapshot FILE to report learned jobs and missing variants in
+a local vulkan.bin. This reads the snapshot after selection and checks
+its size, CRC, stage framing and indices. The reported cache identity is
+informational. A snapshot can span multiple plays and stops learning at
+256 jobs. With --spirv the report also compares exact SPIR-V bytes by
+GLSL source, listing vertex counts first and fragment counts second.
+
+sources.bin contains the vertex source then each 16-digit fragment key
+immediately followed by its source, all NUL terminated. catalog.json lists
+[state, packed, key] in priority order. archives.json maps 963 RomFS paths
+to indices in that list (up to 298 per path). origins.json retains every
+possible matching model, material and override or code template per key.
+An origin is a candidate, not an observed draw. coverage.json includes
+the field order, state histograms, missing sources for job selection
+(unassigned), hits per tier and individual reference states. GL_ALWAYS
+includes disabled depth tests. State cannot distinguish these from an
+enabled Always comparison. Packed uses the 36-byte input, unpacked the
+128-byte input. Capture counts describe unique variants, not draw frequency.
+
+#### Derivation and boundaries
+
+Ghidra 12.2 headless and the NDK llvm-objdump on our USA Rev 1 ELF
+confirmed the following paths. REA had no open target or retained records
+for this SHA-256. Its present evidence filter requires a full digest and
+its Ghidra provider failed readiness. The older short IDs in shaderlist.cpp
+are historical references.
+
+* 0031FF64 resolves the material and mesh chunks at model +0x28 and +0x30.
+  004C34AC builds the material, including the blend record. 003F9B5C
+  selects six stages through 003146E4. The shader-list observer runs
+  before source deduplication so two materials sharing text retain both
+  states. The RomFS walk found 11173 materials, zero undecoded, plus
+  23 code materials. Of 1078 fragment texts, 816 have one distinct normal
+  CMB state, 164 have several and 98 have none. This excludes packing.
+* 003FAD68 reads culling at +4 (1 back, 3 disabled in this image).
+  00408E24 also reads winding. Renderer settings +0x230 temporarily
+  override it. +0x134 selects depth testing, +0x135 writing and +0x136
+  the comparison. 00314108 places the write flag at bit 12. 00314098
+  disables testing and writing. With settings byte +0xB set, the write
+  comes from settings +0x1BA (literal at 003FAF48), alpha testing is
+  disabled and an opaque material can blend. Fog is a scene choice.
+  ASSUMPTION: normal winding, full colour mask except unknown alpha,
+  triangle lists for CMB and both override write values where tested.
+  A captured different mode, cull or mask for an identified draw refutes it.
+* ASSUMPTION: sklm's mshs entries pair a shape index and material byte.
+  shp offsets reach sepd, whose mask at +10 selects active descriptors
+  (type at +44, step 28 bytes). Their types predict replay-native.cpp's
+  packable decision. All material references resolved. Live fixed values
+  and component counts can disprove the prediction. No geometry is
+  substituted into the renderer.
+* 0033AB60 branches on object fields +0x248 and +0x282 before handing a
+  template to 00348F34. 003FB5EC calls 003FB9AC, which binds records
+  at +0x28 and fetches colours separately from mutable object data.
+  Template +0x1C bit 0x20 chooses triangles over strips at 00313444.
+  Bit 2 (mask 0x04) disables culling at 0040FB94. 0040FBC8 selects
+  a 36-byte blend record from 004E07E0 using +0x20. 0040FC34 selects
+  depth tables at 004E0870 using +0x22, with index 2 disabling depth.
+  ASSUMPTION: the unpacked variant of each static template can occur.
+  Runtime-built records have no static template address. The bounded
+  strip guesses use only code combiners and the first five routes.
+  Neither templates nor captures identify individual songs, spells,
+  particles or menu actions. Animation-driven changes to fixed state
+  remain unverified.
+
+#### Coverage and cost
+
+The first five routes contained 738 records before deduplication. The
+normal and override-off-write columns try both layouts (2652 and 3512
+jobs). The frozen prediction uses mesh layouts and effect classes (3620
+jobs). Its boot list and catalogue were byte-identical across validation.
+After opening both holdouts, reading the static template fields above
+added 24 jobs. Only the frozen columns test independent prediction.
+
+| Group | Variants | Fragment texts | Normal | Override write off included | Frozen | Later catalogue | Boot |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Five routes | 228 | 143 | 180 | 183 | 224 | 225 | 140 |
+| Boss Rush additions | 142 | 126 | 125 | 129 | 139 | 141 | 40 |
+| Manual additions | 12 | 11 | 12 | 12 | 12 | 12 | 7 |
+| Union | 382 | 257 | 317 | 324 | 375 | 378 | 187 |
+
+The following sizes count each stage used by the group once, including
+the common vertex. Extra jobs are absent from this group, not necessarily
+unused elsewhere. Generation cost is shared across all three groups.
+
+| Group | GLSL bytes | Host SPIR-V bytes | Catalogue missed / extra | Boot missed / extra |
+| --- | ---: | ---: | ---: | ---: |
+| Five routes | 291910 | 1131768 | 3 / 3419 | 88 / 628 |
+| Boss Rush additions | 256455 | 983576 | 1 / 3503 | 102 / 728 |
+| Manual additions | 35565 | 145480 | 0 / 3632 | 5 / 761 |
+| Union | 513196 | 1968872 | 4 / 3266 | 195 / 581 |
+
+All groups share one vertex source. The manual group reuses two fragment
+texts. The 3644-job catalogue covers 1073 fragment texts and 63 fixed
+states. Four observed unpacked jobs remain unexplained. 3266 candidates
+were absent from the recordings. The boot list has 581 unobserved jobs
+and misses 195 known ones. Archive frequency and preference for common
+actors and UI are weak predictors of when a shader first appears.
+
+A generation run without references or SPIR-V peaked at 154796 KiB
+on the host (Linux child ru_maxrss). Its boot.bin, catalogue, archive
+index and sources matched the scored run byte for byte.
+The host took about 2.5 s to generate recipes and 19–21 s for all
+1079 SPIR-V stages in eight processes (glslangValidator 16.6.0).
+SPIR-V occupied 8303160 bytes. The manual snapshot's 257 fragments
+matched exactly. The vertex differed (65212 bytes host, 65228 ARM64),
+so keep compiling it on ARM64. Do not mix host files into player caches.
+The existing player key covers the executable, guest, driver and game
+code. A distributable import cache would also need the host converter
+and compiler identity, format version and source checks.
+
+A private headless ARM64 harness on the Plus used the player's
+prepare_boot, three workers, make_pipeline, render pass and descriptor
+layout with the private PanVK driver. No display, guest, audio or game
+resources were active. The 768 jobs share 642 states and 305 stages.
+One sample per row. Available memory was sampled once per second.
+
+| Mesa | Stage input | Preparation ms | Minimum available KiB |
+| --- | --- | ---: | ---: |
+| Empty | Empty | 55167.62 | 712220 |
+| Warm | Restored snapshot | 398.78 | too short to sample |
+| Empty | 304 host fragments, vertex compiled on Plus | 50023.83 | 705628 |
+
+The two cold snapshots matched for all 305 stages by source and binary
+despite different insertion order. The single 5.14 s difference needs
+repetition. This measures preparation only. BananaOS declined a direct
+launch outside its library. The subsequent replays below used a registered entry.
+
+Keep the existing limits. play-resources.h retains two pipeline handles
+per fixed state and program across texture clears. 642 states leave 894
+of 1536 slots before learned and live additions. A full catalogue cannot
+be resident. MaxDraws also sizes draw arrays, descriptors and two uniform
+banks (2 x 1536 x 4352 bytes). The 16 MiB snapshot and 256 learned jobs
+are independent bounds. Keep progress reporting through the worker join.
+Next test archive-driven admission before scene draws, fence-safe retirement
+and synchronous misses. Background work must never skip a draw.
+
+#### Retaining a prefix and warming the remaining pipelines
+
+Use `PLAY_CATALOG=build/vk/auto` instead of PLAY_RECIPES in the
+PLUS_VULKAN build to try the whole local catalogue. The two build options
+are mutually exclusive. recipes.py verifies that boot.bin is an exact
+prefix of catalog.json using both original shader texts from sources.bin.
+It still caps the resident list at 768. The experimental input limit of
+4096 unique jobs leaves room above the USA Rev 1 catalogue, including
+the resident prefix. A malformed or mismatched prefix stops the build.
+Do not distribute the resulting include, executable or snapshot.
+
+The render thread prepares shader pairs and assigns cache slots for the
+resident prefix and learned variants only. Extra jobs have no slot.
+Workers create their pipelines with the normal render pass and destroy
+them immediately, before any command buffer can refer to them. The
+intended reuse comes from Mesa and the retained stage words. A later
+draw still calls the normal synchronous pipeline path on a miss. If the
+player learned one of these transient variants last time, its job now
+gets a persistent slot and runs once. A capture omits transient work.
+There is no background Vulkan work after the preparation barrier.
+Each worker owns at most one temporary handle at a time.
+This leaves MaxDraws, the learned limit and snapshot limits unchanged.
+
+The first full Kokiri run used boot.bin alone. Of 42 live pipeline
+creations, 17 introduced a new fragment source. All 17 took over 16 ms.
+All 25 reusing an existing fragment took under 16 ms, including the three
+jobs absent even from the full catalogue. The 42 calls took 6096 ms
+combined. The app snapshot contained 321 fragment stages, all byte
+identical to the PC output when matched by exact GLSL. This is the reason
+to test driver warmup separately from retaining pipeline handles.
+
+#### Complete ROM catalogue replays on the Plus
+
+These runs used the BananaOS menu. An isolated launcher restored the
+original launcher before executing the test player. SHA-256 checks
+confirmed that the installed executable and launcher were unchanged.
+Each replay had its own save copy, input, log, Mesa cache and snapshot.
+No recording supplied recipes. Both cold Kokiri trials used the same
+20172 records, three workers, VK_PLAY_TRACE, the same driver, 2x panels
+and the same 768 resident variants. The catalogue also created 2876
+temporary pipelines. The two cold catalogue runs started independently
+with empty caches and compiled their own SPIR-V on ARM64. The host SPIR-V
+was used only for comparison. Each row is one run. Preparation excludes
+guest startup. Minimum available memory was sampled every two seconds.
+Sampling for the prefix-only control started during preparation.
+
+| Route and cache | Preparation s | Top / bottom FPS | Longest top / bottom ms | Silence s | Underruns | Guest / app timeouts | Min available KiB |
+| --- | ---: | --- | --- | ---: | ---: | --- | ---: |
+| Kokiri prefix only, cold | 56.110 | 57.813 / 29.401 | 1217 / 1217 | 5.692 | 579 | 1 / 0 | 410924 |
+| Kokiri catalogue, cold | 197.180 | 59.475 / 29.906 | 117 / 100 | 0 | 0 | 0 / 0 | 412912 |
+| Boss Rush catalogue, cold | 197.586 | 58.884 / 29.931 | 267 / 283 | 0.234 | 35 | 0 / 0 | 361248 |
+| Hyrule, warm | 3.604 | 59.339 / 29.884 | 117 / 100 | 0 | 0 | 0 / 0 | 443888 |
+| Ganondorf, warm | 3.589 | 57.440 / 29.817 | 117 / 133 | 0 | 0 | 0 / 0 | 381996 |
+| 20261222-121725, warm | 3.622 | 57.447 / 29.880 | 100 / 117 | 0 | 0 | 0 / 0 | 420876 |
+| 20261222-020004, warm | 3.593 | 56.364 / 29.816 | 150 / 150 | 0.003 | 1 | 0 / 0 | 383428 |
+| 20261221-232353, warm | 3.635 | 57.414 / 29.849 | 117 / 133 | 0 | 0 | 0 / 0 | 385416 |
+| 20261221-232821, warm | 3.609 | 55.824 / 29.847 | 117 / 117 | 0 | 0 | 0 / 0 | 377588 |
+
+Ganondorf used a copy of the Boss Rush test caches. Each other warm
+replay used its own copy of the cold Kokiri test caches. Those copies
+included 145 and 42 learned variants respectively. Only three of each
+set fell outside the catalogue, so promoting repeated jobs gave 3647
+total jobs in each warm run. The warm timings exclude copying the caches.
+The 20261222-121725 menu and song replay completed 21591 records with
+724 uploads and 753 materials. Seven of the twelve manual additions were
+resident. None were learned in Kokiri. The five others appear among
+40 newly learned variants, maximum live pipeline cost 1.559 ms. This
+compares a replay against a manual session with different starting caches.
+
+Across the eight catalogue runs, all 239704 records completed without
+timeouts or shader stage misses during play. The renderer created 367
+live pipelines. Six runs had no underruns. Apart from Boss Rush the
+only underrun was 148 silent samples around records 9990–10050 of
+20261222-020004. Ganondorf and the personal routes remain below the
+58.8 FPS target. These measurements do not establish visual accuracy
+or coverage of every gameplay path.
+
+The catalogue build translated 1073 fragment sources and one vertex
+source during preparation. Every fragment matched the host SPIR-V
+byte for byte. Neither cold catalogue run compiled a shader stage in play.
+This still leaves pipeline creation on demand. In Kokiri the same 42
+calls cost 30.294 ms total, maximum 1.359 ms. In Boss Rush, 145 calls
+cost 137.796 ms total, maximum 5.822 ms. Each run included three variants
+absent from the catalogue. Those six calls all took less than 0.6 ms.
+The 1048 uploads and 1098 materials in Boss Rush agree with the 370-job
+reference. This is not a pixel comparison.
+
+All 123399 Boss Rush records completed. Peak sampled temperature was
+66.25 C. The top flip interval exceeded 50.5 ms 64 times. No pipeline
+creation in play took a whole refresh. Around records 11434–11495 the
+app reported 203.5 ms waiting and 6648 silent samples, without a pipeline
+creation in that window. The trace does not establish why. Records
+57678–57733 lost 1067 samples with fence waits up to 33 ms. Records
+64081–64199 lost 3528 samples with repeated 26–28 ms waits, as on the
+learned-list build. Total silence was 11243 samples at 48 kHz. The
+variation from the previous 370-job cold run is small and the comparison
+does not establish an FPS improvement over that player.
+
+#### Shorter cold preparation on the Plus
+
+The ROM build embeds one word array per distinct fragment binary.
+The snapshot still indexes stages by exact original source. On a
+snapshot miss the player copies the embedded words for that source.
+The vertex and any new source encountered in play still use ARM64
+glslang. The launcher includes the entire executable in the cache key.
+Capture-only builds using PLAY_RECIPES still compile on the device.
+
+The generator emits a permutation with the first job for each binary
+ahead of all reuse jobs. This reduces the chances that workers compile
+the same shader at the same time. Slot allocation and learned promotions
+still use catalogue order. Extra learned jobs follow the permutation.
+The host compiles identical converted text once and retains all original
+keys for scoring. The 1073 catalogue fragment sources still have 1073
+different binaries in this build.
+
+A rejected experiment selected fog in a uniform branch at byte 2756
+and cut the number of different fragment modules to 539. With four
+workers and embedded fragments, cold Kokiri took 120.204 s in catalogue
+order and 77.146 s after reordering. Pipeline calls over 16 ms fell from
+868 to 539. Cold Boss Rush took 77.704 s. All eight replays completed
+without stage misses, but the upper panel fell from 57.440 to 56.366 FPS
+in Ganondorf and from 57.447 to 55.788 in the menu and song replay.
+The other personal runs dropped by 0.650–2.059 FPS. Keep the original
+fog specializations and draw layout.
+
+The retained build used four workers, embedded fragments, the reordered
+queue, and the original vertex and fragment shaders. The executable grew
+from 14495544 to 22933248 bytes. Host SPIR-V preparation took 20.99 s
+in the scoring run. Both cold runs compiled only the vertex on ARM64.
+Each had 1073 pipeline calls over 16 ms during boot. The two cold
+preparations saved 43.96 and 41.08 s. The remaining wait is mostly in
+the driver. In Boss Rush the four workers spent a combined 609 s in
+pipeline creation.
+
+The same isolated launch, input and cache-copy protocol as above gave
+the following results. Each row is a single replay. The delta compares
+the upper display with the three-worker full catalogue on that route.
+
+| Route | Prep s | Top / bottom FPS | Top delta | Silent ms | Underruns | Max live pipeline ms | Min available KiB |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Kokiri cold | 153.223 | 59.475 / 29.907 | 0.000 | 0 | 0 | 2.289 | 342860 |
+| Boss Rush cold | 156.501 | 58.787 / 29.932 | -0.097 | 185.792 | 33 | 7.673 | 320704 |
+| Hyrule warm | 3.328 | 59.079 / 29.884 | -0.260 | 0 | 0 | 3.154 | 422756 |
+| Ganondorf warm | 3.359 | 57.304 / 29.817 | -0.136 | 0 | 0 | 3.824 | 376784 |
+| 20261222-121725 warm | 3.342 | 57.135 / 29.884 | -0.312 | 0 | 0 | 4.922 | 375964 |
+| 20261222-020004 warm | 3.350 | 56.438 / 29.834 | +0.074 | 0 | 0 | 6.627 | 381836 |
+| 20261221-232353 warm | 3.331 | 57.603 / 29.849 | +0.189 | 0 | 0 | 4.003 | 379940 |
+| 20261221-232821 warm | 3.345 | 55.788 / 29.845 | -0.036 | 0 | 0 | 2.446 | 382244 |
+
+All 239704 records completed with zero guest or app timeouts and zero
+stage misses during play. Each snapshot matched its earlier counterpart
+byte for byte after the CRC and executable-dependent identity, including
+the learned jobs. The four catalogue misses remain. Upload, material,
+state and live pipeline counts matched on each route. The 367 live
+creations stayed under one refresh, though their total cost in Boss
+Rush rose from 137.796 to 372.878 ms. Total silence fell from 11391
+to 8918 samples. The hottest sample was 71.11 C in Boss Rush. That run
+fell just below 58.8 FPS. Single runs cannot establish equal performance
+or visual correctness. The installed player and launcher retained
+their original SHA-256 digests.
 
 ## RG DS Plus panel experiment
 
