@@ -23,6 +23,12 @@
 #
 # Exit: 0 green · 1 a gate failed · 2 a prerequisite is missing or a wrong argument.
 set -u
+# Local hooks and manual runs share the same limit. CI keeps its existing parallelism.
+if [ -z "${CI:-}" ] && [ "${PREFLIGHT_CPUS:-4}" != 0 ] && [ -z "${_PREFLIGHT_STARTED:-}" ]; then
+  export _PREFLIGHT_STARTED=1
+  exec python3 "$(dirname "$0")/preflight-cpus.py" sh "$0" "$@"
+fi
+unset _PREFLIGHT_STARTED
 cd "$(dirname "$0")/.."
 
 MODE=full
@@ -110,10 +116,10 @@ elif [ "$fail" -eq 0 ] && [ ! -x "$BUILD/guest/guest" ]; then
 fi
 
 # 2a. The device path: the app's APK (app/build.sh) is part of the full gate when the SDK and NDK it
-#     needs are here, so a source missing from its build shows on the host, not on the device
-#     (review 178). Without them it is named as skipped in the verdict, never silently green.
+#     needs are here, so a source missing from its build shows on the host, not on the device.
+#     Without them it is named as skipped in the verdict, never silently green.
 #     It only compiles and writes build/app/{apk,guest,...}, files no test reads, so it runs
-#     beside the fixture tests (round 164, ROADMAP item 120); its verdict is read after them.
+#     beside the fixture tests; its verdict is read after them.
 apk_run=0
 if [ "$MODE" = full ]; then
   APP_SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
@@ -130,7 +136,7 @@ if [ "$MODE" = full ]; then
   fi
 fi
 
-# 2a'. The ROM stage (full stage only) runs beside the fixture tests too (round 166, item 120).
+# 2a'. The ROM stage (full stage only) runs beside the fixture tests too.
 #     It writes its own stage directory ($BUILD/rom-stage-full via ROM_STAGE_DIR: the default
 #     $BUILD/rom-stage is the one tests/tools' stub runs of tests/rom/run.sh use and clear) and
 #     the unique $BUILD/golden-check.XXXXXX. It only reads $BUILD/guest/guest, pica-replay,

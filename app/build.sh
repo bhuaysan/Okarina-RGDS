@@ -7,8 +7,8 @@
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
 #        sh app/build.sh --template [--version-code N] <out-dir>
-# The template for the APK builder and the release shell (ROADMAP items 138 and 144,
-# docs/builder.md): package dev.okarina.game, not debuggable, without the synthetic program,
+# The template for the APK builder and the release shell (docs/builder.md):
+# package dev.okarina.game, not debuggable, without the synthetic program,
 # unsigned and zipaligned, with assets/template.json. The builder adds assets/game/ and
 # assets/settings.properties and signs; `oot3d-builder shell` signs it as it is (the release
 # shell, which imports the ROM on the device). N is the APK's versionCode (default 1): a shell
@@ -60,23 +60,23 @@ if [ "$TEMPLATE" -eq 0 ]; then
 fi
 
 # The native library: every runtime/pica source, the replay's GL half without its two programs
-# (headless egl.cpp only links), the app, and romtool's core for the import (ROADMAP item 144:
-# romtool.cpp without its main, romcore.h). --no-undefined: a source missing here fails the build,
+# (headless egl.cpp only links), the app, and romtool's core for the import
+# (romtool.cpp without its main, romcore.h). --no-undefined: a source missing here fails the build,
 # not the library's load on the device.
 PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
-# ROADMAP item 158 (D59, owner 2026-12-09): the mode follows the build, nothing else. Every
+# The mode follows the build, nothing else. Every
 # release build (the template, so every app the builder makes from it) is the player's mode - a
 # renderer's draw STOP is left out and the game plays on (app/jni/app.cpp) - with no switch to
 # turn it off; the developer build keeps the hard STOP, as every host tool does.
 MODE=
 [ "$TEMPLATE" -eq 1 ] && MODE=-DOOT3D_PLAYER_MODE=1
-# shellcheck disable=SC2086
-"$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
-  -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I romtool/src \
-  -DROMTOOL_NO_MAIN $MODE -Wl,--no-undefined \
-  -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
-  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA \
-  -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
+. tools/ndk-link.sh
+ndk_link "$BIN/aarch64-linux-android34-clang++" "$OUT/liboot3d.unstripped.so" \
+  "-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti
+   -I runtime/pica -I runtime/pica/replay -I romtool/src -DROMTOOL_NO_MAIN $MODE" \
+  "-shared -Wl,--no-undefined -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++" \
+  app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
+  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/liboot3d.so" "$OUT/liboot3d.unstripped.so"
@@ -89,7 +89,7 @@ MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.okarina.app.Main, which the native library's
-  # symbols name), and no debuggable flag. Only Main is a launcher entry (ROADMAP D58: the
+  # symbols name), and no debuggable flag. Only Main is a launcher entry (the
   # builder and the game); SettingsScreen stays exported and is opened from the builder.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.okarina.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \

@@ -25,6 +25,30 @@ Optional, each a named skip or one failing check without it: `strace` (three sav
 `tests/guest`), the address sanitizer's runtime `libasan`/`libubsan` (one run of `tests/pica`),
 `PySide6` for python3 (the builder's window, `tests/builder`).
 
+## Compiler cache
+
+When `ccache` is on PATH, `tools/compile.sh` uses it for host CMake targets, the
+PICA sanitizer build, the NDK guests, the APK native library and the synthetic guest
+C programs. An explicit CMake C++ launcher takes precedence. Without ccache the
+launcher runs the compiler directly. Linking and test execution always stay outside
+the cache.
+
+The default directory is `build/ccache`. Set `CCACHE_DIR` to an absolute path to
+share a cache or isolate a measurement. Inspect the default with
+`CCACHE_DIR="$PWD/build/ccache" ccache -s`. Use `CCACHE_DISABLE=1` to bypass caching.
+
+## Local preflight CPU use
+
+Both stages of `sh tools/preflight.sh`, including Git hooks, use the first four logical
+CPUs allowed to the calling process on Linux. Child processes inherit the CPU affinity
+and a nice value of at least 10. The default allows two fixture areas at once, with two
+workers each for the app and guest tests. Other stages can overlap on the same CPUs.
+
+Use `PREFLIGHT_CPUS=2 sh tools/preflight.sh` for a smaller limit or set it to `8` for
+a larger one. Export the variable in the shell that runs Git to apply it to hooks.
+`PREFLIGHT_CPUS=0` or a nonempty `CI` leaves affinity, priority and parallelism unchanged.
+A busy host can extend elapsed time because other work has priority.
+
 ## The Android tools: where they are and how they are driven
 
 Everything is under `~/Tools/android-sdk` (not on `PATH`; `adb` is

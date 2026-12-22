@@ -1,10 +1,10 @@
 #!/bin/sh
-# tests/pica: runtime/pica and pica-replay on command lists and recordings we wrote (ROADMAP D13-D16).
+# tests/pica: runtime/pica and pica-replay on command lists and recordings we wrote.
 # Run by tests/run.sh, or alone: sh tests/pica/run.sh
 . "$(dirname "$0")/../lib.sh"
 
 
-# runtime/pica (ROADMAP D13, D16) on command lists we wrote by hand (tests/pica/pica_test.h):
+# runtime/pica on command lists we wrote by hand (tests/pica/pica_test.h):
 # each tests/pica/t_<name>.cpp is built as $BUILD/pica/t_<name>; it must exit 0 with the last
 # line "PASS <name>" and no FAIL. No program at all is a failure too. tests/pica/g_<name>.cpp
 # (card 067-a) is the same with a headless GL context, on Mesa's software renderer.
@@ -39,7 +39,7 @@ for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
 done
 [ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
 
-# Round 285 (ROADMAP D63): every test with a GL context again on an OpenGL ES 3.1 context
+# Every test with a GL context again on an OpenGL ES 3.1 context
 # (OKARINA_GL_ES31=1, runtime/pica/replay/glcompat.h), where glCopyImageSubData, glEnablei,
 # glDisablei and glColorMaski are the extensions' (GL_EXT_copy_image, GL_EXT_draw_buffers_indexed).
 nes31=0
@@ -57,7 +57,7 @@ for src in tests/pica/g_*.cpp; do
   fi
 done
 
-# pica-replay's image path (card 060-a, ROADMAP D14, D15): the headless GLES context clears a 4x4
+# pica-replay's image path (card 060-a): the headless GLES context clears a 4x4
 # image, its top row in a second colour, on Mesa's software renderer llvmpipe, and the PNG equals
 # the committed synthetic golden at tolerance 0 (an exact 8-bit clear colour reads back exactly,
 # ledger A107). The compare fails one pixel past its tolerance and passes at it, and the reader
@@ -100,7 +100,7 @@ else
   echo "FAIL: pica-replay read a compressed PNG (exit $pz):"; sed 's/^/      /' "$FIX/replay-zip.txt"; fail=1
 fi
 
-# pica-replay replay (card 060-b, ROADMAP D13, D16) on synthetic recordings that
+# pica-replay replay (card 060-b) on synthetic recordings that
 # tests/pica/make-capture.py writes, which also prints what the replay must print: the memory
 # line from its own image of VRAM and the linear heap, and the last line. Each recording's last
 # line is pinned here as well, with its exit: END 0, STOP 3, a malformed recording 2 (a named
@@ -154,8 +154,8 @@ if [ "$nrep" -eq 18 ]; then
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
-# Round 234's falsification: a TextureCopy copies alpha as it is, and one that read a colour buffer
-# whose alpha a draw with lighting off left unknown stopped by name (A292). Round 238: with
+# A TextureCopy copies alpha as it is, and one that read a colour buffer
+# whose alpha a draw with lighting off left unknown stopped by name (A292). With
 # lighting off source 1 is (0, 0, 0, 0) (ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md
 # section 1), the alpha is written and known, and the same recording replays to its END.
 exit "$fail" ) >"$J/replays.out" 2>&1 && echo 0 >"$J/replays.rc.tmp" || echo $? >"$J/replays.rc.tmp"; mv "$J/replays.rc.tmp" "$J/replays.rc"; } &
@@ -171,7 +171,7 @@ if [ "$rc" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-texcopy-alpha.got")" = "pica: END
 else
   echo "FAIL: pica-replay texcopy-alpha (exit $rc):"; sed 's/^/      /' "$FIX/rec-texcopy-alpha.got"; fail=1
 fi
-# Round 185's falsification: the renderer's part of a savestate is refused by its own reason while
+# The renderer's part of a savestate is refused by its own reason while
 # a colour buffer was drawn into since the last FRAMEBUFFER_FLUSH (Targets::save_refusal), before
 # frame 3 of after-read (frame 2 draws after its FLUSH and ends with neither FLUSH nor
 # INVALIDATE). Without that check the save was still refused, but by finish()'s stop case, and
@@ -188,7 +188,7 @@ if [ "$src" -eq 2 ] && [ ! -e "$FIX/rec-after-read.state" ] && [ ! -e "$FIX/rec-
 else
   echo "FAIL: pica-replay digest --save over an unflushed draw (exit $src):"; sed 's/^/      /' "$FIX/rec-after-read.save"; fail=1
 fi
-# Round 090 (ROADMAP item 69, review 179 m13): a GL failure in a draw's bind() is a whole FAIL
+# A GL failure in a draw's bind() is a whole FAIL
 # line naming the call and GL's error (exit 2), not "STOP FRAMEBUFFER_FLUSH (0x111)". The failure
 # comes from tests/pica/glfail-shim.c, an LD_PRELOAD that leaves GL_INVALID_ENUM pending after
 # the first glBindFramebuffer, so the code under test has no hook. And a line longer than the old
@@ -207,7 +207,7 @@ if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; 
   set +e
   "$PR" replay "$longdir" >"$FIX/rec-long.got" 2>&1; lrc=$?
   set -e
-  # ROADMAP item 158: the same failure in the player's mode is a FAIL too, never a draw left out
+  # The same failure in the player's mode is a FAIL too, never a draw left out
   # (tests/pica/g_leftout.cpp, its glfail block).
   set +e
   GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_leftout" glfail >"$FIX/leftout-glfail.got" 2>&1; lgrc=$?
@@ -287,7 +287,7 @@ else
   echo "FAIL: pica-replay twice screens (exit $rc, checks $ct $cb):"
   cat "$FIX/rec-twice.got" "$FIX/rec-twice-top.txt" "$FIX/rec-twice-bottom.txt" | sed 's/^/      /'; fail=1
 fi
-# Round 152: `pica-replay frames <dir> <from> <to> digest`, the per-frame picture check of a
+# `pica-replay frames <dir> <from> <to> digest`, the per-frame picture check of a
 # speed change: the same recording through a Session prints, for frame 1, the crc32 of each
 # screen's pixels that tests/pica/png-crc.py reads on its own from the golden PNGs above, the
 # timed frames' stage line and the replay's END.
@@ -365,7 +365,7 @@ else
   echo "FAIL: pica-replay textured (exit $rc, compare $cb):"
   cat "$FIX/rec-textured.got" "$FIX/rec-tex-b.txt" | sed 's/^/      /'; fail=1
 fi
-# Round 234's falsification: the same with frame 3's texture overwritten by a TextureCopy with gaps
+# The same with frame 3's texture overwritten by a TextureCopy with gaps
 # instead of a DisplayTransfer; the texture cache drops it as well, and the quad drawn again shows
 # the copied texels where make-capture.py's own byte-by-byte copy put them.
 exit "$fail" ) >"$J/textured.out" 2>&1 && echo 0 >"$J/textured.rc.tmp" || echo $? >"$J/textured.rc.tmp"; mv "$J/textured.rc.tmp" "$J/textured.rc"; } &
@@ -415,9 +415,9 @@ exit "$fail" ) >"$J/textured-copy.out" 2>&1 && echo 0 >"$J/textured-copy.rc.tmp"
 { ( fail=0  # job fragment
 rm -rf "$FIX/rec-fragment"
 genfix "$FIX/rec-fragment" python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
-# On llvmpipe, like the hosted runner (round 092, ROADMAP item 73): on this host's radeonsi the golden
+# On llvmpipe, like the hosted runner: on this host's radeonsi the golden
 # lost one 4x4 block of triangle 2 in 4 of 504 runs under load (16 busy loops, 8 parallel lanes; 0 of
-# 504 on llvmpipe, review 173's failure had the same block missing): a depth-tested draw on the GPU
+# 504 on llvmpipe, the same block was missing): a depth-tested draw on the GPU
 # driver, not our inputs, which are deterministic.
 set +e
 LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-fragment" 3 "$FIX/rec-fragment/top.png" "$FIX/rec-fragment/bottom.png" \
@@ -575,7 +575,7 @@ else
   echo "FAIL: pica-replay twice orient (exit $rc, checks $cb $ct, log $cl):"
   cat "$FIX/rec-ori-twice.got" "$FIX/rec-ori-twice-b.txt" "$FIX/rec-ori-twice-t.txt" | sed 's/^/      /'; fail=1
 fi
-# ROADMAP item 107 (profile.h, DrawChanges): `pica-replay frames` counts per draw what changed
+# DrawChanges in profile.h: `pica-replay frames` counts per draw what changed
 # since the draw before. The fragment recording's seven draws: the first counts as all changed
 # (7F); each sends a uniform (its combiner constant), three change program and uniforms (60), two
 # also the fixed state (64: blend, masks), one only uniforms (20); the orientation recording's
@@ -638,7 +638,7 @@ for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triang
 done
 [ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (6 synthetic recordings)"
 # The slots (the default) and the single held draw (PICA_REPLAY_SINGLE=1, bit 6 of the lever) draw
-# the same pictures on the synthetic recordings (no depth ties there; ROADMAP D57 for the game's).
+# the same pictures on the synthetic recordings (no depth ties there).
 exit "$fail" ) >"$J/digest-direct.out" 2>&1 && echo 0 >"$J/digest-direct.rc.tmp" || echo $? >"$J/digest-direct.rc.tmp"; mv "$J/digest-direct.rc.tmp" "$J/digest-direct.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient triangle  # job digest-single
 same=1
@@ -660,9 +660,9 @@ for t in slots slots_edges; do
     echo "FAIL: pica test $t with separable programs (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
   fi
 done
-# Round 285 (D63): the four 3.2 calls are made only through glcompat (the extension's on 3.1).
+# The four 3.2 calls are made only through glcompat (the extension's on 3.1).
 # pipeline.cpp's glCopyImageSubData is in a path no draw reaches any more (nothing sets
-# Combiner::unknown_alpha since round 238), so no test could tell its revert; this does.
+# Combiner::unknown_alpha), so no test could tell its revert; this does.
 exit "$fail" ) >"$J/digest-single.out" 2>&1 && echo 0 >"$J/digest-single.rc.tmp" || echo $? >"$J/digest-single.rc.tmp"; mv "$J/digest-single.rc.tmp" "$J/digest-single.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient triangle  # job ring
 # The streams as persistent rings (persist.h; the RG DDS's path): the repeats' cases, one of which
@@ -695,7 +695,7 @@ if [ -z "$direct" ] && grep -q 'glcompat::copy_image_sub_data' runtime/pica/repl
 else
   echo "FAIL: a 3.2 call outside glcompat (OpenGL ES 3.1 has the extensions' only):"; echo "$direct" | sed 's/^/      /'; fail=1
 fi
-# Round 285 (D63): an OpenGL ES 3.1 context (OKARINA_GL_ES31=1) draws the same pictures as 3.2:
+# An OpenGL ES 3.1 context (OKARINA_GL_ES31=1) draws the same pictures as 3.2:
 # the digests of each frame are equal, on the deferral and on the direct path (listed calls and
 # GL's at once), on the synthetic recordings.
 exit "$fail" ) >"$J/glcompat.out" 2>&1 && echo 0 >"$J/glcompat.rc.tmp" || echo $? >"$J/glcompat.rc.tmp"; mv "$J/glcompat.rc.tmp" "$J/glcompat.rc"; } &
@@ -717,8 +717,8 @@ else
   echo "FAIL: tests/capture-check.py refuses tests/pica/make-capture.py's recording"; fail=1
 fi
 
-# --- round 065 host checks (review 136) ---------------------------------------------------------
-# (1) Review 126: runtime/pica/pica_names.inc is exactly what the generator makes from the saved
+# --- Host checks ---------------------------------------------------------
+# (1) runtime/pica/pica_names.inc is exactly what the generator makes from the saved
 # page (a hand edit of one of the ~740 ids no test pins would otherwise pass). The control: the
 # same table with one name changed must differ, so that the comparison can fail.
 # The generator reads the saved 3dbrew page, which the public mirror does not carry
@@ -739,7 +739,7 @@ else
     echo "ok:   the names-table comparison fails on a renamed id"
   fi
 fi
-# (2) Review 128, M8 and M9: the PNG reader refuses a wrong chunk CRC (each critical chunk) and a
+# (2) The PNG reader refuses a wrong chunk CRC (each critical chunk) and a
 # wrong Adler-32, by name. The damaged files come from tests/pica/corrupt-png.py.
 exit "$fail" ) >"$J/names.out" 2>&1 && echo 0 >"$J/names.rc.tmp" || echo $? >"$J/names.rc.tmp"; mv "$J/names.rc.tmp" "$J/names.rc"; } &
 { ( fail=0  # job png-crc
@@ -762,7 +762,7 @@ if [ "$nbad" -eq 4 ]; then
 else
   echo "FAIL: pica-replay read a PNG with a damaged checksum:$bbad"; fail=1
 fi
-# (3) Review 128, M2: a MEMORY record that starts before, crosses or lies past the end of VRAM or
+# (3) A MEMORY record that starts before, crosses or lies past the end of VRAM or
 # of the linear heap is a named STOP (a weakened bound would overflow the replay's image).
 # tests/pica/make-capture-edge.py writes it and prints what the replay must print.
 exit "$fail" ) >"$J/png-crc.out" 2>&1 && echo 0 >"$J/png-crc.rc.tmp" || echo $? >"$J/png-crc.rc.tmp"; mv "$J/png-crc.rc.tmp" "$J/png-crc.rc"; } &
@@ -796,15 +796,13 @@ if grep -nE 'tail -[0-9]+ +"[^"]*" +"' tests/run.sh tests/lib.sh tests/*/run.sh 
 else
   echo "ok:   no FAIL branch of tests/run.sh, tests/lib.sh or tests/*/run.sh uses a multi-file 'tail -N'"
 fi
-# (5) Review 121: runtime/pica's tests also run built with AddressSanitizer and UBSan, so that a
+# (5) runtime/pica's tests also run built with AddressSanitizer and UBSan, so that a
 # read one word past a list (which a plain build only notices at a page boundary) is a failure.
 # A host whose compiler has no sanitizer runtime says so; it does not pass silently.
 exit "$fail" ) >"$J/tail-lint.out" 2>&1 && echo 0 >"$J/tail-lint.rc.tmp" || echo $? >"$J/tail-lint.rc.tmp"; mv "$J/tail-lint.rc.tmp" "$J/tail-lint.rc"; } &
 { ( fail=0  # job asan
 if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -o "$FIX/asan-probe" >/dev/null 2>&1; then
-  # runtime/pica is compiled once (objects rebuilt on every run, no cross-run cache, so a stale
-  # object cannot make a test pass), then each test is compiled and linked against them; both
-  # steps run in parallel, the checks below stay sequential and in the old order.
+  # Start with an empty output tree. Only compiler outputs can come from ccache.
   rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
   # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
   # under the sanitizers too.
@@ -813,9 +811,11 @@ if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -
   export SANFLAGS FIX
   set +e
   ls $SANSRC | xargs -P "$(sh tools/jobs.sh)" -I{} sh -c \
-    'o=$FIX/asan/obj/$(basename {} .cpp); c++ $SANFLAGS -c {} -o "$o.o" >"$o.txt" 2>&1'
+    'o=$FIX/asan/obj/$(basename {} .cpp); sh tools/compile.sh c++ $SANFLAGS -c {} -o "$o.o" >"$o.txt" 2>&1'
   ls tests/pica/t_*.cpp | xargs -P "$(sh tools/jobs.sh)" -I{} sh -c \
-    't=$(basename {} .cpp); c++ $SANFLAGS {} "$FIX"/asan/obj/*.o -o "$FIX/asan/$t" >"$FIX/asan/$t.txt" 2>&1'
+    't=$(basename {} .cpp);
+     { sh tools/compile.sh c++ $SANFLAGS -c {} -o "$FIX/asan/$t.o" &&
+       c++ $SANFLAGS "$FIX/asan/$t.o" "$FIX"/asan/obj/*.o -o "$FIX/asan/$t"; } >"$FIX/asan/$t.txt" 2>&1'
   set -e
   for src in $SANSRC; do
     o="$FIX/asan/obj/$(basename "$src" .cpp)"
@@ -840,8 +840,8 @@ if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -
 else
   echo "skip  pica sanitizer run: this compiler has no -fsanitize=address,undefined runtime"
 fi
-# --- end of round 065 host checks ---------------------------------------------------------------
-# --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
+# --- End of host checks ---------------------------------------------------------------
+# --- Regression checks ---------------------------
 # (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
 # and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
 # one byte below or exactly fitting the ends of VRAM and the linear heap (place()), a DisplayTransfer
@@ -885,7 +885,7 @@ if [ "$ngk" -eq 31 ]; then
 else
   echo "FAIL: pica-replay guard recordings ($ngk of 31):$bgk"; fail=1
 fi
-# (2) Review 136: the PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
+# (2) The PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
 # flips its last byte, this one its first).
 genfix "$GK/png-base.png" python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
 python3 tests/pica/corrupt-png.py "$GK/png-base.png" "$GK/png-adler-high.png" adler-high
@@ -897,7 +897,7 @@ if [ "$ahc" -eq 2 ] && grep -qx "pica-replay: FAIL $GK/png-adler-high.png: the A
 else
   echo "FAIL: pica-replay read a PNG with a damaged high half of the Adler-32 (exit $ahc)"; fail=1
 fi
-# (3) Review 136: the check of this file's FAIL branches (round 065, item 4) saw only
+# (3) The check of this file's FAIL branches saw only
 # double-quoted file arguments. This one sees any two or more arguments of a `tail -N` (quoted
 # or not) outside comments; its control lines must be seen, and the legal forms must not be.
 exit "$fail" ) >"$J/guards.out" 2>&1 && echo 0 >"$J/guards.rc.tmp" || echo $? >"$J/guards.rc.tmp"; mv "$J/guards.rc.tmp" "$J/guards.rc"; } &

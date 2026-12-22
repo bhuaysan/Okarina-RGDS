@@ -8,7 +8,7 @@
 #   c_*.c                C programs the host must kill (SIGSEGV) after a data abort STOP line
 #   f_*.c                C programs that never end by themselves: --frames must end them (exit 4)
 #   b_*.c                f_ programs that need the boundary's input block: tests/run.sh runs them
-#                        only under tests/boundary/t_input (round 082)
+#                        only under tests/boundary/t_input
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
@@ -33,35 +33,41 @@ asm panel.s panel-jpn 0x4000 -Wa,-defsym,PANEL_SHIFT=-40
 # -N puts code and data into one segment at 0x00100000: a C program has data, and the
 # loader accepts only page-aligned segments.
 # poll_yield.h: the programs with a copy of the game's poll loop link it at its address.
-export CC TARGET LINK OUT
+CFLAGS="-O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror"
+OBJ=$OUT/obj
+mkdir -p "$OBJ"
+"$CC" $TARGET -c rt.s -o "$OBJ/rt.o"
+for src in rt_mem.c interp.c boots.c; do
+  sh ../../tools/compile.sh "$CC" $TARGET $CFLAGS -c "$src" -o "$OBJ/${src%.c}.o"
+done
+export CC TARGET LINK OUT CFLAGS OBJ
 for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   [ -e "$src" ] && printf '%s\n' "$src"
 done | xargs -P "$(sh ../../tools/jobs.sh)" -n 1 sh -c '
   src=$1
   extra=""; case $src in *poll_yield*) extra="-Wl,--section-start=.pollsite=0x4946d8" ;; esac
-  # shellcheck disable=SC2086
-  exec $CC $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
-    -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c
+  sh ../../tools/compile.sh "$CC" $TARGET $CFLAGS -c "$src" -o "$OBJ/${src%.c}.o" || exit 1
+  exec "$CC" $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 \
+    -o "$OUT/${src%.c}.elf" "$OBJ/rt.o" "$OBJ/${src%.c}.o" "$OBJ/rt_mem.o"
 ' sh
 # t_poll_yield with its loop at the EUR and JPN rows' poll sites (runtime/guest/title.cpp: the
 # resume 0x004946F8 and 0x004946B0, the branch 0x50C on as in USA's).
 for row in eur:0x4946f8 jpn:0x4946b0; do
-  $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.pollsite="${row#*:}" -Wl,-z,stack-size=0x4000 -O1 \
-    -ffreestanding -fno-builtin -Wall -Wextra -Werror \
-    -o "$OUT/t_poll_yield-${row%%:*}.elf" rt.s t_poll_yield.c rt_mem.c
+  $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.pollsite="${row#*:}" -Wl,-z,stack-size=0x4000 \
+    -o "$OUT/t_poll_yield-${row%%:*}.elf" "$OBJ/rt.o" "$OBJ/t_poll_yield.o" "$OBJ/rt_mem.o"
 done
 # --lever 512's program (runtime/guest/main.cpp interp_patch) with its draw at the USA row's places.
 $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.drawcall=0x416390 -Wl,--section-start=.draw=0x418b88 \
-  -Wl,--section-start=.pollsite=0x494be4 -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 -O1 \
-  -ffreestanding -fno-builtin -Wall -Wextra -Werror -o "$OUT/interp.elf" rt.s interp.c rt_mem.c
+  -Wl,--section-start=.pollsite=0x494be4 -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 \
+  -o "$OUT/interp.elf" "$OBJ/rt.o" "$OBJ/interp.o" "$OBJ/rt_mem.o"
 # --boots' program (boots_patch) with the item call at the USA row's place.
 $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.itemcall=0x34d1ec -Wl,--section-start=.pollsite=0x494be4 \
-  -Wl,--section-start=.saveblock=0x587958 -Wl,-z,stack-size=0x4000 -O1 \
-  -ffreestanding -fno-builtin -Wall -Wextra -Werror -o "$OUT/boots.elf" rt.s boots.c rt_mem.c
+  -Wl,--section-start=.saveblock=0x587958 -Wl,-z,stack-size=0x4000 \
+  -o "$OUT/boots.elf" "$OBJ/rt.o" "$OBJ/boots.o" "$OBJ/rt_mem.o"
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
 # (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
 python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((p ^ (p >> 8)) & 0xFF for p in range(0x3000)))' "$OUT/romfs.bin"
-# Round 113: a RomFS level-3 image with a directory tree (romfs_tree.py), for the programs whose
+# A RomFS level-3 image with a directory tree (romfs_tree.py), for the programs whose
 # second line is "// romfs: tree"; romfs-tree.range holds its "<offset>:<size>".
 python3 romfs_tree.py "$OUT/romfs-tree.bin" "$OUT/romfs-tree.range"
 echo "GUEST FIXTURES: PASS $OUT"
