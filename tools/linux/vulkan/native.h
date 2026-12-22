@@ -39,6 +39,11 @@ double play_clock(void);
 void play_cost(enum PlayCost cost, double start);
 #define PLAY_START(var) double var = play_clock()
 #define PLAY_END(cost, var) play_cost(cost, var)
+unsigned load_shaders(void);
+State learned_state(unsigned i, int *packed);
+void start_learning(void);
+void learn_state(State state, int packed);
+void store_shaders(void);
 void save_recipe(State state, int packed);
 int play_shader(const char *vertex, const char *fragment);
 const uint32_t *play_spirv(int id, int index, size_t *bytes);

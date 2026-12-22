@@ -25,6 +25,12 @@ export PANEL_LEAD=4 READY_ONLY=1 PRIME_AUDIO=1 PACE_RESERVE=14 INITIALIZED_BUSY=
 export DIRECT_RECORD=1 VECTOR_BLOCKS=1 LIST_AHEAD=1
 export VK_PARALLEL_BOOT=1
 cd "$root"
+# The player statically links the shader translator and compiler. Include
+# the guest, game revision and private driver in the snapshot identity.
+if hashes=$(cd "$files" && sha256sum code.elf "$root/okarina-linux" "$root/libguest.so" "$root/lib/libvulkan_panfrost.so"); then
+  key=$(printf '%s\n' "$hashes" | cut -c1-64 | sha256sum)
+  export VK_PLAY_KEY=${key%% *}
+fi
 exec "$root/okarina-linux" --files "$files" --libs "$root" --image code.elf \
   --romfs "$rom" --save save --native 2 --lever 1080 --audio 1 \
   --audio-hw 22 --audio-buffer 40 "$@"

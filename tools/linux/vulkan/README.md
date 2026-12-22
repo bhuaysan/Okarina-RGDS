@@ -41,6 +41,8 @@ is `/data/okarina/replay/vulkan-play`. The launcher keeps the two
 latest logs in `player/app.log` and `player/previous.log`. Automated
 launches use `play.sh --test` with a separate `test/` files directory.
 
+See [Boss Rush and local shader snapshots](#boss-rush-and-local-shader-snapshots-on-the-plus-2026-12-22) for the current cache and worker settings.
+
 The live renderer translates each new pair from guest state, compiles
 the GLSL to SPIR-V on the Plus and builds graphics pipelines on demand.
 Texture writes invalidate decoded mip chains. When a cache fills, the
@@ -108,7 +110,7 @@ cover every material. The preparation build uses the Linux message board on the 
 the first game present. VK_PARALLEL_BOOT=1 (set by play.sh) creates
 pipelines on two workers after stage compilation. It joins them before
 starting the guest. Capture forces serial preparation. Unset the variable
-for the single-thread control. The ordinary build ignores this flag.
+for the single-thread control. The original build without recipes ignored this flag.
 
 Concatenate matching binary captures under build/ for a combined list.
 The generator deduplicates by source pair, fixed state and vertex packing.
@@ -207,6 +209,151 @@ The app's sampled VmHWM reached 137016 KiB. No one listened to the
 speakers. These figures are for the free play path, with live shader
 compilation and no recorded specializations. The fixed fight result
 does not predict its speed.
+
+### Boss Rush and local shader snapshots on the Plus, 2026-12-22
+
+Recording `20261222-020428` ends at 123399. Use its original save,
+`--frames 123398 --profile 1 --profile-off 15 --measure 2600` and
+`VK_PLAY_TRACE=1`. A 600 s measurement cuts this replay short even
+with the correct frame limit. The earlier manual run had 36.27 s
+of inserted silence and 13 guest timeouts. Its log lacks flip timing.
+
+The full baseline used the 228-variant player and an empty private
+Mesa directory. Capture serialized preparation (56.69 s), then wrote
+each new variant before pipeline creation. During play the driver
+spent 39.014 s in 142 graphics pipeline creations. 105 new stages
+took 1.044 s in glslang and 0.726 s generating SPIR-V. The longest
+individual compile, SPIR-V, decode, upload, upload wait and fence
+samples were 15.3, 16.4, 2.0, 5.6, 12.9 and 32.5 ms respectively.
+The longest pipeline call took 402.6 ms. Several ran back to back.
+
+| Burst, seconds from first top flip | Guest record range of enclosing WINDOW lines | Pipeline calls | Driver ms | Silence ms in those windows |
+| --- | --- | ---: | ---: | ---: |
+| 238.35–240.57 | 14003–14033 | 7 | 2216 | 2179 |
+| 316.22–319.55 | 18565–18658 | 10 | 2599 | 2495 |
+| 446.71–451.45 | 26145–26313 | 9 | 2610 | 2475 |
+| 663.44–666.05 | 38916–38960 | 7 | 2603 | 2619 |
+| 700.93–705.31 | 40995–41191 | 5 | 1861 | 1746 |
+| 944.22–946.83 | 55456–55465 | 13 | 2602 | 2625 |
+| 1685.58–1689.32 | 99349–99399 | 10 | 3728 | 3806 |
+
+These clusters include adjacent effects. Match monotonic VK_COST
+end times and durations to VK_FLIP timestamps. Associate audio with
+the next WINDOW summary in log order. A long stall extends that
+window. Of 36.853 s silence, 36.613 s fell in windows containing
+a pipeline call over 30 ms. Including one neighbouring window on
+either side leaves 10 ms unexplained around guest records 490–551.
+This establishes a timing association without identifying individual
+effects by name or assigning a precise guest frame to each underrun.
+
+Concatenating the old and new captures under build/ and deduplicating
+gives 340 program/state combinations and 370 variants. The 132 extra
+states therefore undercount new pipelines by ten. All 228 original
+variants remain. The host shader-list walk over the USA Rev 1 RomFS
+and matching code.elf found 11173 material rows and 1078 fragment
+programs including code materials. A local comparison of List::glsl
+and vertex_glsl against the combined capture matched all 248 fragment
+sources and the one vertex source byte for byte. The most frequent
+fixed state with packed vertices occurs 104 times. There are 38
+distinct fixed states excluding the program and packing. Crossing all
+1078 fragments with those states and both layouts would generate
+81928 jobs. A local importer can regenerate sources and join a sparse
+list of known state/layout associations. Deriving that list from
+static materials alone remains open. Live changes still require the
+synchronous miss path. Never skip a draw while a job is pending.
+
+#### Cache controls
+
+The launcher hashes the executable (including the translator,
+glslang and pipeline layout), guest, code.elf and private PanVK
+library. Only the matching build may reuse the private
+`$XDG_CACHE_HOME/vulkan.bin` snapshot. The file contains exact
+sources, SPIR-V and up to 256 additional pipeline recipes. Only
+trusted local files are supported. The CRC detects accidental damage.
+The reader limits the file to 16 MiB and checks lengths and indices
+before publishing anything. A changed snapshot is flushed, synced
+and renamed on normal shutdown. An interrupted session can lose new
+discoveries. The preceding snapshot remains usable. A build without
+PLAY_RECIPES can learn from scratch. Capture and skip-preparation
+runs bypass snapshots. Keep snapshots out of distributions and git.
+
+The following separate boot probes used the old list, the first 1251
+records of the same input and fresh copies of the indicated caches.
+The snapshot also learned three variants and two stages on the first
+run. Times cover preparation. Explicit cache initialization is extra.
+
+| Mesa | Snapshot | Explicit driver cache | Workers | Preparation ms | Min available KiB |
+| --- | --- | --- | ---: | ---: | ---: |
+| empty | no | empty | 2 | 34945 | 454004 |
+| empty | no | restored | 2 | 3314 | 414560 |
+| warm | no | none | 2 | 3237 | 477836 |
+| warm | yes | none | 2 | 256 | 519880 |
+| warm | yes | restored | 2 | 195 | 440252 |
+| empty | no | none | 3 | 27880 | 396716 |
+
+The development probe serialized 6097920 bytes with
+vkGetPipelineCacheData. Reuse took 30 ms with empty Mesa and 22 ms
+with warm Mesa. It avoided cold driver work but offered only about
+39 ms net over warm Mesa plus the snapshot in one comparison, with
+lower sampled memory headroom. Keep Mesa and omit explicit driver
+persistence. The player defaults to three boot workers. Set
+VK_BOOT_WORKERS=2 for the previous limit. Workers join before play.
+
+#### Complete runs
+
+All rows use the BananaOS launcher, private test files, the original
+save for each input and VK_PLAY_TRACE. Rates are completed KMS flip
+intervals divided by first-to-last flip time on each panel. They
+include interpolated pictures without separating them from original
+pictures. The 30 Hz game logic is unchanged. The baseline uses
+capture and serial boot. The new build uses three workers without
+capture. These are configuration comparisons, one run per row.
+Each warm run copied the cold run's Mesa and shader snapshots.
+
+| Boss Rush, 123399 guest records | Prepare s | Top / bottom FPS | Longest top / bottom ms | Silence s | Underruns | Guest / app timeouts | Min available KiB |
+| --- | ---: | --- | --- | ---: | ---: | --- | ---: |
+| 228 variants cold | 56.686 | 57.419 / 29.404 | 4000 / 4000 | 36.853 | 3736 | 13 / 0 | 369416 |
+| 370 variants cold | 47.373 | 58.865 / 29.930 | 250 / 250 | 0.246 | 37 | 0 / 1 | 348064 |
+| 370 variants warm | 0.298 | 58.872 / 29.933 | 167 / 183 | 0.076 | 17 | 0 / 0 | 444020 |
+
+All three ended OK with 1048 uploads and 1098 materials. Top p99
+intervals were 33.3 ms in all three. Top intervals over 50.5 ms
+fell from 109 to 70 and 68. Peak sampled zone 0 temperatures were
+70.0, 67.5 and 65.6 C. The cold app waited 1380 ms for its first
+record. The snapshot occupied 2400210 bytes. Neither new run built
+any gameplay pipeline or shader after preparation. Both still lost
+about 75 ms of sound around records 64078–64198 with repeated
+26–28 ms GPU fence waits. The cold run also lost 157 ms near the
+start and 14 ms around record 57700. Investigate these separately.
+
+| Warm route | Top FPS | Bottom FPS | Longest top ms | Min available KiB |
+| --- | --- | --- | --- | ---: |
+| 20261221-232353 | 57.77 | 29.84 | 117 | 417968 |
+| 20261221-232821 | 55.98 | 29.85 | 117 | 417372 |
+| 20261222-020004 | 56.03 | 29.84 | 117 | 458112 |
+| Kokiri | 59.48 / 59.48 / 59.48 | 29.91 / 29.91 / 29.91 | 100 / 100 / 117 | 432508 |
+| Hyrule | 59.16 / 59.32 / 59.32 | 29.89 / 29.88 / 29.88 | 117 / 117 / 117 | 448312 |
+| Ganondorf | 57.50 / 57.73 / 57.77 | 29.82 / 29.82 / 29.83 | 117 / 117 / 117 | 405764 |
+
+All twelve warm routes ended OK without inserted silence, timeouts
+or live compilation. Preparation took 297–323 ms. These measurements
+do not establish visual parity, battery behaviour or coverage of
+unseen scenes. Manual acceptance remains pending.
+
+#### Manual holdout, 20261222-121725
+
+A separate cold session with the 370-variant build ended cleanly.
+The player reported stutters during inventory selection, item use
+and songs. The log shows 329 underruns (155371 silent frames at
+48 kHz) and zero frame timeouts. It cannot attribute a specific
+miss to an action. The snapshot learned 12 variants across 10 new
+program/state combinations. All nine additional fragment sources
+matched the local material walk exactly. All fixed states occurred
+in the earlier list when ignoring program and packing. The local
+union now has 382 variants, 350 program/state combinations, 257
+fragment sources and one vertex source. The installed player still
+embeds 370 variants. Reserve the 12 additions for independent
+validation of automatic selection before tuning against them.
 
 ## RG DS Plus panel experiment
 

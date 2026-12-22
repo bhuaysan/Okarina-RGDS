@@ -436,6 +436,17 @@ here.
       still missed 58.8 displayed FPS. Check the remaining long intervals,
       coverage outside these captures and the guest startup timeouts seen
       while recording the baseline. Verify the panel progress text in play.
+      The [Boss Rush replay](../tools/linux/vulkan/README.md#boss-rush-and-local-shader-snapshots-on-the-plus-2026-12-22)
+      added 142 variants. Preparing all 370 eliminated live compilation
+      on the seven recorded routes. Boss Rush improved from 57.42 to
+      58.87 upper FPS warm and from 36.85 s to 76 ms of inserted silence.
+      Check repeated GPU fence waits near guest record 64100, the cold
+      app timeout, the remaining sub-58.8 FPS routes and unseen effects.
+      The local material walk reproduced all 249 sources. Automatic
+      selection of fixed states and vertex layouts at import remains open.
+      The subsequent [manual holdout](../tools/linux/vulkan/README.md#manual-holdout-20261222-121725)
+      added 12 variants using nine more fragment sources from the same
+      walk. Test prediction on these separately from the original 370.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

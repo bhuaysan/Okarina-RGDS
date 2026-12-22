@@ -156,3 +156,5 @@ extern "C" void save_recipe(State state, int packed) {
   }
   TEST(!fflush(out));
 }
+
+#include "play-cache.h"

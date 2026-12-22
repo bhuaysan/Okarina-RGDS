@@ -1,4 +1,4 @@
-// okarina-linux (ROADMAP item 147, D63): the app's portable core (app/jni/app.cpp, app_core.h) on
+// okarina-linux (D63): the app's portable core (app/jni/app.cpp, app_core.h) on
 // Linux - the RG DS under BananaOS. The two 3DS screens go to two DRM connectors by KMS, each a
 // GBM surface with an EGL window surface on EGL_PLATFORM_GBM_KHR
 // (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
@@ -57,7 +57,7 @@ void on_signal(int s) { g_signal.store(s); }
 #ifdef PLAY_PREPARE
 // Only the render thread uses this board, before its first KMS present.
 static kms::Panel boot_panels[2];
-extern "C" void play_progress(unsigned done, unsigned total) {
+extern "C" void play_progress(unsigned done, unsigned total, int stages) {
   static message::Board board;
   if (!done) {
     char error[256];
@@ -65,12 +65,13 @@ extern "C" void play_progress(unsigned done, unsigned total) {
       LOG("Vulkan: cannot display pipeline progress: %s", error);
   }
   if (!board.open) return;
-  if (done == total) {
+  if (!stages && done == total) {
     message::board_close(g_device, &board);
     return;
   }
   char text[128];
-  snprintf(text, sizeof text, "Preparing graphics\n\n%u / %u pipelines", done, total);
+  snprintf(text, sizeof text, "Preparing graphics\n\n%s\n%u / %u pipelines",
+           stages ? "Compiling shaders" : "Building pipelines", done, total);
   message::board_draw(&board, boot_panels, text, "Okarina");
 }
 #endif

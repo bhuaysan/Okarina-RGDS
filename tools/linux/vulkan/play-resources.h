@@ -86,6 +86,7 @@ static VkPipeline prepare_state(State state, int packed) {
   if (!*cached) {
     if (getenv("VK_CAPTURE_RECIPES"))
       save_recipe(state, packed);
+    learn_state(state, packed);
     *cached = make_pipeline(live->device, live->layout, live->render->renderPass,
                             state, 0, packed ? live->out.packed_stride : 0);
   }
@@ -93,7 +94,7 @@ static VkPipeline prepare_state(State state, int packed) {
 }
 
 #ifdef PLAY_PREPARE
-void play_progress(unsigned done, unsigned total);
+void play_progress(unsigned done, unsigned total, int stages);
 typedef struct {
   State state;
   int packed;
@@ -129,32 +130,51 @@ static void *build_boot_pipelines(void *data) {
 static void prepare_boot(void) {
   double start = now();
 #include "recipes.inc"
-  const unsigned total = sizeof recipes / sizeof *recipes;
-  BootJob jobs[sizeof recipes / sizeof *recipes];
+  const unsigned built = sizeof recipes / sizeof *recipes;
+  const unsigned total = built + load_shaders();
+  if (!total) {
+    start_learning();
+    return;
+  }
+  BootJob jobs[MaxDraws];
+  TEST(total <= MaxDraws);
   int parallel = getenv("VK_PARALLEL_BOOT") && !getenv("VK_CAPTURE_RECIPES");
   double update = start;
-  play_progress(0, total);
+  play_progress(0, total, parallel);
   for (unsigned i = 0; i < total; ++i) {
-    const BootRecipe *r = &recipes[i];
-    State state = r->state;
-    state.program = play_shader(r->vertex, r->fragment);
+    State state;
+    int packed;
+    if (i < built) {
+      const BootRecipe *r = &recipes[i];
+      state = r->state;
+      state.program = play_shader(r->vertex, r->fragment);
+      packed = r->packed;
+    } else {
+      state = learned_state(i - built, &packed);
+    }
     if (parallel) {
-      jobs[i] = (BootJob){state, r->packed, pipeline_slot(state, r->packed)};
+      if (now() - update >= 200) {
+        play_progress(i + 1, total, 1);
+        update = now();
+      }
+      jobs[i] = (BootJob){state, packed, pipeline_slot(state, packed)};
       for (unsigned j = 0; j < i; ++j)
         TEST(jobs[i].slot != jobs[j].slot);
       play_cost(PipelineMiss, 0);
       continue;
     }
-    prepare_state(state, r->packed);
+    prepare_state(state, packed);
     if (now() - update >= 200 && i + 1 < total) {
-      play_progress(i + 1, total);
+      play_progress(i + 1, total, 0);
       update = now();
     }
   }
   if (parallel) {
     BootQueue queue = {.jobs = jobs, .total = total};
-    pthread_t workers[2];
-    for (unsigned i = 0; i < 2; ++i)
+    const char *limit = getenv("VK_BOOT_WORKERS");
+    unsigned count = limit && !strcmp(limit, "2") ? 2 : 3;
+    pthread_t workers[3];
+    for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_create(&workers[i], NULL, build_boot_pipelines, &queue));
     unsigned done = 0;
     while (done < total) {
@@ -162,14 +182,15 @@ static void prepare_boot(void) {
       nanosleep(&delay, NULL);
       done = __atomic_load_n(&queue.done, __ATOMIC_RELAXED);
       if (done && done < total && now() - update >= 200) {
-        play_progress(done, total);
+        play_progress(done, total, 0);
         update = now();
       }
     }
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_join(workers[i], NULL));
   }
-  play_progress(total, total);
+  play_progress(total, total, 0);
+  start_learning();
   fprintf(stderr, "Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);
 }
 #endif

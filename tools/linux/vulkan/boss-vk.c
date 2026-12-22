@@ -1291,6 +1291,7 @@ int main(int argc, char **argv) {
 #endif
   replay_boss(&draws.out);
 #ifdef PLUS_VULKAN
+  store_shaders();
   end_resources();
   if (play_cache) {
     size_t bytes = 0;
