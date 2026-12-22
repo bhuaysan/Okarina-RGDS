@@ -292,13 +292,34 @@ here.
       The present path was changed on 2026-12-18 ([Performance](architecture/09-performance.md),
       "The present path at one refresh apart"): the app left out pictures that were in time, which
       the on-time share did not show. Steps shown at their distance: `boss` 92.2 and 97.1 % before,
-      99.5 % after; `hyrule` 96.3 and 99.5 % (two replays each after). What is left is the render
-      thread: 69 % of `boss`'s steps and 39 % of `hyrule`'s have a picture in between, the rate
-      changes between 60 and 30 some 360 and 870 times in a replay, and `boss` loses 80 to 130 ms
-      of sound at seconds 160 to 162. The maintainer played it on the Plus at 60 the same day
+      99.5 % after; `hyrule` 96.3 and 99.5 % (two replays each after). In those runs 69 % of
+      `boss`'s steps and 39 % of `hyrule`'s had a picture in between. The rate changed between
+      60 and 30 some 360 and 870 times in a replay, and `boss` lost 80 to 130 ms of sound
+      at seconds 160 to 162. The maintainer played it on the Plus at 60 the same day
       (16 minutes, 46 % of the steps with a picture in between, no silence after the first 10 s) and
       was not bothered by the changes of rate. On the RG DDS one replay each of the recording above:
       99.47 % of the top pictures on time with the app of 2026-12-17, 99.59 % with this one.
+    - On 2026-12-21 the Plus's guest took longer than a game step to draw both pictures during
+      Ganondorf's lightning, even with frame slots free. It now leaves out the extra draw when
+      the audio ring runs low. In `boss` from boot, silence in the 185 s window fell from
+      610 ms to zero and late top pictures from 67 to 31. Long intervals and changes of rate
+      remain.
+      See [Sound during the lightning](architecture/09-performance.md#sound-during-the-lightning-at-60-pictures-on-the-plus).
+    - In the maintainer's next Plus recording (`20261221-014917`), a full frame queue often
+      held back extra pictures while there was still sound in reserve. The 60 Hz mode now
+      allows them on alternate recovery steps with enough sound and CPU time. In two pairs
+      of replays, the four attacks averaged 35.8 → 41.8 pictures/s and intervals of at least
+      50 ms fell from nine to four. No audio loss showed in the measured fights. Sustained
+      60 Hz in the lightning and a judgment in play remain open.
+      See [Extra pictures during the lightning](architecture/09-performance.md#extra-pictures-during-the-lightning-on-the-plus).
+    - In Plus replays of `20261221-024458`, patching the preceding command list saved
+      bytes but gave no gain at the first flash. Reusing the renderer's copy and allowing
+      more extra pictures averaged 45.8 pictures/s across two runs of the four attacks,
+      against 43.7 in the controls, one of which throttled near the end. The prototype's
+      slowest second was 40. The measured fights had no audio loss. Both panels
+      matched the reference at the first flash. These were experiments only. Generating
+      both lists and drawing both poses still costs time.
+      See [Reusing command lists](architecture/09-performance.md#reusing-command-lists-during-the-lightning-on-the-plus).
     - The experimental Linux player on the Plus ran the first flash of recording
       `20261221-024458` with
       game logic, ALSA and both panels. Four runs per path with adaptive extra pictures gave
@@ -402,8 +423,19 @@ here.
       The first stuttered and the second felt much smoother. The sink inserted
       14.88 s and 2.49 s of silence respectively (714188 and 119478 frames
       at 48 kHz). The inputs differed. These logs do not measure displayed
-      FPS or attribute the stalls to shader compilation. Replay the same route
-      with cold and warm caches before judging the first visit.
+      FPS or attribute the stalls to shader compilation. A [controlled boot replay](../tools/linux/vulkan/README.md#pipeline-preparation-on-the-plus-2026-12-22)
+      of the first input reduced pipeline creation from 17.86 s to 0.06 s
+      with a warm Mesa cache. Preparing 77 variants before play took
+      19.21 s cold and avoided silence through guest frame 720.
+      [Full routes](../tools/linux/vulkan/README.md#full-routes-with-the-combined-list-on-the-plus-2026-12-22)
+      with 228 variants prepared on two workers had no inserted silence
+      on the personal runs, Hyrule or Boss and 8.4 ms on Kokiri. The first
+      cold run spent 35.61 s preparing. All three reference runs per
+      scene completed. Kokiri and Hyrule held at least 58.8 FPS on average
+      in each run. Both personal routes and Boss
+      still missed 58.8 displayed FPS. Check the remaining long intervals,
+      coverage outside these captures and the guest startup timeouts seen
+      while recording the baseline. Verify the panel progress text in play.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now
@@ -463,9 +495,11 @@ here.
     Open:
     - The maintainer has not seen it on the Plus. On the RG DS and the RG DDS they watched it
       (2026-12-19) and found nothing wrong.
-    - The replay at 60 still has four short places with silence elsewhere, as before the change: seconds
-      143 to 146, 168 to 170, 208 to 211 and 230 to 232, 0.35 s together (0.5 s before). At 30 there
-      is none. Their cause is not known.
+    - The four bursts of silence at 60 in the earlier fight were reproduced on 2026-12-21.
+      With the audio check of point 19 off and on in the same Plus build, silence in the
+      240 s window went from 1.29 s to zero and late top pictures from 123 to 38. The third
+      burst still has an 81 ms frame interval near guest frame 14347. At 30 there was no
+      silence in the earlier replay.
     - The replay at 60 before the change throttled the CPU for nearly all of its 26 minutes (1104 to
       1800 MHz, 68 to 71 °C), on the charger and at full brightness. The replays of P2 at 30 never did.
 23. Since 2026-12-19 a draw copies its indices and vertices only when the stream buffers do not hold them
@@ -479,14 +513,15 @@ here.
       there at 59.3 pictures a second without silence.
     - The RG DS at 60 pictures loses sound in the lightning of `boss`: 0.39 and 0.31 s with it, 0.15 to
       0.28 s in three replays without. Whether it adds to that is not settled. 30 is the default there.
-    - The Plus at 60 pictures is not measured with it. There the render thread decides how many steps get
-      a picture in between (point 19), so a gain would show there first.
-24. A load early in the Plus's kokiri replay slows the game for about 30 s (2026-12-20).
-    In the first 1700 frames of the recording of 2026-12-13, save with L3 + R3 near frame
-    360 and load with SELECT + L3 + R3 near frame 1100. After the restart the second ten-second
-    window read 68.2 audio frames a second on both the installed build (43c23b4, saved at 367)
-    and the build with the checks for issue #5 (saved at 355). The fourth window read 204.7
-    and 204.5 respectively. Whether it also happens outside a scripted replay is open.
+    - The Plus has run at 60 pictures with it (point 19). The gain from the cache alone at
+      that setting has not been measured.
+24. Fixed on the RG DS Plus on 2026-12-21. Loading an earlier savestate slowed `kokiri` for
+    about 30 s and the title without an input script for over a minute. The display clock kept
+    the previous guest's frame number and the distance wrapped around on both screens.
+    Each new guest now starts with a fresh display clock. In `kokiri`, seconds 10–20 after
+    the load went from 71.0–75.6 to 204.4–204.7 audio frames a second (real time).
+    See [The first picture after loading a savestate](architecture/09-performance.md#the-first-picture-after-loading-a-savestate).
+    The RG DS and RG DDS share this code. Neither was measured for this change.
 25. Closed on 2026-12-20 (issue #11). The v0.0.2 builder key was unavailable locally.
     The maintainer chose a dedicated release signer from v0.0.3 onward. On the RG DS,
     Android refused an update from the published v0.0.2 with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
