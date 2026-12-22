@@ -8,8 +8,9 @@ renderer's cost per draw on the CPU, and most of this chapter is about that.
 
 ## The goal: 30 fps locked
 
-The game draws one picture every two VBlanks, so 30 pictures in one second is its own rate. We
-do not try 60 (see [60 fps](#60-fps-dropped)).
+The game draws one picture every two VBlanks, so 30 pictures in one second is its own rate.
+The [optional 60 Hz mode](#extra-pictures-during-the-lightning-on-the-plus) can add
+intermediate pictures. The acceptance criteria below apply to the default mode.
 
 "30 fps locked" is a measured rule, not an impression. A mean of 29.6-29.9 fps was already there
 before the rule existed. What the player saw was single late pictures, which a mean hides.
@@ -306,6 +307,79 @@ About 60 % of those draws repeat the draw before them in everything but three ve
 
 ## How we measure
 
+### Short replays from a savestate
+
+For a reproducible drop in picture rate, uneven motion or loss of sound, **save once
+and replay the critical section** on the device. Each trial then needs just the warm-up,
+the event and the recovery. If events are far apart, save before each one. Use the
+[Plus commands](../savestate.md#replaying-recorded-input-from-a-savestate-on-the-plus)
+to make and reuse the state.
+
+1. **Find the event in the original run.** Match an input or visible cue to guest
+   frame numbers and confirm it with the workload or the symptom in the log. Choose
+   the start and end frames before comparing builds. Include the lead-in and check
+   the seconds afterwards separately. A short burst can disappear in a whole-run mean.
+2. **Make one reference state.** Replay the original input from its starting save
+   to a point early enough for the sound queue, shaders and display cadence to settle
+   before the first window. Allow roughly 60 guest VBlanks per second of warm-up and
+   leave a margin. Record the frame actually saved. Keep the complete input, both
+   halves of the state and its save files together, outside git.
+3. **Check the baseline first.** Restore it with the unchanged build. Confirm the
+   loaded frame, the same action and the same symptom. Check that the measurement
+   covers the entire window. If the event moved or the problem disappeared, move the
+   state earlier, extend the run or replay from boot. Recreate an incompatible state.
+4. **Compare one change at a time.** Give each trial a fresh copy of the state's save
+   files. Keep the device, input, picture mode, sound, caches, profiling and warm-up
+   comparable. Screen one event first, then repeat promising changes over all the
+   relevant events in A, B, B, A order. Record temperature, clock limits and throttling.
+   If only one build throttles, show that result separately from comparable pairs.
+5. **Confirm in context.** Use a longer replay for the candidate and the existing
+   [acceptance runs](#the-ship-gate-on-the-rg-ds-plus) for release decisions. Start from
+   boot for cold caches, heat, memory growth or a fault that depends on earlier play.
+   For a fault on loading a state, measure the load itself, including its first frames.
+
+**Example on the Plus, 2026-12-21.** In recording `20261221-024458` the guest resumed
+at frame 9001. With sound on and the 60 Hz option, the first Y press of interest was at
+9956, about 16 s later. We used 4 s of warm-up followed by 16 s of measurement for
+the first attack. This let us try each change in about 20 s of play instead of replaying
+the first 166 s to reach that press. The same state with 126 s of measurement covered
+all four attacks. These durations are specific to this recording.
+
+| What to compare | Guest frames, start included and end excluded |
+| --- | --- |
+| Each attack, from 60 VBlanks before Y to 120 after | [9896, 10076), [11570, 11750), [14509, 14689), [16065, 16245) |
+| Recovery around the end of the fourth attack | [16214, 16394) |
+
+The recovery overlaps the fourth window. Report it separately. In one earlier replay,
+32 of 35 long intervals fell beyond that attack's end. The
+[command list experiment](#reusing-command-lists-during-the-lightning-on-the-plus)
+shows the per-attack results alongside the mean over the entire measurement.
+
+#### What to record for each comparison
+
+- **Picture rate.** Use actual display times. The stock `WINDOW` lines locate busy seconds
+  by guest frame range. `MEASURE pictures on the display` covers the whole measurement.
+  For exact cuts the test build buffered the top panel's guest frame, display timestamp
+  in ns and refresh distance in `DisplayClock` (`app/jni/app.cpp`) and wrote them at exit
+  as `PANEL frame timestamp_ns refreshes`. The regular player omits these lines.
+  Require a complete trace including the preceding flip. Count each interval by its
+  ending frame. Divide the new pictures in the cut by the seconds from the preceding
+  flip to the last included flip. Count the fewest new pictures in any 60 consecutive
+  refreshes and the intervals of at least three refreshes (50 ms at 60 Hz). A long
+  interval can be on time for its guest frame. Report per-event rates and their
+  arithmetic mean. With only summary logs, give the available window and precision.
+- **Sound.** Check `MEASURE audio` for underruns, silent output frames and ALSA xruns.
+  Divide silent frames by the logged output rate to get seconds. Use `WINDOW` to locate
+  losses and check `END` for timeouts and dropped audio. Report any silence during
+  startup separately. A cumulative exit count alone cannot locate a dropout.
+- **Picture equality.** Keep timing runs free of readbacks. Compare both
+  panels separately with identical guest frames and the same intermediate poses.
+  Name the range checked. A matching command list alone cannot establish pixel equality.
+- **Evidence.** Keep the recording ID, state frame, build IDs, options, window bounds,
+  order, conditions and app, guest and memory logs per trial under `build/plus-runs/`
+  on the development host. Check `END ok`, failures, omitted draws and missing samples before
+  quoting a result. Report both variants, their spread and any limits on the comparison.
+
 ### The tools
 
 | Tool | What it does |
@@ -318,8 +392,8 @@ About 60 % of those draws repeat the draw before them in everything but three ve
 
 ### The rules
 
-1. **Device preparation.** Take a thermal baseline. Wake and unlock the screen. Close every other
-   app.
+1. **Device preparation.** Take a thermal baseline. Wake and unlock the screen. On the Plus,
+   start through BananaOS and leave its menu and other processes alone.
 2. **Discard the first run after an install.** The driver's shader cache and the program
    cache are cold on it. That run is never counted.
 3. **One row per measurement.** Every claim about speed has a row in the measurement log, with the
@@ -335,8 +409,8 @@ About 60 % of those draws repeat the draw before them in everything but three ve
    on a replay is confirmed on 3 runs of that replay.
 7. **Split failures before a change.** Before working on a gate number, sort its failures by
    where they sit: which second, which class, ours or the system's.
-8. **The 20-minute run once.** The throttle run is made once at the ship gate, not for every
-   change. No run so far has throttled.
+8. **The 20-minute run once.** Run the heat test at the ship gate. Check for throttling
+   during short trials too.
 
 ### Picture equality
 
@@ -631,6 +705,54 @@ the game file for 2.5 s. So the thread writes 256 KiB at a time and waits for ea
 Ended 2 s after the chord, the game closed 3.2 s later with the new state in place. With the guest
 killed at the same moment, the older state was still there, whole.
 
+### The first picture after loading a savestate
+
+The app keeps its EGL surfaces when a load starts another guest. It also kept the last frame
+queued on each screen. On a rewind, subtracting that frame from the new guest's first queued
+frame as unsigned integers could give a distance of nearly 2³² VBlanks. The Plus logged a
+wait of about 71 billion ms on both panels and capped each wait at 100 ms. The frame queue
+filled and the sound ran out. This lasted until a gap in the game's pictures let
+`pause_refresh` bring the target back within one refresh of the first one it could reach.
+
+Each guest now has its own `DisplayClock` and screen placements (`app/jni/app.cpp`, `run`).
+The first picture on each panel takes the first refresh it can reach. A scene change within a
+guest keeps its cadence as before. The host test `state-load-clock` loads frame 1 on the same
+surfaces and checks the requested presentation time of every swap.
+
+On the RG DS Plus on 2026-12-21, two builds of `243273c` with and without this change ran the
+first 1700 guest frames of `kokiri` at the default 30 pictures a second. After a warm-up, the
+order was A, B, B, A, B. Each run saved with L3 + R3 at frame 350 or 351 and loaded with
+SELECT + L3 + R3 near frame 1065. The rate is the second ten-second window of the new guest
+(204.55 audio frames a second is real time). Silence counts all its silent output samples at
+48 kHz, including the start of the new guest.
+
+| Build | Audio frames a second | Silence in seconds | Silence after the first 10 s |
+| --- | --- | --- | --- |
+| A, clock kept | 75.6, 71.0 | 16.861, 19.294 | 10.760, 12.856 s |
+| B, fresh clock | 204.4, 204.6, 204.7 | 0.087, 0.097, 0.072 | none |
+
+The same chords at the title without an input script gave 69.5 and 204.5 audio frames a
+second, respectively. A stayed slow to the end of the run, over a minute after loading.
+Total silence fell from 44.268 s to 0.066 s. Both title runs and all five replays ended
+with `END ok`. Only A logged the 100 ms limit on either panel.
+
+One more `kokiri` replay per build measured the displays for 20 s starting 1 s after the
+first picture of the new guest. Both loaded frame 351. Use `--profile 1 --profile-off 5
+--warmup 1 --measure 20` to leave out the GPU timer queries and the guest's own stage log.
+The guest refuses to save while that log is active.
+
+| After the load | A | B |
+| --- | --- | --- |
+| App presents per second, mean | 9.98 | 29.87 |
+| Time waiting for page flips | 19.04 s | 9.80 s |
+| Late pictures on each panel | 197 | 0 |
+| On-time intervals on each panel | 0 of 198 | 593 of 593 |
+| Load pauses counted separately on each panel | 0 | 2 |
+| Silent output samples in the window | 66.78 % | 0 % |
+
+These are equal windows of wall time. A reached guest frame 772 and B reached 1620.
+The logs are in `build/plus-runs/perf24/`.
+
 ### The ending in sepia
 
 The game's last picture, the castle courtyard with Zelda at the window, turns sepia and fades. On the
@@ -745,7 +867,189 @@ A replay of another build without the change lost 0.26 s of sound. So the lightn
 in between: the guest leaves them out by the render thread's CPU share (`runtime/hle/interp.cpp`), and
 that share is lower now. More silence with the change at 30 pictures as well would prove it wrong.
 
-Not measured: the RG DDS, and the Plus at 60 pictures, where the render thread is the limit.
+The gain from keeping vertex data has not been measured on the RG DDS or at 60 pictures on the
+Plus. The following comparison keeps the cache on for both runs.
+
+### Sound during the lightning at 60 pictures on the Plus
+
+On 2026-12-21 the Plus replayed `20261213-170701-boss` with the pictures in between enabled.
+In a trace starting from guest frame 10500, the step at frame 11405 took 45.7 ms. The next
+four took 47–51 ms each against a budget of 33.3 ms. The guest used 36–39 ms of CPU per step.
+At the start of those five steps the audio ring held 14, 10, 9, 4 and 0 unread blocks. Only
+one or two frame slots were occupied and the render thread's four-step CPU share was 56–78 %.
+The previous rule allowed all five extra draws. It first saw 90 % at frame 11415.
+
+With the Plus's normal target of 16 blocks, `interp_begin` now leaves out the extra draw when
+ten or fewer remain during playback. Ten blocks of 160 stereo samples at 32728 Hz give about
+49 ms to recover. The same eight clear steps as for the frame queue allow the extra picture
+back. This changes neither buffer size nor the game's clock. The check is off without an
+audio consumer, while the DSP sleeps, at Android's target of eight and during the temporary
+refill to 32. For A/B these runs used bit 13 to disable the check (`--lever 9272` versus
+`1080`). To repeat that comparison after the change below, use `9272` versus `17464`.
+
+Measured on `243273c` with the display clock reset on a new guest, a Clang player build,
+`--profile 1 --profile-off 1 --warmup 30 --measure 185`, one replay from boot each. Neither
+run throttled. Silence is the count of missing output frames at 48000 Hz inside the window.
+
+| `boss` | Previous rule | With the audio check |
+| --- | ---: | ---: |
+| Silence | 610.2 ms | 0 ms |
+| Top pictures late, whole window | 67 | 31 |
+| Top pictures late, seconds 157–163 | 40 | 4 |
+| Slowest second there, guest VBlanks/s | 43.3 | 59.8 |
+| Longest frame interval there | 39.4 ms | 44.8 ms |
+| Mean pictures/s, whole window | 54.46 | 53.89 |
+| Steps with an extra picture, whole run | 82.3 % | 80.5 % |
+
+With the same guest binary and the state at frame 10500, six seconds to warm up and 20 s
+measured, the order was on, off, off, on, on. Each run used the original input script.
+
+| Audio check | Silence, ms | Late top pictures | Longest frame interval, ms |
+| --- | --- | --- | --- |
+| Off | 105.9, 33.9 | 11, 8 | 34.8, 38.9 |
+| On | 0, 0, 0 | 5, 3, 4 | 44.3, 42.0, 43.0 |
+
+For a second fight the Plus ran the regular BananaOS build of the same tree with the same
+guest, once per setting, from boot. The input was `20261219-154903-card-played`, measured
+for 240 s after 30 s warm-up. The four bursts account for all missing sound in the window.
+The rows group one-second windows by the midpoint of their guest frame range.
+
+| Guest frames | Silence off → on, ms | Late top pictures off → on | Longest frame interval off → on, ms |
+| --- | ---: | ---: | ---: |
+| 10200–10700 | 229.4 → 0 | 18 → 1 | 34.0 → 44.9 |
+| 11700–12200 | 154.3 → 0 | 13 → 3 | 34.1 → 34.5 |
+| 14100–14600 | 43.3 → 0 | 7 → 4 | 90.1 → 81.1 |
+| 15350–15900 | 862.5 → 0 | 54 → 1 | 33.9 → 43.1 |
+
+Over the 240 s, silence fell from 61900 output frames (1290 ms) to zero, late top pictures
+from 123 to 38, and mean pictures/s from 50.92 to 50.30. The CPU throttled in one five-second
+sample with the check off and seven with it on, down to 1800 and 1416 MHz respectively.
+The second run started warmer. The gain is in keeping game time and sound together. Some
+intervals still exceed two refreshes and the picture rate still changes during the fight.
+At frame 14347 with the check on, the interval included 21.3 ms of command parsing and 52.6 ms
+of drawing. The long interval there remains open.
+
+### Extra pictures during the lightning on the Plus
+
+The maintainer's 60 Hz recording `20261221-014917` has four lightning attacks. At the first
+one the app often held three frame slots with 13–14 audio blocks still unread. A full
+queue held off extra pictures until the eighth clear step. Ignoring the queue whenever
+sound was available raised the mean over 85 s from 43.8–47.4 to 52.3–54.4 pictures/s in
+two trials each. Intervals of three or more refreshes on the top screen went from 2 and 6
+to 7 and 7. Most of the gain was between attacks. The runs differed in thermal throttling.
+
+The guest still counts a full queue against the eight clear steps. During recovery it can
+draw an extra picture on even steps when the Plus has 11–16 blocks in reserve and the
+render thread is below the CPU limit. Low sound or a busy render thread still cancels it
+immediately. A cut, a missing camera or a late game step still gets just the game's own
+picture. The default 30 Hz mode never enters this check.
+
+On 2026-12-21 the Plus replayed the same input from a state at frame 9300, with 4 s of
+warm-up and 85 s measured. The comparison uses `--lever 17464` for the previous rule and
+`1080` for alternate draws during recovery. Both keep the low-audio check. The app ran
+with profiling and without GPU timer queries or guest stage timings (equivalent to
+`--profile 1 --profile-off 5`). A test build kept the top panel's guest frame number and
+actual flip time in memory and wrote them out at the end.
+
+Each attack covers 180 guest VBlanks, starting at 9775, 11375, 12445 and 14035.
+Each interval belongs to the guest frame shown at its end. Rate is the number of new
+top pictures divided by the duration of their intervals. The slowest second counts new
+pictures in a sliding window of 60 panel refreshes. A gap of at least three refreshes
+holds a picture for at least 50 ms, even if the next one meets its scheduled refresh.
+
+The table gives two pairs with complete timestamps for all four attacks, in run order.
+The first pair used the app's log ring. Its timestamps cover the attacks, though the ring
+dropped some lines at shutdown. The second pair wrote the timestamps directly after the
+measurement. We excluded an earlier pair with missing timestamps during the fourth attack.
+
+| Rule | Pictures/s at attacks 1, 2, 3, 4 | Mean | Slowest second | Gaps ≥50 ms | Longest gap |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Alternate | 40.9, 41.1, 40.9, 43.0 | 41.5 | 37 | 3 | 50 ms |
+| Previous | 34.5, 38.0, 39.3, 35.3 | 36.8 | 33 | 4 | 67 ms |
+| Alternate | 43.2, 43.1, 40.5, 41.4 | 42.1 | 38 | 1 | 50 ms |
+| Previous | 34.5, 33.8, 35.3, 35.2 | 34.7 | 32 | 5 | 83 ms |
+
+Over both pairs the mean of the eight attack rates rose from 35.8 to 41.8 pictures/s.
+The Plus throttled in 16 of 45 and 18 of 47 samples with alternate draws, against 1 of 45
+and 8 of 46 with the previous rule. Samples were two seconds apart. In the second pair
+the whole 85 s averaged 47.29 versus 43.26 pictures/s with zero underruns, zero silence
+and zero ALSA xruns in both runs. The first pair's audio windows also show no loss.
+The counters for the whole process include silence as the saved state starts up.
+
+The regular Plus player then ran the same recording from boot with the packaged guest.
+After the first 10 s, all 238 measured seconds had zero underruns, zero silence and zero
+ALSA xruns. The seven underruns already counted by second 10 (3244 silent output frames,
+67.6 ms) were unchanged at exit, as in the earlier replay. The full window averaged
+52.95 pictures/s and had 34 intervals of at least three refreshes, including loads. The
+earlier replay averaged 53.20 and had 28 such intervals. Guest stage timing and thermal
+throttling differed between those runs. Only the paired attack windows above compare
+the two recovery rules under the same profiling settings.
+
+### Reusing command lists during the lightning on the Plus
+
+The Plus replayed the maintainer's recording `20261221-024458` from the saved state at
+the start of frame 9001. The four attack windows start at 9896, 11570, 14509 and 16065, one
+second before each Y press. Each covers 180 guest VBlanks. The top panel timestamps,
+slowest second and gaps use the method above.
+
+One prototype kept the preceding large command list as a template. For an equally long
+list on the next VBlank it sent only the changed 64-byte blocks when that saved space.
+By frame 9953 it had saved 77,531,896 bytes on 241 matching lists with 88,696,816
+payload bytes. This excludes the updates to the linear heap. The first
+attack ran at 42.3 pictures/s against 42.7 and 43.1 in two controls. The game still
+had to generate the second list to determine which commands changed.
+
+Another prototype read each list directly from the renderer's copy of the linear heap.
+It sent whole dirty pages recently used for large lists and skipped a repeated flush
+payload when every page of the known buffer was still write-protected and clean. It also
+avoided redundant GL bindings within a command sequence. These were replay experiments.
+
+The short trials used 4 s of warm-up and 16 s of measurement with the profiling settings
+above. Allowing extra pictures on two of every three recovery steps, subject to the same
+audio and CPU limits, gave 42.1 pictures/s at the first flash without this prototype
+and 47.0 with it. Allowing one on every eligible step dropped the latter to 43.4 despite
+raising the 16 s mean from 49.5 to 53.2.
+
+Two separate image checks compared each prototype with the original at frames 9900–10079.
+Forcing the same 90 extra pictures in all three runs made it possible to compare the
+same poses. All 180 RGB images per panel matched by SHA-256, before the FPS overlay.
+Reading both panels back stalls the renderer, so those runs tell us nothing about timing
+or audio. This comparison covers the first attack only.
+
+A separate replay across all four attacks kept a second copy of every referenced list.
+The renderer compared each reference with the submitted bytes before executing it.
+All 29,472 references counted through frame 16800 matched. This checks only the commands.
+A general implementation would also have to account for
+writes by the GPU to the same memory between the guest's updates.
+
+The longer trials measured 126 s each after 4 s of warm-up. The controls used the
+current guest. The second trial changed only the recovery rule to two steps in three.
+The combined trials used that rule and the prototype that reads lists from the heap.
+Each retained the low-audio check. The table counts gaps of at least 50 ms during the
+four attacks, excluding the rest of the 126 s.
+
+| Trial | Pictures/s at attacks 1, 2, 3, 4 | Mean | Slowest second | Gaps | Whole 126 s, pictures/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Control | 44.8, 45.0, 44.0, 44.3 | 44.5 | 42 | 0 | 46.36 |
+| Recovery only | 42.3, 44.3, 41.8, 42.0 | 42.6 | 38 | 1 | 50.74 |
+| Combined | 46.7, 47.7, 46.7, 41.3 | 45.6 | 40 | 0 | 50.70 |
+| Combined | 46.0, 46.3, 46.0, 45.7 | 46.0 | 42 | 0 | 49.26 |
+| Control | 39.2, 45.5, 44.6, 42.2 | 42.9 | 36 | 0 | 46.59 |
+
+Across the eight attacks per variant, the controls averaged 43.7 pictures/s and
+the combined trials 45.8. The last control showed thermal throttling in 10 of 67
+samples, all near the end starting at 111 s of process time. The other four trials
+in the table showed none. The first pair alone gained 1.1 pictures/s and lost two
+in the slowest second. The fourth attack varied by over four pictures/s between
+the two combined runs. None of these trials sustained 60 pictures/s in the lightning.
+
+During the 252 s measured in the combined trials, the audio counters recorded zero
+underruns, silent frames or ALSA xruns. The process totals include 183 and 192 ms of
+silence as the saved state starts, before the measurement. The only top interval of
+three refreshes across both 126 s windows ended at frame 15915, before the fourth
+attack. Frames 16214–16393, which include the uneven sequence after that attack in an
+earlier replay of the current guest, averaged 48.3 and 49.6 pictures/s in the two
+combined trials. Neither had a gap of three refreshes there.
 
 ### The program cache
 

@@ -365,6 +365,90 @@ build/states/quick`. `renderer.bin` holds the processor's bytes as the APK's bui
 (`pica.h` `save_state`): the host build reads it only when its layout is the same (it refuses
 another size by name); the guest's part does not depend on it.
 
+## Replaying recorded input from a savestate on the Plus
+
+Use this for [short performance comparisons](architecture/09-performance.md#short-replays-from-a-savestate).
+`play.sh replay` supplies `--input` from boot. `play.sh state` starts a session for
+someone to play. The Linux app rejects `--input` together with `--state`. For an automated
+continuation, give the app `--state` and pass the original `--input-script` to the guest
+through a private executable named `libguest.so` in the app's `--libs` directory. The
+state stores the input position and anchors. Keep the entire script unchanged.
+
+The following is the device-side part of a test session started through BananaOS.
+Leave the menu running. Use a fresh `R=/data/okarina/replay/<tag>` and keep the player's
+files and installed binaries untouched. Prepare these inputs before running the example.
+
+- In `$R`, put the matching `code.elf`, the recording's `play.input` and a copy of
+  `recording/save/` named `seed/`, including `seed/savedata/`. Use the same warmed
+  shader caches for both builds.
+- Set `APP` and `GUEST` to the absolute paths of the test player and real guest.
+  Set `ROMFS` to the matching absolute `file:offset:size` from the app's
+  `guest started:` line. The paths in this example are on the Plus.
+- The frame numbers below belong to `20261221-024458` in 60 Hz mode (`--lever 1080`).
+  For another recording choose a save point and take the absolute end frame from
+  `# end at frame N` in its input. `--warmup` and `--measure` are seconds.
+
+Run the approach once. Play continues briefly after the save request.
+The app's `--profile-off 5` leaves out GPU timers and guest stage timing.
+The guest's own `--measure` would prevent saving.
+
+```sh
+set -eu
+cd "$R"
+export R GUEST MESA_SHADER_CACHE_DIR="$R/mesa-cache"
+# Skip the rest of this block when reusing an existing state.
+mkdir -p states
+mkdir approach
+test ! -e states/boss
+test ! -e approach-save
+cp -R seed approach-save
+printf '%s\n' '#!/bin/sh' 'exec "$GUEST" "$@" --state-save-at 9000 "$R/states/boss"' >approach/libguest.so
+chmod +x approach/libguest.so
+"$APP" --files "$R" --libs "$R/approach" --image code.elf --romfs "$ROMFS" \
+  --save approach-save --input play.input --frames 9350 --lever 1080 \
+  --profile 1 --profile-off 5 --warmup 1 --measure 0 >approach/app.log 2>&1
+cp guest.log approach/guest.log
+grep '^END ok:' approach/app.log
+grep '^guest: STATE saved at frame ' approach/guest.log
+test -s states/boss/guest.bin
+test -s states/boss/renderer.bin
+```
+
+Check the frame in the log. The request at 9000 saved frame 9001. A refusal can
+leave the game running. On 2026-12-21 the synchronous write exceeded the Plus player's
+5 s quiet timeout. Only the player that made the state used a test build with
+`a.quiet_ms = 30000` in `app/linux/cli.cpp`. Use the normal timeout for timing runs.
+
+For each trial set `APP` and `GUEST` to the build under test. Run the following in the
+same shell, using a fresh label each time. The app loads with `--state-saves live`, so
+each trial needs its own copy of the save files **as they were at the save point**.
+
+```sh
+measure_section() (
+  label=$1
+  seconds=$2
+  mkdir "$label" "save-$label"
+  cp -R states/boss/savedata "save-$label/"
+  printf '%s\n' '#!/bin/sh' 'exec "$GUEST" "$@" --input-script "$R/play.input"' >"$label/libguest.so"
+  chmod +x "$label/libguest.so"
+  "$APP" --files "$R" --libs "$R/$label" --image code.elf --romfs "$ROMFS" \
+    --save "save-$label" --state boss --frames 16936 --lever 1080 \
+    --profile 1 --profile-off 5 --warmup 4 --measure "$seconds" >"$label/app.log" 2>&1
+  cp guest.log "$label/guest.log"
+  grep '^guest: STATE loaded from .*: frame 9001,' "$label/guest.log"
+  grep '^MEASURE audio' "$label/app.log"
+  grep '^END ok:' "$label/app.log"
+)
+measure_section first-A 16
+measure_section all-A 126
+```
+
+Use the first call for quick trials and the second for all four attacks. Collect
+the app and guest logs and the device samples before releasing the test directory.
+Keep the state with its recording under `build/plus-runs/` for reuse across sessions.
+If the guest refuses the script or either part of the state, resolve the mismatch
+or make a new state from the original recording.
+
 ## Checking it
 
 `tests/guest/state.sh` (the kernel's side), `tests/guest/state_services.sh` (programs using every
