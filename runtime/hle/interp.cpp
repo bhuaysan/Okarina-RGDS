@@ -65,19 +65,17 @@ constexpr float kAnyTurn = -2.0f;
 // looks on time. On the RG DS Plus (2026-12-17, the boss recording replayed with --lever 1080) the
 // guest ran at 57.1 VBlanks a second, 93.5 % of the top pictures were on time and 8.9 s of sound
 // were lost, with "0 late". So the step also asks how many published frames the app has not read
-// (capture_backlog): at kBehind or more the step has one picture, and the pictures in between come
-// back after kCalmSteps steps in a row below it, so the rate does not flip at every step.
+// (capture_backlog). At kBehind or more the guest backs off until it has seen kCalmSteps clear
+// steps in a row. On the Plus the audio reserve can allow alternate steps during recovery.
 // Measured on the Plus (2026-12-17, hyrule and boss with --lever 1080, one replay each): with the
 // pictures in between a backlog of 2 is the normal state (5651 of 6881 steps in hyrule), so 2 as
 // kBehind left 38 % of hyrule's steps blended; 3 (the slots full, the next publish waits) left 92 %
 // in hyrule and 74 % in boss. Boss then had 97.1 % of the top pictures on time and 14136 audio
 // frames of silence, against 93.5 % and 426930 without this check.
-// ASSUMPTION: a full queue is a soon enough sign; flips if a scene loses sound or speed with the
-// lever and not without it.
 constexpr uint32_t kBehind = 3, kCalmSteps = 8;
 constexpr uint32_t kBacklogKinds = 4;   // interp_report's counts: backlog 0, 1, 2, 3 or more
 // The sooner sign: the app's render thread's share of CPU time (boundary.h app_busy_us) over the
-// last kBusySteps steps. At kBusyPercent or more the step counts as behind, as a full queue does.
+// last kBusySteps steps. At kBusyPercent or more the step always counts as behind.
 // CPU time, not wall time: the Plus's render thread waits in its swap for a buffer the display
 // holds, about 5 ms a picture with the pictures in between (2026-12-17, boss, --lever 1080), and
 // a share of wall time put 1739 of hyrule's 6882 steps over 90 % in a replay that kept time.
@@ -85,9 +83,9 @@ constexpr uint32_t kBacklogKinds = 4;   // interp_report's counts: backlog 0, 1,
 // on time, 7 late by 2 or more refreshes in each, no silence in the window, 69 and 70 % of the
 // steps blended; hyrule 99.70 and 99.69 %, 69 and 74 % blended. kCalmSteps 4 in place of 8 gave
 // hyrule 61 % and boss 76 % blended at 99.48 and 97.22 %: no gain, so 8 stays.
-// ASSUMPTION: the CPU is the Plus's limit and 90 % of it leaves room for the picture in between;
-// flips if the share's counts of interp_report show the boss replay's late pictures at a lower
-// share, or a scene that keeps time with the lever losing most of its pictures in between.
+// The guest can also fall behind while the app waits for it. In the lightning of the Plus boss
+// replay (2026-12-21), a two-picture step took 46-51 ms and the audio ring emptied before the
+// app reached 90 %. Check the remaining sound at each step as well (capture_interp_audio).
 constexpr uint32_t kBusyPercent = 90, kBusySteps = 4;
 constexpr uint32_t kBusyKinds = 12;   // interp_report's counts: 0-9 %, ..., 100-109 %, 110 % or more
 
@@ -135,9 +133,7 @@ struct {
 uint32_t g_calm = kCalmSteps;   // consecutive steps without any overload signal
 uint64_t g_busy_count[kBusyKinds];   // steps by the app's busy share
 uint64_t g_busy_steps = 0;           // steps left out for the busy share alone
-#ifdef BOSS_GAME
 uint64_t g_audio_steps = 0;          // low audio with neither a full queue nor a busy app
-#endif
 struct BusySample {
   uint64_t ns;    // a step's begin, CLOCK_MONOTONIC
   uint32_t busy;  // app_busy_us then
@@ -445,19 +441,16 @@ void interp_begin(GuestCpu* cpu) {
   const int busy = busy_percent();
   if (busy >= 0) ++g_busy_count[uint32_t(busy) / 10 < kBusyKinds ? uint32_t(busy) / 10 : kBusyKinds - 1];
   const bool full = backlog >= kBehind, busy_behind = busy >= int(kBusyPercent);
-#ifdef BOSS_GAME
   using boundary::InterpAudio;
   const uint32_t levers = lever_mask();
   const auto audio = (levers & kLeverNoInterpReserve) ? InterpAudio::kInactive : capture_interp_audio();
   const bool low = audio == InterpAudio::kLow;
+#ifdef BOSS_GAME
   boss_steps::begin(capture_state_frame(), backlog, busy, audio);
+#endif
   if (busy_behind && !full && !low) ++g_busy_steps;
   if (low && !full && !busy_behind) ++g_audio_steps;
   g_calm = full || busy_behind || low ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
-#else
-  if (busy_behind && !full) ++g_busy_steps;
-  g_calm = full || busy_behind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
-#endif
   if (camera == 0 || !guest_range_writable(camera, kCamEye + sizeof g_now->cam)) return;
   g_now->camera = camera;
   memcpy(g_now->cam, guest(camera + kCamEye), sizeof g_now->cam);
@@ -472,13 +465,18 @@ void interp_begin(GuestCpu* cpu) {
     ++g_count.late;
     return;
   }
+  // A full queue can also mean the app is waiting for the display. During recovery leave a
+  // step between extra draws for the DSP to catch up. The Plus replay of 20261221-014917
+  // showed fewer long intervals in the lightning this way (09-performance.md).
 #ifdef BOSS_GAME
   const bool eligible = boss_steps::eligible((g_count.steps & 1) == 0, full, audio);
   const bool alternate = eligible && !boss_steps::busy_limit(busy_behind) &&
                          !(levers & kLeverNoInterpRecovery);
   if (boss_steps::skip(g_calm < kCalmSteps && !alternate)) {
 #else
-  if (g_calm < kCalmSteps) {
+  const bool alternate = audio == InterpAudio::kReady && !busy_behind && (g_count.steps & 1) == 0 &&
+                         !(levers & kLeverNoInterpRecovery);
+  if (g_calm < kCalmSteps && !alternate) {
 #endif
     ++g_count.behind;
     return;
@@ -543,20 +541,12 @@ void interp_report() {
   int at = 0;
   for (uint32_t i = 0; i < kBusyKinds && at < int(sizeof busy); ++i)
     at += snprintf(busy + at, sizeof busy - at, "%s%llu", i == 0 ? "" : "/", (unsigned long long)g_busy_count[i]);
-#ifdef BOSS_GAME
   fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
           "%llu steps behind by the share alone, %llu low audio signals without CPU or queue pressure\n",
           kBusySteps, busy, (unsigned long long)g_busy_steps, (unsigned long long)g_audio_steps);
   fprintf(stderr,
           "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
           "%llu behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
-#else
-  fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
-          "%llu steps behind by the share alone\n", kBusySteps, busy, (unsigned long long)g_busy_steps);
-  fprintf(stderr,
-          "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
-          "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
-#endif
           "models %llu (%llu new, %llu jumped), matrices %llu (%llu blended)\n",
           (unsigned long long)g_count.steps, (unsigned long long)g_count.off,
           (unsigned long long)g_count.between,

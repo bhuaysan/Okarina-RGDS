@@ -503,10 +503,17 @@ numbers from `0x101` on, like the poll yield's. The work is in `runtime/hle/inte
   animations). These run in the picture in between and are left out of the true one. Run twice,
   the game crashed at a scene change. The bottom screen is drawn with the true picture only.
 - **No blend.** At a camera cut, without a camera, or when a VBlank has passed already, the step has
-  one picture, as without the lever. So it has while the app has not read three published frames
-  (the queue full: `capture_backlog`), or while the app's render thread used 90 % or more of the
-  CPU time over the last four steps (`app_busy_us`, boundary layout 11), and for the eight steps
-  after: an app that falls behind slows the guest's VBlanks, which the VBlank check does not see. A model that was put somewhere else is drawn where it is now.
+  one picture. A model that was put somewhere else is drawn where it is now.
+- **Load.** An app that falls behind slows the guest's VBlanks, which the VBlank check misses.
+  Three occupied frame slots (`capture_backlog`) or a render thread using at least 90 % of a
+  CPU over four steps (`app_busy_us`) start a recovery period. On the Plus the guest also
+  checks the audio reserve. With the usual target of 16 blocks, ten or fewer unread blocks
+  start recovery even with frame slots free. Eight consecutive clear steps restore the full rate.
+  During recovery the Plus can draw an extra picture on alternate game steps if 11–16 blocks
+  remain and the CPU check is clear. A busy CPU or low reserve always rules that picture out.
+  Without active playback at the tested target, recovery uses one picture per step throughout.
+  For comparison, bit 14 of `--lever` disables the alternate pictures during recovery. Bit 13
+  disables both uses of the reserve. The audio target, DSP and game clock stay the same.
 - **Savestates.** None is made while blended values are in memory. A request waits for the next
   VBlank pair.
 

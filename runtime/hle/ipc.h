@@ -194,22 +194,16 @@ constexpr uint32_t kLeverPanel = 1u << 3;
 // Bits 0, 4 to 9, 11 and 12 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
 // has one mask for both.
 constexpr uint32_t kLeverInterp = 1u << 10;
-#ifdef BOSS_GAME
 // Bit 13, for A/B: use the frame queue and CPU alone, ignoring the audio reserve.
 constexpr uint32_t kLeverNoInterpReserve = 1u << 13;
 // Bit 14, for A/B: wait for all eight clear steps before drawing any extra pictures.
 constexpr uint32_t kLeverNoInterpRecovery = 1u << 14;
-#endif
 // The guest's --interp-offer 1 places the same hooks, offered rather than asked for: when the title
 // has them, and the run goes on without them when it has not ("guest: interp not offered: <why>");
 // whether the pictures in between are drawn is then the app's word at each step (boundary.h
 // app_interp), so its menu can switch them while the game runs. The app gives it for the game.
-#ifdef BOSS_GAME
 constexpr uint32_t kLeversKnown =
     kLeverDivider1 | kLeverPanel | kLeverInterp | kLeverNoInterpReserve | kLeverNoInterpRecovery;
-#else
-constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverInterp;
-#endif
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
