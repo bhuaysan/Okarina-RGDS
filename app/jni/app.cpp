@@ -4317,7 +4317,6 @@ bool wait_for_load() {
 
 void* run(void*) {
   GpuTimer gpu_timer;
-  DisplayClock clock;  // round 130
   // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = platform::egl_display();
   eglInitialize(display, nullptr, nullptr);
@@ -4353,7 +4352,6 @@ void* run(void*) {
   // only, spike S28); glcompat::prepare checks the 3.1 context's extensions once it is current.
   EGLContext context =
       count == 1 ? glcompat::create_context(display, config, EGL_NO_CONTEXT) : EGL_NO_CONTEXT;
-  Screen screen[2];
   // Round 107: the context is current without a surface except while presenting (the globals'
   // comment): EGL_KHR_surfaceless_context, "eglMakeCurrent ... with EGL_NO_SURFACE" for draw and
   // read (`docs/reference/EGL_KHR_surfaceless_context - Khronos.txt`); without it the run ends.
@@ -4379,7 +4377,6 @@ void* run(void*) {
     LOG("END FAIL: start-up: the GPU's OpenGL ES lacks what the renderer needs");
     return nullptr;
   }
-  clock.open(egl_ext);
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -4531,6 +4528,12 @@ void* run(void*) {
   char from[1300] = "";
   if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/%s", g_opt.states, g_opt.state);
   for (;;) {
+    // A load keeps the EGL surfaces but starts a new guest timeline. Reusing the
+    // last queued frame would turn a rewind into a huge unsigned VBlank distance.
+    // Fresh placements make present() initialise both screens on the new clock.
+    DisplayClock clock;
+    clock.open(egl_ext);
+    Screen screen[2];
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
 #ifdef BOSS_GAME

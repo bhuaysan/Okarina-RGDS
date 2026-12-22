@@ -258,6 +258,7 @@
 //   state-behind  a save written for 2 s behind the game: frames go on, a load meanwhile waits
 //   state-behind-menu  the waiting slot keeps its picture through further chords and menu saves
 //   state-behind-quit  the game ended meanwhile: the save is finished, the guest not killed
+//   state-load-clock  a load can take the guest back while both display surfaces stay open
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
 //                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
 //   state-load-after-end-none  the same wait without a state: the load refused by note; a
@@ -4905,6 +4906,33 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);
     check(player_quit() && ended() != nullptr, "the menu's end does not read as the player's quit");
     check(!player_quit(g_run + 1), "another run's number reads as quit");
+  } else if (strcmp(g_case, "state-load-clock") == 0) {
+    // Both screens queue by guest frame distance. A load back to frame 1 must not
+    // turn the distance from the old guest's last picture into an unsigned wait.
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    put_state("quick", 1);
+    Args a;
+    a.image = "states";
+    a.frames = 40;
+    a.lever = 4;  // queue by VBlank distance on the Android stand-in too
+    start(a);
+    for (int i = 0; i < 500 && fake::swaps() < 10; ++i) usleep(10000);
+    const int before = fake::presentation_times(nullptr, 0);
+    check(before >= 10, "no queued pictures before the load");
+    const int from = fake::log_count();
+    pad(4);
+    chord();
+    pad(0);
+    int loaded = 0;
+    check(fake::log_wait("guest started:", 5000, from, &loaded) != nullptr &&
+              fake::log_wait("first frame shown", 5000, loaded) != nullptr,
+          "the loaded guest showed no picture");
+    check(fake::log_wait("END ok:", 5000, loaded) != nullptr, "the loaded guest did not finish");
+    const int total = fake::presentation_times(nullptr, 0);
+    check(total > before && total == fake::swaps(), "both screens must keep queueing after the load");
+    // The Plus caps each wait at 100 ms (kms::Screens::kMaxHoldNs).
+    check(fake::queue_leads_below(100000000) == total, "a picture was queued at least 100 ms ahead");
   } else if (strcmp(g_case, "state-load") == 0) {
     // Item 131: SELECT+L3+R3 loads the last state: this guest ends (exit 7), and a new guest
     // (--state-load, --state-saves live, the same --save-dir: the player's saves stay), boundary
