@@ -61,6 +61,9 @@ enum { MaxPanelImages = 12 };
 int panel_images(int screen);
 void export_screen(int i, int slot, ReplayBuffers *out);
 #endif
+#ifdef PLUS_VULKAN
+const uint32_t *read_prefix(int screen, int first);
+#endif
 void record_screen(int screen, int slot, int first, ReplayTimes *times);
 void submit_first(int screen, int slot);
 void submit_screens(int dst[2], int shown[2], const uint8_t *initial[2]);

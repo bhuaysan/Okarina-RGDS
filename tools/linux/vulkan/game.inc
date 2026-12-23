@@ -30,6 +30,8 @@ void with_game(void (*play)(void *), void *arg) {
   }
   TEST(!play_callback);
 #ifdef PLUS_VULKAN
+  debts.clear();
+  prefix_reads = panel_reads = 0;
   sources.clear();
   texture_pages.reset();
   meshes.new_store();
@@ -131,6 +133,9 @@ static void play_game(ReplayBuffers *b) {
         fprintf(stderr, " %.4f %.4f", v.wall, v.cpu);
       fprintf(stderr, "\n");
     }
+#endif
+#ifdef PLUS_VULKAN
+  fprintf(stderr, "Vulkan: colour reads %u prefix %u panel\n", prefix_reads, panel_reads);
 #endif
   delete[] b->shadow;
   b->shadow = nullptr;
@@ -277,3 +282,58 @@ uint32_t game_texture(int i, uint32_t *rows, uint32_t *width,
   TEST(panel[i][shown[i]]);
   return panel[i][shown[i]];
 }
+
+#ifdef PLUS_VULKAN
+const char *copy_colour(uint8_t *vram, uint32_t src, uint32_t bytes,
+                        uint32_t dst, uint32_t out_bytes, bool gaps) {
+  auto overlaps = [](uint32_t a, uint32_t n, uint32_t lo, uint32_t hi) {
+    return a < hi && uint64_t(a) + n > lo;
+  };
+  if (pending && overlaps(dst, out_bytes, pending, active.end()))
+    return "writing a pending Vulkan colour attachment";
+  if (pending && overlaps(src, bytes, pending, active.end()) &&
+      copied_draws != buffers->frame->draws) {
+    if (active.unknown)
+      return "reading unknown Vulkan colour alpha";
+    drain_game();
+    auto *pixels = read_prefix(drawing, first_draw);
+    tile_colour(vram + (pending - pica::kVramPhysical), pixels, active.width, active.height);
+    invalidate(pending, active.end() - pending);
+    copied_draws = buffers->frame->draws;
+    ++prefix_reads;
+  }
+  for (size_t i = 0; i < debts.size();) {
+    auto d = debts[i];
+    if (!overlaps(src, bytes, d.begin, d.end) &&
+        !(gaps && overlaps(dst, out_bytes, d.begin, d.end))) {
+      ++i;
+      continue;
+    }
+    if (d.slot < 0)
+      return "reading a recycled Vulkan colour attachment";
+    if (d.image.unknown)
+      return "reading unknown Vulkan colour alpha";
+    // The panel is external after the normal release. Complete even
+    // an early submission before reading through its GLES import.
+    drain_game();
+    if (destination[d.screen] == d.slot) {
+      const uint8_t *initial[2] = {};
+      submit_screens(destination, shown, initial);
+      finish_top();
+      destination[0] = destination[1] = submitted = -1;
+    }
+    std::vector<uint8_t> pixels(Width * d.image.height * 2 * 4);
+    read_pixels(panel[d.screen][d.slot], Width, d.image.height * 2, pixels);
+    std::vector<uint8_t> tiled(d.image.end() - d.image.base);
+    tile_colour(tiled.data(), reinterpret_cast<const uint32_t *>(pixels.data()),
+                d.image.width, d.image.height);
+    memcpy(vram + (d.begin - pica::kVramPhysical),
+           tiled.data() + (d.begin - d.image.base), d.end - d.begin);
+    debts[i] = debts.back();
+    debts.pop_back();
+    invalidate(d.begin, d.end - d.begin);
+    ++panel_reads;
+  }
+  return nullptr;
+}
+#endif

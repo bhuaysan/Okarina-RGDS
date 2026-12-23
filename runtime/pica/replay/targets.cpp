@@ -1037,11 +1037,10 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
   gl_failure_ = stop_case_ = nullptr;
   *done = false;
 #ifdef PLUS_VULKAN
-  // A transfer in the middle of a Vulkan pass cannot use the CPU's
-  // previous copy of VRAM (for example the ending's sepia effect).
-  if (boss::dual && boss::pending_colour(src, in_bytes)) {
-    stop_case_ = "reading a pending Vulkan colour attachment";
-    return false;
+  if (boss::dual) {
+    const bool gaps = (c.flags & 4) && (c.out_dim >> 16);
+    stop_case_ = boss::copy_colour(vram_, src, in_bytes, dst, out_bytes, gaps);
+    return !stop_case_;
   }
 #endif
   // The source's size: the held pair's whose colour buffer starts there.

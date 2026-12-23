@@ -3,6 +3,9 @@
 #include "replay-native.h"
 #ifdef BOSS_GAME
 #include "game.h"
+#ifdef PLUS_VULKAN
+#include "readback.h"
+#endif
 #include <sched.h>
 #endif
 #include "egl.h"
@@ -181,11 +184,10 @@ static double upload, stage;
 static bool staged;
 static uint32_t pending;
 #ifdef PLUS_VULKAN
-static uint32_t pending_bytes;
-bool pending_colour(uint32_t src, uint32_t bytes) {
-  return pending && src < uint64_t(pending) + pending_bytes &&
-         pending < uint64_t(src) + bytes;
-}
+static Colour active;
+static std::vector<Debt> debts;
+static int copied_draws;
+static unsigned prefix_reads, panel_reads;
 #endif
 static int rebuilt, vertices;
 static bool mixed, keep_commands, refit;
@@ -255,9 +257,7 @@ static void add_source(const pica::TexUnit &t, int id) {
 #include "catalogue.h"
 #endif
 
-void written(uint32_t addr, uint32_t size) {
-  if (!buffers || !size)
-    return;
+static void invalidate(uint32_t addr, uint32_t size) {
   meshes.written(addr, size);
   ++writes;
   if (page_filter && !may_touch_texture(addr, size)) {
@@ -275,6 +275,20 @@ void written(uint32_t addr, uint32_t size) {
     if (s.id >= 0 && addr < uint64_t(s.t.addr) + s.t.bytes &&
         s.t.addr < uint64_t(addr) + size)
       s.id = -1;
+}
+
+void written(uint32_t addr, uint32_t size) {
+  if (!buffers || !size)
+    return;
+#ifdef PLUS_VULKAN
+  if (pending && addr < active.end() && uint64_t(addr) + size > pending) {
+    fprintf(stderr, "pica: STOP write %08x+%x into pending Vulkan colour %08x\n",
+            addr, size, pending);
+    exit(1);
+  }
+  replace_range(debts, addr, size);
+#endif
+  invalidate(addr, size);
 }
 
 static int wrap(int w) {
@@ -330,9 +344,15 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
     auto w = t.width >> j, h = t.height >> j;
     auto at = rgba.size();
     rgba.resize(at + w * h * 4);
-    TEST(pica::texture_decode(t.format, w, h, src + off, t.bytes - off,
-                              rgba.data() + at, true) == pica::TexResult::kOk);
-    off += pica::texture_bytes(t.format, w, h);
+    const auto bytes = pica::texture_bytes(t.format, w, h);
+#ifdef PLUS_VULKAN
+    if (t.format == pica::kTexRGBA8 && bytes && off + bytes <= t.bytes)
+      decode_colour(rgba.data() + at, src + off, w, h);
+    else
+#endif
+      TEST(pica::texture_decode(t.format, w, h, src + off, t.bytes - off,
+                                rgba.data() + at, true) == pica::TexResult::kOk);
+    off += bytes;
   }
   decode.split(Decode);
   PLAY_END(DecodeCost, tDecodeCost);
@@ -341,8 +361,17 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
   for (int id = 0; id < buffers->frame->textures; ++id) {
     const auto &image = buffers->frame->t[id];
     key.offset = image.offset;
-    if (memcmp(&key, &image, sizeof key) ||
-        memcmp(rgba.data(), buffers->textures + image.offset, rgba.size()))
+    if (memcmp(&key, &image, sizeof key))
+      continue;
+    const auto *old = buffers->textures + image.offset;
+#ifdef PLUS_VULKAN
+    // Successive framebuffer copies can share many rows of padding.
+    // Reject a changed centre quickly. A hit still requires every byte.
+    const size_t mid = rgba.size() / 2;
+    if (mid >= 64 && memcmp(rgba.data() + mid, old + mid, 64))
+      continue;
+#endif
+    if (memcmp(rgba.data(), old, rgba.size()))
       continue;
     if (found == sources.end())
       add_source(t, id);
@@ -891,7 +920,9 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     TEST(dual || targets.bind(gpu) == pica::kNumRegs);
     pending = fb.colour_addr;
 #ifdef PLUS_VULKAN
-    pending_bytes = fb.width * fb.height * 4;
+    active = {pending, fb.width, fb.height, false};
+    copied_draws = -1;
+    replace_range(debts, pending, active.end() - pending);
 #endif
   } else
     TEST(dual || targets.redraw(gpu));
@@ -1052,6 +1083,13 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
   if (variant)
     check_guard(id, v);
   drawTime.split(Catalogue);
+#ifdef PLUS_VULKAN
+  if (active.width != fb.width || active.height != fb.height) {
+    fprintf(stderr, "pica: STOP Vulkan colour dimensions changed within pass\n");
+    exit(1);
+  }
+  active.unknown |= d.colour_write[3] && c.unknown_alpha;
+#endif
   int mask = 0;
   for (int k = 0; k < 4; k++)
     if (d.colour_write[k] && !(k == 3 && c.unknown_alpha))
@@ -1415,6 +1453,13 @@ void display_transfer(const pica::Transfer &t, uint32_t src,
 #ifdef BOSS_GAME
   if (record_ahead && !first_draw)
     wait_previous();
+#endif
+#ifdef PLUS_VULKAN
+  for (auto &d : debts)
+    if (d.screen == bottom && d.slot == destination[bottom])
+      d.slot = -1;
+  if (copied_draws != buffers->frame->draws)
+    debts.push_back({active, pending, active.end(), bottom, destination[bottom]});
 #endif
   first_draw = buffers->frame->draws;
   pending = 0;

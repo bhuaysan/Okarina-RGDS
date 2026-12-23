@@ -40,6 +40,9 @@ static void create_screens(DrawContext *ctx,
   screens.colour[0] = upper;
   VkImageUsageFlags usage =
       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+#ifdef PLUS_VULKAN
+  usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+#endif
   screens.colour[1] = make_image(device, mem, Width, BottomHeight, usage, 1,
                                  VK_FORMAT_R8G8B8A8_UNORM, 0);
   screens.bottom_depth = make_image(device, mem, Width, BottomHeight,

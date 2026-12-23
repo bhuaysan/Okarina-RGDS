@@ -6,7 +6,8 @@ namespace boss {
 extern ReplayBuffers *buffers;
 extern bool split_gpu, dual;
 #ifdef PLUS_VULKAN
-bool pending_colour(uint32_t src, uint32_t bytes);
+const char *copy_colour(uint8_t *vram, uint32_t src, uint32_t bytes,
+                        uint32_t dst, uint32_t out_bytes, bool gaps);
 #endif
 void display_transfer(const pica::Transfer &t, uint32_t src,
                       const uint8_t *dst);

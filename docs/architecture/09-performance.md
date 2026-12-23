@@ -761,7 +761,8 @@ RG DS Plus the game ran at about half speed there, for some 30 s. The maintainer
 
 At each of its 463 steps the game draws the scene, copies the top screen's colour buffer into a
 texture (GX TextureCopy, 480x400 RGBA8 at physical `0x182447C0`, to a 512x512 texture at
-`0x183AB300`) and draws that texture over the same buffer. The copy ran on the CPU. So the render
+`0x183AB300`, starting the copy at `0x183E3300` in the capture of frame 91200) and draws that
+texture over the same buffer. The copy ran on the CPU. So the render
 thread waited for the GPU, read the colour buffer back, read the depth buffer back too, which nothing
 there reads (about 12 ms of the step), and decoded the texture.
 

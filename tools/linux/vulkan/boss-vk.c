@@ -500,6 +500,37 @@ static int record(DrawContext *ctx, int sequence, int instanced, int indexed,
 }
 
 #ifdef BOSS_REPLAY
+// Only the return trip needs host-cached memory. Keep the write-heavy
+// vertex and uniform banks in their original coherent allocation.
+static VkBuffer cached_buffer(VkDevice device, const VkPhysicalDeviceMemoryProperties *mem,
+                              VkDeviceMemory *memory, void **pixels) {
+  VkBuffer buffer;
+  VkBufferCreateInfo bc = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                           .size = Width * Height * 4,
+                           .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+  CHECK(vkCreateBuffer(device, &bc, NULL, &buffer));
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(device, buffer, &req);
+  unsigned flags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+  unsigned type;
+  for (type = 0; type < mem->memoryTypeCount; ++type)
+    if ((req.memoryTypeBits & (1u << type)) &&
+        (mem->memoryTypes[type].propertyFlags & flags) == flags)
+      break;
+  if (type == mem->memoryTypeCount) {
+    fprintf(stderr, "pica: STOP Vulkan host-cached colour buffer unavailable\n");
+    exit(1);
+  }
+  VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                             .allocationSize = req.size,
+                             .memoryTypeIndex = type};
+  CHECK(vkAllocateMemory(device, &ai, NULL, memory));
+  CHECK(vkBindBufferMemory(device, buffer, *memory, 0));
+  CHECK(vkMapMemory(device, *memory, 0, VK_WHOLE_SIZE, 0, pixels));
+  printf("readback type %u flags 0x%x\n", type, mem->memoryTypes[type].propertyFlags);
+  return buffer;
+}
+
 static DrawContext *live;
 static VkSemaphore signal_top;
 void wait_top(void) {
@@ -1186,27 +1217,8 @@ int main(int argc, char **argv) {
   void *pixels = (uint8_t *)mapped + output_offset;
 #ifdef BOSS_REPLAY
   if (getenv("CACHED_RGBA")) {
-    // Keep write-heavy uniforms and vertices coherent. Only the return
-    // trip uses a separate host-cached allocation.
-    bc.size = Width * Height * 4;
-    bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    CHECK(vkCreateBuffer(device, &bc, NULL, &destination));
-    vkGetBufferMemoryRequirements(device, destination, &req);
-    flags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT |
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-    for (type = 0; type < mem.memoryTypeCount; ++type)
-      if ((req.memoryTypeBits & (1u << type)) &&
-          (mem.memoryTypes[type].propertyFlags & flags) == flags)
-        break;
-    TEST(type < mem.memoryTypeCount);
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = type;
-    CHECK(vkAllocateMemory(device, &ai, NULL, &cached));
-    CHECK(vkBindBufferMemory(device, destination, cached, 0));
-    CHECK(vkMapMemory(device, cached, 0, VK_WHOLE_SIZE, 0, &pixels));
+    destination = cached_buffer(device, &mem, &cached, &pixels);
     output.bufferOffset = 0;
-    printf("readback type %u flags 0x%x\n", type,
-           mem.memoryTypes[type].propertyFlags);
   }
 #endif
   vkCmdCopyImageToBuffer(cmd[2], color.image, barrier.newLayout, destination, 1,

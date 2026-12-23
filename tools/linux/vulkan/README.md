@@ -52,9 +52,118 @@ cropped outputs, smaller viewports and constant blend factors. Each
 display address retains its own crop until the next transfer to it.
 The final rotation, scale and overlays use GLES. PanVK warns that
 this driver is non-conformant. New shader combinations can stall the
-first visit and cause audible gaps. A TextureCopy reading a pending
-Vulkan colour attachment stops by name. General attachment readback,
-including the sepia ending, remains open.
+first visit and cause audible gaps. [GX TextureCopy](#gx-4-colour-readback-on-the-plus)
+resolves pending and retained colour bytes on demand. The final
+`Vulkan: colour reads` line counts private pass renders and panel reads
+separately. Run `sh tests/run.sh tools` for the synthetic byte checks.
+Depth and general attachment sampling remain open.
+
+### GX 4 colour readback on the Plus
+
+The unchanged Free Play binary at 9d26d56 stopped at record 90765 of
+`20261219-154903-card-played` with `GX TextureCopy reading a pending
+Vulkan colour attachment`. At frame 91200 the guest capture from boot
+shows source 0x182447C0, destination 0x183E3300, 0xBB800 bytes,
+dimensions 0x3C0 and 0x004003C0, flags 0xC. The 480×400 copy starts
+112 rows into a 512×512 RGBA8 texture at 0x183AB300. The next draw
+uses that texture and a 480×400 viewport. DisplayTransfer then selects
+the output. Applying a panel crop to the copy would discard guest pixels.
+
+**Synthetic checks.** The host fixture checks Morton order, row reversal,
+centre samples, alpha, partial reads, unequal gaps, split ranges and the
+decoded texture against `pica::texture_decode`. A separate instrumented
+721-record Kokiri boot on PanVK forced a partial read and a repeat just
+before DisplayTransfer. It then forced a second resolution via the
+completed direct panel and compared the full tiled bytes. All 60 pairs
+matched (30 lower, 28 upper and two cropped upper, 32,256,000 bytes).
+These probes are artificial. They are excluded from the timings.
+
+**Ending diagnostics.** Both candidates reached END ok with 117590
+records from boot, using the corresponding Kokiri caches and
+`--shot 91200`. The first read the coherent upload mapping. The second
+uses a dedicated host-cached mapping, processes rows in eight-pixel
+groups and rejects changed texture centres before the full comparison.
+The two screenshots were byte-identical on both panels between builds.
+The first run logged 466 prefix reads, the second 495. Neither needed a
+retained panel read. These counts describe the actual rendering work
+in each run. They are not counts of unique guest animation steps.
+
+For complete one-second WINDOW entries inside 90766–91690, the mean
+guest VBlank rate went from 30.91 (28 windows, 14.023 s silence) to
+56.33 (16 windows, 0.938 s silence). Both include screenshot stalls.
+The optimized run still underruns away from the shot. Later, around
+frame 100678, both runs recorded one guest timeout. The second logged
+a stage miss, 103.6 and 641.3 ms of compilation, 41.1 ms of SPIR-V
+work and a 422.4 ms pipeline in that interval. Treat this separately
+from the colour reads.
+
+**Timing without screenshots.** Same eight inputs and saves as the
+static Free Play build, PanVK, 2×, ALSA, four workers and
+`VK_PLAY_TRACE=1`. Each replay ran from boot. Kokiri and Boss Rush
+started empty. Ganondorf inherited a copy of Boss Rush's caches and
+the others copies of Kokiri's. Boss Rush used `--frames 123398
+--profile 1 --profile-off 15 --measure 2600`. Entries are reference
+to candidate. Long intervals exceed 50.5 ms, upper/lower.
+
+| Route | Records | Upper FPS | Lower FPS | Long intervals | Candidate silence (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kokiri | 20172 | 59.475 → 59.439 | 29.907 → 29.903 | 21/20 → 23/22 | 42.125 |
+| Boss Rush | 123399 | 58.787 → 58.685 | 29.932 → 29.935 | 70/70 → 66/67 | 72.146 |
+| Hyrule | 14103 | 59.079 → 58.969 | 29.884 → 29.878 | 19/18 → 20/20 | 69.250 |
+| Ganondorf | 13184 | 57.304 → 57.695 | 29.817 → 29.824 | 29/24 → 26/24 | 0 |
+| Menu/songs | 21591 | 57.135 → 57.119 | 29.884 → 29.874 | 30/30 → 32/31 | 17.312 |
+| First | 15392 | 56.438 → 55.677 | 29.834 → 29.804 | 34/31 → 31/32 | 181.021 |
+| Old 1 | 14956 | 57.603 → 57.434 | 29.849 → 29.837 | 28/27 → 27/30 | 0 |
+| Old 2 | 16907 | 55.788 → 55.951 | 29.845 → 29.841 | 30/33 → 35/33 | 0 |
+
+All 239704 records completed with zero timeouts, colour reads or live
+stage misses. The eight saved shader payloads matched after the 68-byte
+headers. Both builds created 367 pipelines live (716.0 → 815.5 ms total,
+7.673 → 125.495 ms worst). The longest pipeline was in Boss Rush at
+100507–100563. The longest panel interval was 300 ms in First. Audio
+went from 33 underruns (185.792 ms, all Boss Rush) to 46 (381.854 ms).
+Minimum available memory went from 320704 to 311952 KiB, peak zone 0
+from 71.1 to 72.2 °C. Warm preparation took 3.314–3.335 s, Boss Rush
+161.697 s cold. Kokiri's 224.494 s preparation overlapped deletion
+of previous test files on the same storage.
+
+**Repeat runs.** Kokiri cold without concurrent file removal prepared in
+164.032 s, then ran at 59.418/29.900 FPS with 94.729 ms silence near
+the start, at different frames from the first run. Boss Rush prepared in
+162.355 s and reached 58.890/29.935 FPS with 34.229 ms silence. Its
+slowest live pipeline took 3.988 ms. First reached 55.912/29.837 FPS
+with no silence and maxima of 116.67/133.36 ms. The 300 ms interval
+and the 125 ms pipeline did not recur. All three finished with matching
+shader payloads, zero reads, stage misses and timeouts. The figures
+support similar throughput. They do not establish equal audio continuity.
+
+**Bytes and displayed pixels.** A separate diagnostic build saved the
+tiled source and output immediately after GX 4 at 91199 and 91200.
+For the GLES control it forced the existing CPU path by syncing the
+source first. On each Plus run all 768000 source bytes matched the
+copied payload. All 50176 bytes between rows matched across backends.
+In each frame, of the 768000 source bytes compared between Vulkan and
+GLES on the Plus, 9966 differed by one (including five alpha values).
+Only one pixel had a larger difference (RGB deltas 50, 50 and 55).
+These differences already exist before the copy.
+
+A host GLES replay from boot and a forced CPU copy from the host GLES
+renderer state saved after 91180 produced identical upper images at
+91200. Replaying records 91181–91204 from that state on the Plus with
+standalone Panfrost GLES and sampling the 800×480 and 640×480 images
+nearest to 1024×768 gave the same framing as Vulkan. At 91200 the lower
+panel matched exactly. On the upper panel 152 of 786432 pixels differed
+by more than two RGB levels, maximum 51, mean absolute channel error
+0.0304 on a 0–255 scale.
+
+The in-player GLES control from boot with both DUAL_SCREEN and
+DIRECT_PANEL unset showed a different framing, close to the lower half
+stretched vertically. It read all 91701 records but reported END FAIL
+with two guest timeouts in the first ten seconds. The 91206-record GLES
+byte probe finished END ok and reproduced that framing even with the
+CPU copy. The discrepancy remains open downstream of the source read.
+Do not infer a Vulkan crop from this control. No Vulkan route used a
+renderer state.
 
 ### Pipeline preparation on the Plus, 2026-12-22
 

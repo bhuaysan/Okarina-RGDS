@@ -417,7 +417,16 @@ here.
       The recorded Hyrule run from boot through guest frame 10300 averaged about
       57.6 upper FPS including transitions. It logged 2.36 s of inserted silence
       with a partially warm Mesa cache. Shader compilation on first visits,
-      renderer snapshots and reads of pending colour attachments are still open.
+      renderer snapshots and general attachment sampling remain open.
+      GX TextureCopy
+      now resolves pending and retained RGBA8 colour sources on demand.
+      The [Plus measurements](../tools/linux/vulkan/README.md#gx-4-colour-readback-on-the-plus)
+      cover the eight routes and the ending from boot. The ending now passes
+      the former STOP at 90765. Audio still breaks up during sepia and the
+      first shader miss near 100678 coincides with a guest timeout. Compare
+      the in-player GLES framing at 91200 with the standalone GLES replay
+      and Vulkan, which agree on the full courtyard. The copied bytes
+      match their respective sources on both backends.
       The maintainer played twice on the Plus (2026-12-21, recordings
       `20261221-232353` and `20261221-232821`). Both runs ended cleanly.
       The first stuttered and the second felt much smoother. The sink inserted

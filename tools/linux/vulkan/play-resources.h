@@ -9,6 +9,9 @@ typedef struct {
   VkDescriptorSetLayout layout;
   VkDescriptorPool pool;
   uint32_t staging, bytes;
+  VkBuffer readback;
+  VkDeviceMemory cached;
+  void *pixels;
   struct {
     State state;
     VkPipeline pipelines[2];
@@ -249,6 +252,55 @@ static void prepare_pipelines(int first) {
   }
 }
 
+// DisplayTransfer has not selected a DMA-BUF yet. Replay the immutable
+// prefix into the private framebuffer with the same clear and depth pass.
+// The normal recording still draws the whole list, including later draws.
+// Only the upload command is borrowed. Allocate on the first read.
+const uint32_t *read_prefix(int screen, int first) {
+  flush_uploads();
+  prepare_pipelines(first);
+  if (!resources.readback)
+    resources.readback = cached_buffer(live->device, resources.mem, &resources.cached,
+                                       &resources.pixels);
+  VkCommandBuffer c = live->cmd[2];
+  VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  CHECK(vkResetCommandBuffer(c, 0));
+  CHECK(vkBeginCommandBuffer(c, &begin));
+  VkRenderPassBeginInfo render = *live->render;
+  if (screen) {
+    render.framebuffer = screens.bottom_fb;
+    render.renderArea.extent.height = BottomHeight;
+  }
+  vkCmdBeginRenderPass(c, &render, VK_SUBPASS_CONTENTS_INLINE);
+  draw_range(live, c, first, scene.draws, 1, 0, 0);
+  vkCmdEndRenderPass(c);
+  Image image = screens.colour[screen];
+  transition(c, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+             VK_ACCESS_TRANSFER_READ_BIT);
+  VkBufferImageCopy copy = {
+      .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+      .imageExtent = {Width, render.renderArea.extent.height, 1}};
+  vkCmdCopyImageToBuffer(c, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         resources.readback, 1, &copy);
+  VkMemoryBarrier host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                          .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                          .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+  vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                       0, 1, &host, 0, NULL, 0, NULL);
+  CHECK(vkEndCommandBuffer(c));
+  VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                       .commandBufferCount = 1, .pCommandBuffers = &c};
+  CHECK(vkQueueSubmit(live->queue, 1, &info, VK_NULL_HANDLE));
+  CHECK(vkQueueWaitIdle(live->queue));
+  VkMappedMemoryRange range = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                               .memory = resources.cached, .size = VK_WHOLE_SIZE};
+  CHECK(vkInvalidateMappedMemoryRanges(live->device, 1, &range));
+  return resources.pixels;
+}
+
 // Only between records, after draining the last frame. No recorded command
 // referencing the old descriptor sets can be reused after this point.
 void play_clear_textures(void) {
@@ -269,6 +321,11 @@ void play_clear_textures(void) {
 static void end_resources(void) {
   flush_uploads();
   CHECK(vkQueueWaitIdle(live->queue));
+  if (resources.readback) {
+    vkUnmapMemory(live->device, resources.cached);
+    vkDestroyBuffer(live->device, resources.readback, NULL);
+    vkFreeMemory(live->device, resources.cached, NULL);
+  }
   for (int i = 0; i < resources.count; ++i)
     for (int j = 0; j < 2; ++j)
       vkDestroyPipeline(live->device, resources.cache[i].pipelines[j], NULL);
