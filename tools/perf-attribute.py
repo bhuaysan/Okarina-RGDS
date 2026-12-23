@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The verdict of one measured device run (docs/architecture/09-performance.md).
 
-Usage: python3 tools/perf-attribute.py [--plus-p1] <profile> <log> [<guest.log>]
+Usage: python3 tools/perf-attribute.py [--plus-p1 | --plus-p2] <profile> <log> [<guest.log>]
 
-For RG DS Plus P1, --plus-p1 counts pictures two or more refreshes late against each
-panel's 99 % threshold without a separate veto. The audio checks stay the same.
+For RG DS Plus rate (P1) and heat (P2), pictures two or more refreshes late count
+against each panel's 99 % threshold without a separate veto. The audio checks stay the same.
 
 <log> is the app's logcat of the run (`adb logcat -d -s OOT3D`, or the bare lines), <guest.log>
 the guest's log of the same run (`run-as dev.okarina.app cat files/guest.log`), both of a run
@@ -485,15 +485,16 @@ def base_load(secs, own, blocks):
     return (median(guest) if guest else None, median(app) if app else None)
 
 
-def verdict(profile, app_log, guest_log, *, plus_p1=False):
+def verdict(profile, app_log, guest_log, *, plus_gate=None):
     """The lines to print, the last one the perf: line, and the exit code."""
     scene = profile
     run = parse_app(app_log)
     blocks, loads = parse_guest(guest_log) if guest_log else ([], [])
     secs = run["seconds"]
     out = []
-    if plus_p1:
-        out.append("attribute: RG DS Plus P1, at least %g %% on time per panel, 2+ late included in the share" % KEEP)
+    if plus_gate:
+        out.append("attribute: RG DS Plus %s, at least %g %% on time per panel, 2+ late included in the share"
+                   % (plus_gate, KEEP))
 
     def error(what):
         return out + ["perf: ERROR %s missing %s" % (scene, what)], 2
@@ -590,7 +591,7 @@ def verdict(profile, app_log, guest_log, *, plus_p1=False):
             late2 = sc["later"] if sc["later"] is not None else 0
             out.append("attribute: %s stand-in: 2-refresh share %.2f %% (%d of %d), late (queued "
                        "later) %d" % (k, share, sc["two"], sc["intervals"], late2))
-        if share < KEEP or (late2 > 0 and not plus_p1):
+        if share < KEEP or (late2 > 0 and not plus_gate):
             pictures_ok = False
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames if frames else 0.0
@@ -675,7 +676,7 @@ def verdict(profile, app_log, guest_log, *, plus_p1=False):
         # one of those with a late or early picture.
         off_trans = [i for i in pool if not trans[i] and
                    any(d["late"] + d["early"] > 0 for d in secs[i].display)] if new else []
-        if new and fail2 and not plus_p1:
+        if new and fail2 and not plus_gate:
             pool = fail2
         elif off_trans:
             pool = off_trans
@@ -711,14 +712,14 @@ def verdict(profile, app_log, guest_log, *, plus_p1=False):
 
 
 def main(argv):
-    plus_p1 = argv[:1] == ["--plus-p1"]
-    if plus_p1:
+    plus_gate = {"--plus-p1": "P1", "--plus-p2": "P2"}.get(argv[0]) if argv else None
+    if plus_gate:
         argv = argv[1:]
     if len(argv) not in (2, 3):
         sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
         return 2
     try:
-        out, code = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None, plus_p1=plus_p1)
+        out, code = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None, plus_gate=plus_gate)
     except (SystemExit, OSError) as e:
         sys.stderr.write("%s\n" % e)
         return 2

@@ -49,7 +49,7 @@ same window. An earlier, narrower window for sound failed three runs, each on ab
 silence in the second right after a load pause.
 
 Under the default rule, one picture 2 or more refreshes late outside a transition fails
-the run. Plus P1 uses the share alone for pictures, as described below.
+the run. Plus P1 and P2 use the share alone for pictures, as described below.
 In 25 recorded runs of the three scenes this happened once. The
 maintainer set that single picture aside for the gate pack.
 
@@ -75,7 +75,7 @@ All of them hold for the default settings: the top at 800x480, the bottom at 640
 | Criterion | Rule |
 | --- | --- |
 | P1 rate | Replay `kokiri`, `hyrule` and `boss` three times each after one uncounted run per scene. All 9 runs must reach at least 99 % on time on each panel outside transitions and pass the audio checks above. |
-| P2 heat | `kokiri, hyrule, boss` twice in a row without a pause, about 26 minutes: the last two replays locked. Once on the charger and once on battery. Throttling does not fail the chain |
+| P2 heat | Replay `kokiri, hyrule, boss` twice in a row without a pause, about 26 minutes. Run this sequence on the charger and on battery. In each sequence the second Hyrule and boss runs must each meet P1's 99 % threshold per panel and pass the audio checks. Throttling does not fail the chain. |
 | P3 memory | `MemAvailable` never under 256 MB in any acceptance run; in the chain each scene's lowest value in round 2 at most 32 MB under round 1's; no out-of-memory line in `dmesg`. CMA, shmem and RSS are written down without a limit |
 | P4 stability | every run ends with `END ok`, and its log has no `pica: STOP`, `Killed` or `MESA: error` and no draw left out |
 | P5 first start | a `kokiri` replay with empty shader caches: P4, locked after the wait, and the progress text on the panels while it waits. The wait's length has no limit |
@@ -85,10 +85,11 @@ All of them hold for the default settings: the top at 800x480, the bottom at 640
 `sh tools/linux/accept.sh` makes the runs, and its `report` judges them (`docs/development.md`,
 "The RG DS Plus"). A criterion that asks for a run nobody made is "not measured", never a pass.
 
-**P1 on the Plus.** On 2026-12-23 the maintainer chose the 99 % threshold per panel
-and run. A picture two or more refreshes late counts once against that share. The report
-still lists those pictures. `accept.sh rate` selects this rule with `perf-attribute.py --plus-p1`.
-P2 and P5 keep the default rule. Earlier results below use the rule in force on their date.
+**P1 and P2 on the Plus.** On 2026-12-23 the maintainer chose the 99 % threshold per
+panel and run. A picture two or more refreshes late counts once against that share.
+The report still lists those pictures. `accept.sh rate` and `accept.sh heat` select
+this rule with `perf-attribute.py --plus-p1` and `--plus-p2` respectively.
+P5 keeps the default rule. Earlier results below use the rule in force on their date.
 
 **The window.** Each replay warms up for 30 s and is measured up to 5 s before its recording
 ends: 300 s of `kokiri`, 200 s of `hyrule`, 185 s of `boss`. The 30 s hold the boot, the title

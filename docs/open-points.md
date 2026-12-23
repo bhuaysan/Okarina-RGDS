@@ -16,10 +16,10 @@ here.
      the new ETC1 decode, which is tested on arm64 only.
    - The cadence kept over a load pause (`app/jni/app.cpp` `pause_refresh`, 2026-12-19) also runs on
      the RG DS and the RG DDS and is measured on the Plus only.
-2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
-   then played locked (P5 passes; it was about 50 s on 2026-12-13). On 2026-12-17 it was 12 s. The
-   text still says "about half a minute". That is a replay's result; the maintainer has not played
-   a first start on the device yet.
+2. The maintainer manually accepted [P5 first start](architecture/09-performance.md#the-ship-gate-on-the-rg-ds-plus)
+   on 2026-12-23 for the Plus Vulkan player at `444233a`, 2× and 30 FPS.
+   Cold preparation took 183.52 s in the P6 battery run. The automated P5 report
+   still describes the 2026-12-17 Kokiri replay on an earlier build (12 s).
 3. The Linux build is the player's mode since 2026-12-14: a draw the renderer cannot make is
    left out, told once per kind (log line, a log in the game folder's `logs/`, a line over the
    top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
@@ -168,7 +168,33 @@ here.
    - `okarina-linux` shares the deletion and the build's identity. Its build and tests pass; it has
      not run on the Plus with this change.
 
-11. Closed on 2026-12-16: the Plus passes its heat criterion P2, on the charger (the build before
+11. The Plus Vulkan build `444233a` passed [P2](architecture/09-performance.md#the-ship-gate-on-the-rg-ds-plus)
+    on both power sources on 2026-12-23 at 2× and 30 FPS.
+    The maintainer adopted P1's 99% threshold per panel for P2. Rejudging the same
+    logs under this rule gave four passes in the four required second-round runs.
+    On the charger (`build/plus-runs/accept/20261223-190259-heat-charger/p2.txt`),
+    all six replays reached at least 99.63% on time. Both panels showed boss frames
+    5108 and 6326 three refreshes late in both rounds.
+    In 26.9 minutes the CPU reached 61.1 °C and the GPU 60.6 °C with no sampled
+    throttling. Available memory stayed above 402 MiB. The largest drop between
+    rounds was 3 MiB in boss. All six runs ended cleanly with no silence in the
+    measured windows. The first Kokiri warm-up had 1.8 ms of silence.
+
+    On battery (`build/plus-runs/accept/20261223-201126-heat-battery/p2.txt`),
+    all six runs reached at least 99.71% on time. In the second round both panels
+    showed boss frames 5108 and 6326 three refreshes late, as on the charger.
+    The CPU peaked at 56.7 °C
+    and the GPU at 56.1 °C with no sampled throttling. Available memory stayed
+    above 386 MiB and each scene's minimum rose in the second round. Both
+    chains passed the P3 memory and P4 stability checks. All six battery
+    measurement windows had clean audio. Check the two Kokiri warm-ups
+    separately. The sink inserted 231.8 ms of silence in the first 10 s
+    of the first run and 33.5 ms between 10 and 20 s of the second.
+    At brightness 499/1666 on both panels, charge fell from 100% to 92%
+    in 27 minutes. Mean power was 3.20 W. Mean current gives an estimated
+    5.5 hours at 4247 mAh under these conditions.
+
+    Earlier results from 2026-12-16 passed on the charger (the build before
     point 1's last changes) and on battery (with them, at full brightness). All twelve replays locked,
     the CPU sensor at most 64.4 °C, nothing throttled (`docs/architecture/09-performance.md`).
     The build of `main` passed on battery again on 2026-12-17; the charger was not repeated with it.
@@ -531,8 +557,8 @@ here.
       During play the battery fell from 80% to 70% at 5.11 W on average
       with both panels at full brightness for 112 of 113 samples.
       The mean current gives about 3.2 hours at 4247 mAh. This run had
-      no per-flip trace. The heat and cold-start acceptance results
-      in the combined report still come from earlier builds.
+      no per-flip trace. The automated cold-start result in the combined
+      report still comes from an earlier build. See point 2 for manual P5 acceptance.
     - The Vulkan ending replay completed all 117590 records. The maintainer
       has deferred work on the sepia reads and the inverted RGB shader near
       frame 100678 as long as the ending still runs to completion. Keep the

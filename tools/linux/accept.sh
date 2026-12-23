@@ -93,8 +93,11 @@ one() {
     { tail -n 5 "$DIR/play.txt" >&2; err "the replay $1 $2 $3 was not made"; }
   got=$(sed -n 's/^play: \(.*\/replays\/.*\)$/\1/p' "$DIR/play.txt" | tail -n 1)
   [ -n "$got" ] && [ -f "$got/okarina.log" ] || err "play.sh named no folder for $1 $2 $3 ($DIR/play.txt)"
-  rule=
-  if [ "$1" = rate ]; then rule=--plus-p1; fi
+  case "$1" in
+    rate) rule=--plus-p1 ;;
+    heat) rule=--plus-p2 ;;
+    *) rule= ;;
+  esac
   python3 tools/perf-attribute.py ${rule:+"$rule"} "$2" "$got/okarina.log" "$got/guest.log" >"$got/verdict.txt" 2>&1 || true
   echo "$1 $2 $3 $(basename "$got")" >>"$DIR/runs.txt"
   echo "$1 $2 $3: $(tail -n 1 "$got/verdict.txt")  ($got)"

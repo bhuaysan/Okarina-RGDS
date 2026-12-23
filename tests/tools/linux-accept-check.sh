@@ -112,21 +112,24 @@ n=$((n + 1))
 python3 "$here/tools/perf-attribute.py" boss "$S/dev/log" "$S/dev/guest" |
   grep -q '^perf: SLOW boss ' || bad "the default rule still rejects a picture two refreshes late"
 sed -i '/^WINDOW 40 s:/s/underruns 0/underruns 1/; /^MEASURE audio/s/underruns 0/underruns 1/' "$S/dev/log"
-n=$((n + 1))
-python3 "$here/tools/perf-attribute.py" --plus-p1 boss "$S/dev/log" "$S/dev/guest" |
-  grep -q '^perf: SLOW boss ' || bad "an underrun outside transitions still fails P1"
+for rule in --plus-p1 --plus-p2; do
+  n=$((n + 1))
+  python3 "$here/tools/perf-attribute.py" "$rule" boss "$S/dev/log" "$S/dev/guest" |
+    grep -q '^perf: SLOW boss ' || bad "an underrun outside transitions still fails $rule"
+done
 expect 0 "P3 memory: not measured - lowest available 488 MB over 12 runs" "memory over a part of the runs is not a pass" -- report
 # heat on both powers; first; a played run.
-logs "$S/dev" 0 500000 1
+logs "$S/dev" 21 500000 1
 : >"$S/dev/replays"
-expect 0 "heat boss 2: perf: END boss" "the chain on the charger" -- heat
+expect 0 "heat boss 2: perf: END boss" "P2 accepts exactly 99% on the charger" -- heat
 [ "$(wc -l <"$S/dev/replays")" -eq 6 ] || bad "heat made $(wc -l <"$S/dev/replays") replays, not 6"
 expect 0 "P2 heat: not measured - charger: hyrule 2 locked" "one chain is not both" -- report
 echo 0 >"$S/dev/charger"
 expect 1 "the charger was plugged or unplugged during kokiri 1" "a charger that changes ends the chain" -- heat
-logs "$S/dev" 0 490000 0
+logs "$S/dev" 21 490000 0
 /usr/bin/sleep 1.1   # a folder of a later second
-expect 0 "heat boss 2: perf: END boss" "the chain on battery" -- heat
+expect 0 "heat boss 2: perf: END boss" "P2 accepts exactly 99% on battery" -- heat
+expect 0 "boss 2 locked (top 99.00 %, bottom 100.00 % on time, 1+0 late by 2+" "P2 keeps the delay count" -- report
 : >"$S/dev/calls"
 logs "$S/dev" 0 500000 1; echo 1 >"$S/dev/charger"
 expect 0 "look at " "first" -- first
@@ -167,6 +170,9 @@ expect 0 "P3 memory: fail - heat-battery boss fell by 39 MB" "round 2 under roun
 back "$r/mem.txt"
 expect 0 'P6 played run: fail' "what the maintainer found" -- report --played "stutter at the bridge"
 logs "$S/dev" 25 500000 1
+n=$((n + 1))
+python3 "$here/tools/perf-attribute.py" --plus-p2 boss "$S/dev/log" "$S/dev/guest" |
+  grep -q '^perf: SLOW boss ' || bad "P2 rejects a panel below 99%"
 expect 0 "rate boss 3: perf: SLOW boss" "a slow rate is a result, not an error" -- rate
 expect 0 "P1 rate: fail - locked: kokiri 0 of 3, hyrule 0 of 3, boss 0 of 3" "nine runs that are not locked" -- report
 expect 0 "worst 60 s 98.61 %" "the worst minute" -- report
