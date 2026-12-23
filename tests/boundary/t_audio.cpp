@@ -448,6 +448,7 @@ void reserve() {
   CHECK(interp_audio(c) == InterpAudio::kReady);
   c.audio_written = 111;
   CHECK(interp_audio(c) == InterpAudio::kReady);
+  CHECK(interp_audio(c, 16) == InterpAudio::kLow);
   c.audio_read = 101;
   CHECK(interp_audio(c) == InterpAudio::kLow);
   c.audio_read = c.audio_written;
@@ -458,6 +459,10 @@ void reserve() {
 #ifdef BOSS_GAME
   for (uint32_t target = 18; target <= 26; target += 2) {
     set_audio_high_water(c, target);
+    c.audio_written = c.audio_read + 16;
+    CHECK(interp_audio(c, 16) == InterpAudio::kReady);
+    --c.audio_written;
+    CHECK(interp_audio(c, 16) == InterpAudio::kLow);
     c.audio_written = c.audio_read + target;
     CHECK(interp_audio(c) == InterpAudio::kReady);
     c.audio_written = c.audio_read + 11;
@@ -472,6 +477,7 @@ void reserve() {
   set_audio_high_water(c, kAudioRingFrames);  // temporary refill on resume
   c.audio_written += 16;
   CHECK(interp_audio(c) == InterpAudio::kInactive);
+  CHECK(interp_audio(c, 16) == InterpAudio::kInactive);
   ++c.audio_written;
   set_audio_high_water(c, 16);
   CHECK(interp_audio(c) == InterpAudio::kInactive);  // one extra block left after refill

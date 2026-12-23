@@ -346,8 +346,14 @@ The device ranks the variants using the same rules as the private host
 experiment. On the host, all 3,644 fixed states, layouts and fragment
 keys matched the private catalogue in order on 2026-12-23.
 
-The first 768 jobs keep their pipelines. Four workers build the full
-set to populate Mesa's cache. The application writes its own snapshot
+The first 768 jobs select the resident states. If another job uses the
+same shader pair and fixed state with the other vertex layout, keep
+that handle too. On the Plus the first 768 jobs selected 642 states.
+The other layout added 116 handles without consuming another state
+slot or adding a compile job. In the 2026-12-23 Kokiri replay, dropping
+the unpacked layout of job 480 (zero-based job 1360) had cost 231.7 ms
+during play. Four workers build the full set to populate Mesa's cache.
+The application writes its own snapshot
 before play and updates it with learned variants on exit. On subsequent
 starts the player rebuilds the list of jobs from the player's files,
 reuses cached SPIR-V and lets Mesa reuse the compiled driver work. A
@@ -398,7 +404,8 @@ The [queue][queue] changes execution order while preserving slot assignments.
 Workers read immutable stage data and each retained output has one writer.
 A transient handle has never been submitted. Destroying it leaves the driver
 an opportunity to reuse compiled data. Confirm that benefit on the target.
-The measured configuration keeps 768 jobs and warms 2,876 transient jobs.
+The original host experiment kept 768 jobs and warmed 2,876 transient
+jobs. The release player now keeps 884 and warms 2,760 on a fresh cache.
 Four workers run only during preparation. Compare one, two, three and four
 under the same memory and thermal constraints before choosing a count.
 
@@ -468,9 +475,13 @@ separately. A fast average can hide a burst of missed poses.
   stream runs at 48 kHz. Count inserted silence in output frames.
 - With at least 14 unread source blocks, the experimental guest can limit
   publication to two outstanding records. When audio runs low it can use
-  all three slots. This is separate from the eleven-block recovery guard
-  for optional poses. Reducing the guard or enlarging audio buffers gave
-  inconsistent results. More queued work can delay input.
+  all three slots. The Vulkan player at the 22-block target requires
+  16 unread blocks for an optional pose. Other configurations still
+  use eleven. In two Plus trials from frame 11601 of 20261221-232821,
+  this raised the fifth percentile of the reserve from eight to 14
+  blocks without increasing the fill target. See the [paired replays](
+  ../../tools/linux/vulkan/README.md#adaptive-poses-and-audio-reserve).
+  More queued work can delay input.
 - A free boundary slot allows direct recording. If busy, capture locally
   and copy at publication. Publish only after writing the header and payload.
   [Guest tracing][guest] found that the work between publication and the

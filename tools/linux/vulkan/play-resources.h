@@ -70,12 +70,13 @@ void play_material(int slot, State state, const int tex[3]) {
 
 // The generated list uses the same lookup as a live miss. A changed
 // shader gets a separate program id, even with identical fixed state.
-static VkPipeline *pipeline_slot(State state, int packed) {
+static VkPipeline *pipeline_slot(State state, int packed, int create) {
   int j = 0;
   while (j < resources.count &&
          memcmp(&resources.cache[j].state, &state, sizeof state))
     ++j;
   if (j == resources.count) {
+    if (!create) return NULL;
     TEST(j < MaxDraws);
     resources.cache[j].state = state;
     ++resources.count;
@@ -84,7 +85,7 @@ static VkPipeline *pipeline_slot(State state, int packed) {
 }
 
 static VkPipeline prepare_state(State state, int packed) {
-  VkPipeline *cached = pipeline_slot(state, packed);
+  VkPipeline *cached = pipeline_slot(state, packed, 1);
   play_cost(*cached ? PipelineHit : PipelineMiss, 0);
   if (!*cached) {
     if (getenv("VK_CAPTURE_RECIPES"))
@@ -177,15 +178,16 @@ static void prepare_boot(void) {
         play_progress(i + 1, total, 1);
         update = now();
       }
-      VkPipeline *slot = NULL;
-      if (i < resident || i >= built) {
-        slot = pipeline_slot(state, packed);
+      // Both layouts fit in one state entry. Keep the second handle when
+      // warming a variant of a resident state (Kokiri, 12-vulkan.md).
+      VkPipeline *slot = pipeline_slot(state, packed, i < resident || i >= built);
+      if (i >= built) {
         // A live draw may have learned a transient recipe last time.
         // Promote its queued job instead of compiling the variant twice.
         unsigned j = 0;
         for (; j < work; ++j) {
           if (jobs[j].packed == packed && !memcmp(&jobs[j].state, &state, sizeof state)) {
-            TEST(!jobs[j].slot && i >= built);
+            TEST(!jobs[j].slot || jobs[j].slot == slot);
             jobs[j].slot = slot;
             break;
           }
@@ -233,9 +235,12 @@ static void prepare_boot(void) {
     for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_join(workers[i], NULL));
   }
-  if (resident < built && queued)
+  if (resident < built && queued) {
+    unsigned transient = 0;
+    for (unsigned i = 0; i < work; ++i) transient += !jobs[i].slot;
     fprintf(stderr, "Vulkan: %u jobs, %u transient, %u learned\n",
-            work, work - resident - learned, learned);
+            work, transient, learned);
+  }
   free(jobs);
   play_progress(total, total, 0);
   start_learning();

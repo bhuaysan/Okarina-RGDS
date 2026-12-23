@@ -481,7 +481,28 @@ here.
       At adaptive 60 FPS the same startup went from 12.054 s of silence to zero
       with 181 s of preparation. Top frames 50 and 968 were still late. Check the
       guest delay at 945 and the late pictures at 50 and 289, reduce cold preparation
-      time and confirm longer routes with the release player.
+      time and check those windows across starts.
+    - [Nine full release replays](../tools/linux/vulkan/README.md#full-release-replays-with-one-cache)
+      on the Plus at adaptive 60 FPS (2026-12-23, 649e12e) completed with one
+      shared cache, empty at Kokiri. No queue timeouts. Kokiri, Hyrule and
+      Boss Rush reached 58.8 upper FPS. Six routes fell short. Of 1.992 s of
+      inserted silence, 1.564 s came from the ending.
+    - [Combined Plus check](../tools/linux/vulkan/README.md#combined-plus-check)
+      on 2026-12-23. Keep both layouts of a resident Vulkan state and reserve
+      texture storage before the first insert. Kokiri's three original
+      audio gaps disappeared. A 166.7 ms upper interval with 26.19 ms of
+      silence at 19658–19715 recurred as a shorter pause without audio loss.
+      Trace fences and KMS events around 19673–19674. Both panels flipped
+      late after timely queueing. Check the draw cost at 50 and 968 separately.
+      At 22 blocks the Vulkan player now needs 16 for an intermediate pose.
+      The fifth percentile of the reserve rose from eight to 14 blocks on
+      the short 232821 replay. The full route still reached only 55.15 FPS
+      and Ganondorf 57.61. Measure render work and the time waiting for the
+      next display at 11601–13600 before changing the reserve again.
+    - The Vulkan ending replay completed all 117590 records. The maintainer
+      has deferred work on the sepia reads and the inverted RGB shader near
+      frame 100678 as long as the ending still runs to completion. Keep the
+      full ending replay as a regression check.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

@@ -527,6 +527,13 @@ uint32_t boss_unread() {
 
 boundary::InterpAudio capture_interp_audio() {
   if (g_boundary.control == nullptr || !dsp_started()) return boundary::InterpAudio::kInactive;
+#ifdef BOSS_GAME
+  // Keep the 22-block Vulkan player's audio ahead of optional poses.
+  // The Plus replay from frame 11601 is documented in 12-vulkan.md.
+  static const bool player = getenv("OKARINA_VULKAN_PLAY") != nullptr;
+  if (player && boundary::load(g_boundary.control->audio_high_water) == 22)
+    return boundary::interp_audio(*g_boundary.control, 16);
+#endif
   return boundary::interp_audio(*g_boundary.control);
 }
 

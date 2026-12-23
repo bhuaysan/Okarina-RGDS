@@ -114,6 +114,160 @@ was seven refreshes late, with 1.8 ms parse and 0.3 ms draw. The same
 delay did not recur on the warm run. Frame 50 was still three refreshes
 late on both runs. These short tests cover startup and the first menus.
 
+### Full release replays with one cache
+
+On 2026-12-23 the Plus ran the packaged player from the tree committed
+as 649e12e (package 2e159aea8345). Each row started at boot with its
+own recording and initial save. Only Kokiri started without the Mesa
+cache and vulkan.bin. Every subsequent row used the accumulated caches
+in the order shown. Keep this distinction when comparing the earlier
+independent seeds. The player ran through BananaOS at 2× with fps=60,
+VK_PLAY_TRACE=1, --profile 1 --profile-off 15 --measure 2600 and the
+last frame index set to the recording's frame count minus one.
+Local logs and CSV files are under build/plus-runs/vkref649.
+
+Rates use the first and last KMS flip per panel, including transitions.
+Long intervals exceed 50.5 ms. Silence counts inserted samples at
+48 kHz. Available memory and thermal zone 0 were sampled about once a
+second, including preparation.
+
+| Input | Records | Prep s | FPS top / bottom | Long top / bottom | Max top ms | Silence ms | Min available MiB | Peak °C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kokiri | 20172 | 179.62 | 59.291 / 29.876 | 23 / 23 | 316.68 | 376.85 | 326.2 | 66.88 |
+| Hyrule | 14103 | 7.41 | 59.156 / 29.880 | 20 / 19 | 133.34 | 39.88 | 426.4 | 61.11 |
+| Ganondorf | 13184 | 5.06 | 57.303 / 29.822 | 24 / 24 | 133.34 | 0 | 387.1 | 63.33 |
+| Menu and songs | 21591 | 5.05 | 57.152 / 29.894 | 25 / 26 | 133.34 | 0 | 408.1 | 65.00 |
+| 20261222-020004 | 15392 | 5.17 | 56.138 / 29.828 | 31 / 33 | 116.72 | 0 | 423.7 | 66.88 |
+| 20261221-232353 | 14956 | 5.19 | 57.378 / 29.843 | 26 / 28 | 116.68 | 0 | 421.2 | 66.25 |
+| 20261221-232821 | 16907 | 5.15 | 55.358 / 29.856 | 27 / 28 | 116.69 | 0 | 424.9 | 67.50 |
+| Boss Rush | 123399 | 5.07 | 58.847 / 29.935 | 65 / 67 | 166.72 | 10.40 | 409.7 | 68.75 |
+| Ending | 117590 | 5.07 | 58.559 / 29.872 | 144 / 138 | 950.04 | 1564.42 | 365.0 | 69.38 |
+
+All 357294 records completed. Every run ended with END ok, zero guest
+and app queue timeouts, zero audio timeouts, no dropped audio blocks
+and no ALSA xruns. No sample showed cooling_device0 active. The upper
+rate over 5955.87 seconds of flip intervals was 58.287 FPS. These logs
+do not establish visual correctness or cover a cold start on every route.
+
+- Kokiri inserted silence in three windows. Records 2901–2949 included a
+  231.7 ms pipeline call and 150.5 ms of silence. Records 4585–4638 had
+  148.0 ms of silence with no pipeline creation. Hyrule's loss was at
+  790–850. The first eight runs had no live shader stage miss.
+- Ganondorf recorded 404 steps behind and 375 low audio signals without
+  CPU or queue pressure. The 232821 recording had 1097 and 1006. Check
+  the adaptive decisions separately from shader coverage.
+- The ending logged 494 prefix reads. The windows overlapping the sepia
+  sequence (90732–91723) contained 707.75 ms of silence without a pipeline
+  build. The two windows at 100633–100741 contained 831.54 ms. The sole
+  live stage miss took 576.06 ms to compile followed by 6.55 ms of SPIR-V
+  generation and 375.27 ms of pipeline creation. The remaining 25.13 ms
+  of silence fell in 77970–78028.
+- The final snapshot held 250 learned variants. 245 were transient
+  catalogue jobs. Four used known shaders and unpredicted fixed states
+  or layouts. The remaining fragment source matched the previous ending
+  snapshot byte for byte. It differs from catalogue key 76ddc33f74bb651f
+  by inversion of the RGB operand of texture 0. Check that variant on
+  a fresh cache before attributing the entire stall to compilation.
+
+### Adaptive poses and audio reserve
+
+On 2026-12-23 the Plus restored the guest, renderer, save and recorded
+input of 20261221-232821 at 11601. End at 13600, with the same 2× player
+and KMS trace as above. Local evidence is in build/plus-runs/pace649.
+Count completed flips after restore. The END counters include the
+records before the restore.
+
+Increasing the fill target alone did not help. At 22, 24 and 26 blocks,
+then in reverse order, upper FPS averaged 51.83, 51.20 and 51.34 per
+setting. No run inserted silence. Moving the publication threshold from
+14 to 18 gave 51.20 FPS. The rolling budget and guarded nine-block
+minimum gave 51.47 and 51.05. Keep the 22-block target, 40 ms ALSA buffer
+and 14-block publication threshold.
+
+In a second experiment, vary only the minimum reserve for an optional
+pose. Use a diagnostic guest retaining STEP samples until exit. Run
+11, 14, 16, 16, 14 and 11 in that order. FPS and longest upper interval
+cover the whole continuation. Sample unread blocks before each decision
+from 11901 onwards, 850 samples per trial after five seconds of recovery.
+Count all decisions, including those with a full queue.
+
+| Minimum | Upper FPS | Longest ms | Mean unread | Fifth percentile | Below 11 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 51.44 / 51.98 | 66.7 / 50.0 | 11.30 / 11.48 | 8 / 8 | 253 / 232 |
+| 14 | 51.53 / 50.60 | 50.0 / 33.5 | 14.40 / 14.15 | 12 / 11 | 7 / 8 |
+| 16 | 51.91 / 51.91 | 33.5 / 33.4 | 16.36 / 16.39 | 14 / 14 | 1 / 1 |
+
+No trial inserted silence or logged an xrun or queue timeout. At 16
+blocks the fifth percentile gained about 29 ms of audio. The reserve
+can absorb a longer delay before the next DSP write. The short trials
+do not establish a sustained FPS gain or measure speaker latency.
+
+### Kokiri layout variants
+
+Match the learned state, shader pair and vertex layout against the
+ordered catalogue. The old snapshot learned 15 jobs with another layout
+already resident, including four in Kokiri. The 231.7 ms call near 2948
+was job 1360, the unpacked partner of job 480 (zero based). Keep both
+when the second job already has a slot. The cold run kpair kept 884
+handles in 642 slots and warmed 2760 transient jobs. Preparation took
+185.50 s against 179.62 s. Minimum available RAM was 336.9 MiB against
+326.2 MiB. These are single runs with different system cache histories.
+
+With just that change, the full cold replay learned 38 variants instead
+of 42. None was the other layout of a resident state. The longest upper
+interval fell from 316.7 to 116.7 ms and inserted silence from 376.85 ms
+to zero. Upper FPS stayed at 59.29 with 23 intervals above 50.5 ms.
+The app interval around 2948 fell from 326.3 to 86.1 ms. The windows
+near 945 and 4641 also improved without a comparable pipeline call.
+Only the shader caches were reset. File cache effects remain possible.
+
+The warm trace showed another cost at 4641. The guest had published
+the record 0.06 ms before the app received it. Parsing took 7.2 ms
+and drawing 59.5 ms. There were 29 texture decodes, 16 uploads and
+no pipeline creation between receipt and display. A growing vector
+could copy all prior texture pixels on that path. Reserve the existing
+64 MiB limit as address space before the first insert. This leaves
+the eviction threshold and byte comparisons unchanged.
+
+Replay from boot to 4920 with --profile-off 5 to keep LATE timings.
+With warm shader caches, the draw time at 4641 fell from 64.5 ms
+(kctl) to 24.3 ms (pctl), and receipt to display from 77.7 to 45.6 ms.
+Draw times at 50, 968 and 2948 went from 57.8, 35.9 and 40.0 ms to
+52.3, 35.2 and 39.0 ms. The full cold pfull run with the original
+eleven-block guard took 26.3 ms to draw at 4641. It reached 59.48 upper
+FPS with 19 long upper intervals and no inserted silence. The first
+scene still had a 133.3 ms gap.
+
+### Combined Plus check
+
+The Vulkan binaries in local package 36d8e5a901cd ran in an isolated
+replay folder with the same tracing flags as 649e12e. Start empty at
+Kokiri and share caches down the table. The other routes started with
+different learned sets than in the nine-route run. Each row covers
+one complete replay. Small differences in rates can be run variation.
+
+| Route | Prep s | Upper FPS before / after | Lower FPS | Long upper before / after | Max upper ms before / after | Silence ms before / after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kokiri | 187.70 | 59.291 / 59.412 | 29.900 | 23 / 22 | 316.68 / 166.67 | 376.85 / 26.19 |
+| 20261221-232821 | 5.11 | 55.358 / 55.149 | 29.871 | 27 / 27 | 116.69 / 116.76 | 0 / 0 |
+| Ganondorf | 6.00 | 57.303 / 57.608 | 29.835 | 24 / 27 | 133.34 / 116.69 | 0 / 0 |
+
+All three completed without queue or audio timeouts, dropped blocks
+or ALSA xruns. The original three Kokiri windows now had zero inserted
+silence and app intervals of 89.4, 96.7 and 84.4 ms. The three
+underruns were at 19658–19715. Two consecutive fence samples were
+165.2 ms apart and took under 0.03 ms each. No pipeline was built
+there. The gap between samples alone does not identify the cause.
+
+A full warm repeat with --profile-off 5 reached 59.392 upper FPS with
+23 long intervals, a 116.7 ms maximum and no inserted silence. The
+19656–19715 window still had a 110.1 ms app interval. Both panels
+missed the requested refresh despite timely queueing. The LATE trace
+classified upper frame 19674 (five refreshes late) and lower frame
+19673 (six late) as flip delays. Upper parse and draw took 5.03 and
+0.87 ms. Check submission fences, KMS commit and event times together
+before assigning the delay to the GPU or display driver.
+
 ### Savestates on the Plus, 2026-12-23
 
 Replay `20261213-165552-kokiri` with `VK_CHECK_IMAGES=1`, no guest

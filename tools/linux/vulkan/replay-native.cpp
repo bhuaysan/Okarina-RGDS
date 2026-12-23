@@ -215,7 +215,11 @@ static std::vector<Source> sources;
 static std::vector<uint8_t> play_pixels;
 static int add_image(Texture t, const std::vector<uint8_t> &rgba) {
   auto &s = *buffers->frame;
-  TEST(s.textures < MaxTextures && play_pixels.size() + rgba.size() <= 64u << 20);
+  constexpr size_t limit = 64u << 20;
+  TEST(s.textures < MaxTextures && play_pixels.size() + rgba.size() <= limit);
+  // Reserve address space once. Growing the vector during a scene change
+  // would copy every previous texture while the next frame waits.
+  if (play_pixels.empty()) play_pixels.reserve(limit);
   t.offset = int(play_pixels.size());
   play_pixels.insert(play_pixels.end(), rgba.begin(), rgba.end());
   buffers->textures = play_pixels.data();

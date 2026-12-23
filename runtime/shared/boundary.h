@@ -1010,13 +1010,13 @@ inline void set_audio_high_water(Control& c, uint32_t mark) {
 
 // Guest side, before drawing a picture in between. In the RG DS Plus boss replay (2026-12-21)
 // the ring fell from 14 to 10 unread blocks in one step and ran dry three steps later. Ten
-// blocks leave about 49 ms of sound. Judge the reserve only at the tested fill target of 16,
+// blocks leave about 49 ms of sound. Judge the reserve only at tested fill targets,
 // after playback starts and any extra sound from a resume refill has drained.
 enum class InterpAudio { kInactive, kLow, kReady };
 
-inline InterpAudio interp_audio(const Control& c) {
+inline InterpAudio interp_audio(const Control& c, uint32_t minimum = 11) {
 #ifdef BOSS_GAME
-  // Test larger DSP reserves with the same eleven-block recovery floor.
+  // The interpolation threshold is independent of the DSP fill target.
   // Keep the 32-block resume refill outside the experiment.
   const uint32_t target = load(c.audio_high_water);
   if (!c.audio_consumer ||
@@ -1030,7 +1030,7 @@ inline InterpAudio interp_audio(const Control& c) {
   const uint32_t read = load(c.audio_read);
   const uint32_t unread = load(c.audio_written) - read;
   if (read == 0 || unread > target) return InterpAudio::kInactive;
-  return unread <= 10 ? InterpAudio::kLow : InterpAudio::kReady;
+  return unread < minimum ? InterpAudio::kLow : InterpAudio::kReady;
 }
 
 // The app: copies up to `max` unread audio frames (2 x kAudioFrameSamples s16 each, left, right)
