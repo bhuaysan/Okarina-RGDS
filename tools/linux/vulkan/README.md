@@ -268,6 +268,78 @@ classified upper frame 19674 (five refreshes late) and lower frame
 0.87 ms. Check submission fences, KMS commit and event times together
 before assigning the delay to the GPU or display driver.
 
+### Kokiri at the save
+
+On 2026-12-23 the Plus reproduced the pause with the combined player
+(`496f1d8`) and `VK_PLAY_TRACE=1`. Restore [a Vulkan state](../../../docs/savestate.md#replaying-recorded-input-from-a-savestate-on-the-plus)
+at 19120 of `20261213-165552-kokiri` and run through 20171. The guest
+opens save01.bin at 19675, about nine seconds after restore. Keep
+Vulkan 2×, adaptive 60 FPS, the 22-block target and 16-block minimum,
+`--profile 1 --profile-off 5 --measure 2600` and a fresh copy of the
+state's save files per trial. Local evidence is in `build/plus-runs/flip19674`.
+
+The diagnostic build buffered additional timestamps in memory until
+exit. In `ram2` the previous upper flip (ID 531) reached the handler
+0.059 ms after its KMS timestamp. The handler then spent **91.133 ms**
+in the synchronous write of that flip's trace line while holding the
+lock for both panels. The surrounding Vulkan fence waits took 0.025
+and 0.020 ms. The next two pictures were already waiting in the app.
+Times below are monotonic milliseconds relative to flip 531.
+
+| Panel and queued ID | Ready | Submit due | Page flip call | KMS timestamp | Handler entry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upper 532 | −7.604 | 8.328 | 91.232–91.322 | 100.018 | 100.179 |
+| Lower 274 | −6.963 | 21.138 | 91.329–91.350 | 96.134 | 96.182 |
+
+Both submissions missed their deadlines before entering the driver.
+The app now queues `VK_FLIP` and live `VK_COST` lines in the existing
+log ring. The preparation workers still write directly before the
+preparation marker. The trace format, rendering, KMS scheduling and
+audio settings are unchanged. Without tracing the original player
+had a 17.0 ms maximum app interval at the save in `plain1`.
+
+The table gives whole short replay rates and counts of intervals
+over 50.5 ms, then the worst KMS intervals and inserted silence in
+the second containing 19674. Each pair is upper / lower. The first
+row reproduced the fault before the A, B, B, A comparison.
+
+| Run | Trace writer | FPS | Long intervals | Save max ms | Silence ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| baseline | caller | 57.722 / 29.686 | 3 / 3 | 200.01 / 200.01 | 81.56 |
+| a1 | caller | 58.796 / 29.828 | 2 / 2 | 16.74 / 33.43 | 0 |
+| b1 | log thread | 58.910 / 29.856 | 2 / 2 | 16.72 / 33.40 | 0 |
+| b2 | log thread | 58.854 / 29.856 | 2 / 2 | 16.74 / 33.40 | 0 |
+| a2 | caller | 57.833 / 29.714 | 3 / 3 | 166.69 / 183.34 | 66.23 |
+
+The one-second windows began at 19667–19669 and ended at 19722–19729.
+Both following seconds stayed below 17 ms upper and 34 ms lower in
+all five runs. The other two long intervals on each panel fell in
+second six, before the save. Each binary restored its own warmed
+snapshot (72 learned pipelines in A, 11 in B) with a shared warm
+Mesa cache. Neither built a pipeline during these short replays.
+The CPU limit stayed at 1992 MHz, peak temperature was 57.22 °C and
+neither cooling device activated. All 1052 records ran in each trial
+with consecutive flip IDs, no log drops, queue timeouts or ALSA xruns.
+
+For confirmation, compare `pace649/finalk` with `flip19674/fullcold`
+from boot, both caches empty, `--profile-off 15` and tracing on. Each
+processed 20172 records and built 38 pipelines during play, none in
+the save window. The windows cover 19658–19715 and 19666–19727.
+
+| Cold run | FPS | Long intervals | Route max ms | Save max ms | Silence ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Caller | 59.412 / 29.900 | 22 / 23 | 166.674 / 183.315 | 166.674 / 183.315 | 26.19 |
+| Log thread | 59.392 / 29.906 | 22 / 25 | 116.645 / 116.687 | 16.705 / 33.373 | 0 |
+
+The save window now had 60 upper and 30 lower pictures on time.
+The new run had one more long lower interval in each cluster near
+11195, 19055 and 19424, and one more upper interval near 19424.
+One cold run per build cannot establish a change in overall rate or
+in those clusters. In `fullcold` the CPU throttled during the 180.17 s
+preparation and returned to a 1992 MHz limit before play. The earlier
+run has no matching temperature log. Neither run lost trace lines,
+timed out, dropped audio blocks or reported an ALSA xrun.
+
 ### Savestates on the Plus, 2026-12-23
 
 Replay `20261213-165552-kokiri` with `VK_CHECK_IMAGES=1`, no guest

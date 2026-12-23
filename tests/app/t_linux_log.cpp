@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "app_log.h"
+#include "kms.h"
 #include "log_ring.h"
 
 namespace {
@@ -44,7 +45,7 @@ struct Result {
 };
 
 // Runs `child` in a process whose log goes into a pipe of one page, read `late_ms` after its go().
-Result run(void (*child)(), int late_ms = 0) {
+Result run(void (*child)(), int late_ms = 0, bool trace = false) {
   int log[2], ready[2];
   if (pipe(log) != 0 || pipe(ready) != 0) abort();
   fcntl(log[1], F_SETPIPE_SZ, 4096);
@@ -55,6 +56,9 @@ Result run(void (*child)(), int late_ms = 0) {
     setrlimit(RLIMIT_CORE, &none);
     close(log[0]), close(ready[0]);
     g_go = ready[1];
+    if (trace) {
+      if (dup2(log[1], STDERR_FILENO) < 0 || setenv("VK_PLAY_TRACE", "1", 1)) _exit(98);
+    }
     if (!log_ring::start(log[1])) _exit(99);
     child();
     exit(0);
@@ -161,6 +165,41 @@ void check_overflow() {
   CHECK(!r.lines.empty() && r.lines.back() == "line 20000", "the last line");
 }
 
+// The Plus handles a flip with the lock for both panels held. The trace
+// must let the handler finish even when the log's destination is full.
+void check_flip_trace() {
+  const Result r = run([] {
+    const int size = fcntl(STDERR_FILENO, F_GETPIPE_SZ);
+    if (size <= 0) _exit(1);
+    std::string page(size, 'x');
+    page.back() = '\n';
+    if (write(STDERR_FILENO, page.data(), page.size()) != size) _exit(1);
+    void* event = nullptr;
+    kms::Ops ops{};
+    ops.ctx = &event;
+    ops.surface_create = [](void* p, uint32_t, uint32_t, uint32_t) { return p; };
+    ops.surface_destroy = [](void*, void*) {};
+    ops.lock_front = [](void* p, void*) { return p; };
+    ops.release = [](void*, void*, void*) {};
+    ops.framebuffer = [](void*, void*, uint32_t*) { return 0; };
+    ops.set_crtc = [](void*, const kms::Panel&, uint32_t) { return 0; };
+    ops.page_flip = [](void* p, uint32_t, uint32_t, void* data) {
+      *static_cast<void**>(p) = data;
+      return 0;
+    };
+    kms::Screens s;
+    kms::Panel panels[2]{};
+    s.open(ops, panels, kms::Screens::kFlipEach);
+    s.surface(0, 1);
+    if (!s.present(0) || !s.present(0) || !event) _exit(2);
+    kms::Screens::flipped(event, 1, 23, 1);
+    s.release(0);
+    go();
+  }, 0, true);
+  CHECK(r.went && exited(r) && !r.lines.empty() && r.lines.back() == "VK_FLIP 0 1000023000 2",
+        "flip with a blocked log: went %d status %x, %zu lines", r.went, r.status, r.lines.size());
+}
+
 // A full ring still takes the run's verdict.
 void check_end_line() {
   const Result r = run([] {
@@ -236,6 +275,7 @@ int main() {
   check_threads(kEach, false);
   check_threads(50000, true);
   check_overflow();
+  check_flip_trace();
   check_end_line();
   check_signal<SIGTERM>();
   check_signal<SIGSEGV>();

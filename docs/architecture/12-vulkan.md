@@ -547,13 +547,18 @@ import re, sys
 from pathlib import Path
 
 text = Path(sys.argv[1]).read_text(errors="replace")
+if "lines dropped here" in text:
+    raise SystemExit("Incomplete trace")
 boot, live = text.split("states prepared in ")
 end = re.search(r"END ok: frames read (\d+), published (\d+), done (\d+)", live)
 if not end or len(set(end.groups())) != 1:
     raise SystemExit("Incomplete replay")
-print("records", end[1], "preparation ms", live.split()[0])
+print("end counter", end[1], "preparation ms", live.split()[0])
 for panel in (0, 1):
-    stamps = [int(x) for x in re.findall(rf"VK_FLIP {panel} (\d+) ", live)]
+    flips = re.findall(rf"^VK_FLIP {panel} (\d+) (\d+)$", live, re.M)
+    if any(int(frame) != i for i, (_, frame) in enumerate(flips, start=2)):
+        raise SystemExit("Missing or unordered flips after the initial mode set")
+    stamps = [int(x) for x, _ in flips]
     gaps = [b - a for a, b in zip(stamps, stamps[1:])]
     if not gaps or min(gaps) <= 0:
         raise SystemExit("Missing or unordered panel timestamps")
@@ -565,10 +570,19 @@ print("stage misses", live.count(" stage_miss "), "pipeline calls", len(calls),
 PY
 ```
 
-Check the record count against the intended input even if all three counters
-agree. `VK_FLIP` reports nanoseconds. `VK_COST` reports monotonic end time and
+Check the counters against the intended input even if all three agree.
+After a restore they include the skipped prefix. Use `renderer: frames`
+for the number of records processed in that run. `VK_FLIP` reports
+nanoseconds. `VK_COST` reports monotonic end time and
 elapsed time in milliseconds. Use `WINDOW`, `LEDGER` and `END` for the
 remaining checks. An enclosing window can include unrelated work.
+
+The flip time comes from the kernel. A gap between flips can start
+in the handler of the **previous** event. In [Kokiri on the Plus](
+../../tools/linux/vulkan/README.md#kokiri-at-the-save) a trace write
+held the lock for both panels across several refreshes. During play both
+traces now use the app's log thread. Reject an incomplete trace if
+the ring reports dropped lines or a panel skips a queued ID.
 
 ## Diagnose a regression
 

@@ -249,7 +249,8 @@ target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 # okarina-linux's log, its ring and its thread (tests/app/t_linux_log.cpp), as build/app/t_linux_log.
-add_executable(app_t_linux_log tests/app/t_linux_log.cpp app/linux/log_ring.cpp)
+add_executable(app_t_linux_log tests/app/t_linux_log.cpp app/linux/log_ring.cpp app/linux/kms.cpp)
+target_compile_definitions(app_t_linux_log PRIVATE PLUS_VULKAN)
 target_include_directories(app_t_linux_log PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_log PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_linux_log PRIVATE pthread)

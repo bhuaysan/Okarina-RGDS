@@ -48,6 +48,7 @@ enum PlayCost { SourceCost, ConvertCost, CompileCost, SpirvCost, ModuleCost,
                 PipelineCost, DecodeCost, UploadCost, UploadWait, FenceWait,
                 StageHit, StageMiss, PipelineHit, PipelineMiss, CostCount };
 double play_clock(void);
+void play_trace_live(void);
 void play_cost(enum PlayCost cost, double start);
 #define PLAY_START(var) double var = play_clock()
 #define PLAY_END(cost, var) play_cost(cost, var)

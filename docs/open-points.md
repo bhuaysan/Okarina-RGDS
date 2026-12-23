@@ -492,8 +492,13 @@ here.
       texture storage before the first insert. Kokiri's three original
       audio gaps disappeared. A 166.7 ms upper interval with 26.19 ms of
       silence at 19658–19715 recurred as a shorter pause without audio loss.
-      Trace fences and KMS events around 19673–19674. Both panels flipped
-      late after timely queueing. Check the draw cost at 50 and 968 separately.
+      [Kokiri at the save](../tools/linux/vulkan/README.md#kokiri-at-the-save)
+      on 2026-12-23 showed a 91.13 ms trace write in the preceding flip
+      handler. The log thread now writes both live Vulkan traces. Two
+      short repeats and a cold full replay had no long interval or
+      silence at the save. This affects traced play only. The cold run
+      still had 22 long upper and 25 long lower intervals elsewhere.
+      Check the draw cost at 50 and 968 separately.
       At 22 blocks the Vulkan player now needs 16 for an intermediate pose.
       The fifth percentile of the reserve rose from eight to 14 blocks on
       the short 232821 replay. The full route still reached only 55.15 FPS

@@ -1,6 +1,7 @@
 // Adapt the PICA translator's GLSL at first use. Unlike the benchmark's
 // specializations, every uniform and branch remains live during play.
 #include "native.h"
+#include "app_log.h"
 #include "play-glsl.h"
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
@@ -10,6 +11,11 @@
 
 // One line per sample, including pipeline workers during preparation.
 static bool tracing = getenv("VK_PLAY_TRACE") != nullptr;
+// Keep the preparation burst out of the bounded log ring and before the
+// "states prepared" marker. All workers have joined by the start of play.
+static bool live_trace;
+void play_trace_live() { live_trace = true; }
+
 double play_clock() {
   if (!tracing) return 0;
   timespec t;
@@ -24,7 +30,11 @@ void play_cost(PlayCost cost, double start) {
     "stage_miss", "pipeline_hit", "pipeline_miss"};
   static_assert(sizeof names / sizeof *names == CostCount);
   double end = play_clock();
-  fprintf(stderr, "VK_COST %.3f %s %.3f\n", end, names[cost], start ? end - start : 0.);
+  double elapsed = start ? end - start : 0.;
+  if (live_trace)
+    LOG("VK_COST %.3f %s %.3f", end, names[cost], elapsed);
+  else
+    fprintf(stderr, "VK_COST %.3f %s %.3f\n", end, names[cost], elapsed);
 }
 
 namespace {

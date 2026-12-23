@@ -117,6 +117,9 @@ void load_panels(PanelState &state, const uint8_t *address[2][ScreenSlots]) {
 #endif
 
 static void play_game(ReplayBuffers *b) {
+#ifdef PLUS_VULKAN
+  play_trace_live();
+#endif
   configure(b);
   if (getenv("STAGE_MESH")) {
     TEST(!mixed && !refit);

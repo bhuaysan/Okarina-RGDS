@@ -322,9 +322,9 @@ void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
   }
 #ifdef PLUS_VULKAN
   static const bool trace = std::getenv("VK_PLAY_TRACE") != nullptr;
+  // Both panels need this lock. Leave card writes to the log thread.
   if (trace)
-    fprintf(stderr, "VK_FLIP %d %lld %llu\n", st->index, (long long)t,
-            (unsigned long long)st->queued_id);
+    LOG("VK_FLIP %d %lld %llu", st->index, (long long)t, (unsigned long long)st->queued_id);
 #endif
   o->record(*st, st->queued_id, t);
   st->grid = t;
