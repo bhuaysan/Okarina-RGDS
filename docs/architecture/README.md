@@ -24,6 +24,10 @@ Each chapter ends with a list of its sources in this repository. The terms have 
 | [10 Method](10-method.md) | The clean room, the oracle, the STOP line, reference frames, tests and measurement rules. |
 | [11 Limits and risks](11-limits-and-risks.md) | What the port does differently from a 3DS, and what can break it. |
 
+For a standalone case study, see [How a Vulkan renderer got close to 60 FPS](../vulkan-frame-pacing.md).
+It follows a missed refresh from the display back to the simulation and shows
+how to repeat the measurements in another engine.
+
 ## Before you read
 
 - The port supports one game version: USA, Rev 1. Addresses in these chapters are addresses of
