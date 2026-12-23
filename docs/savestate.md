@@ -220,6 +220,31 @@ size, one with a stop or a partial word count no list leaves, a screen or a page
 memory, bytes after END. `pica-replay digest <capture-dir> --save <frame> <file>` writes it from
 a recording, `--load <file>` replays a recording made after a load from it.
 
+### Vulkan panels on the RG DS Plus
+
+The Plus Vulkan player reads version 1 and writes renderer version 2. The
+guest format is unchanged. GLES refuses version 2 at the version check.
+The current Vulkan passes clear depth on entry. Only the direct colour
+attachments persist between records. Changing the load operations or
+allowing a depth read across records would require another format review.
+
+Version 2 adds one record of type 5 after SCREENS and before END. All
+metadata fields are little-endian u32. The three counts give upper slots,
+lower slots and outstanding VRAM ranges. Slots follow in allocation order,
+upper first. Each holds a guest framebuffer address, a crop flag and the
+full RGBA8 image in attachment order (480×800 upper, 480×640 lower).
+This includes buffers FBINFO can select later. Each range holds a colour
+base, width, unknown-alpha flag, first byte, exclusive end, screen and
+slot plus one. Zero in the last field preserves the recycled-image STOP.
+Ranges are sorted and disjoint. The selected addresses must exist.
+
+Saving waits for the last submission, then reads each image through its
+GLES import. A live load request reads the entire file without submitting
+GPU work. After acceptance the player keeps the Vulkan device and compiled
+pipelines, clears the previous guest's resource bindings and uploads the
+images one at a time through the initial-screen staging buffer. It binds
+guest addresses to the new session's memory. The shader cache is optional.
+
 ## Over the boundary (`runtime/shared/boundary.h`, "Savestates", in the layout since version 8)
 
 - A save with `--boundary` (`--state-save-at` or the app's request) asks the app for the

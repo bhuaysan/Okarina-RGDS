@@ -799,7 +799,7 @@ void submit_screens(int dst[2], int shown[2], const uint8_t *initial[2]) {
     }
   }
   if (initial[0] || initial[1]) {
-    initial_screen(live, shown, initial);
+    initial_screen(live, shown, initial, 0);
     list[n++] = live->cmd[0];
   }
   VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -809,6 +809,16 @@ void submit_screens(int dst[2], int shown[2], const uint8_t *initial[2]) {
   screens.recorded[0] = screens.recorded[1] = VK_NULL_HANDLE;
   sent = -1;
 }
+
+#ifdef PLUS_VULKAN
+void restore_panel(int screen, int slot, const uint8_t *rgba) {
+  const uint8_t *pixels[2] = {NULL, NULL};
+  int slots[2] = {slot, slot};
+  pixels[screen] = rgba;
+  initial_screen(live, slots, pixels, 1);
+  submit(0); // Wait before reusing the staging area for another slot.
+}
+#endif
 
 // Only verification reads the two completed Vulkan output images. Return
 // each to its sampling layout so a held screen can be inspected again.

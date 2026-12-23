@@ -2407,13 +2407,6 @@ void state_step(Run& r, boundary::Control& c) {
   const int slot = request.slot;
   if (!want) return;
   const char* what = want == boundary::kStateSave ? "save" : "load";
-#ifdef PLUS_VULKAN
-  // Vulkan attachments are not part of the GLES renderer snapshot.
-  if (getenv("DUAL_SCREEN")) {
-    toast("Vulkan: use in-game saves.");
-    return note("state %s refused: Vulkan renderer snapshots unavailable", what);
-  }
-#endif
   if (r.state_req != 0) {
     toast("%s refused. Loading.", want == boundary::kStateSave ? "Save" : "Load");
     return note("%s refused: the last request is not answered yet", what);
@@ -4527,6 +4520,11 @@ void* run(void*) {
   // and session, as pica-live's restart does. Each run has its own END line.
   char from[1300] = "";
   if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/%s", g_opt.states, g_opt.state);
+  // Keep the Vulkan device and compiled pipelines across loads. Only
+  // per-guest bindings and the display clock belong to the old timeline.
+#ifdef PLUS_VULKAN
+  auto runs = [&] {
+#endif
   for (;;) {
     // A load keeps the EGL surfaces but starts a new guest timeline. Reusing the
     // last queued frame would turn a rewind into a huge unsigned VBlank distance.
@@ -4536,7 +4534,10 @@ void* run(void*) {
     Screen screen[2];
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
-#ifdef BOSS_GAME
+#ifdef PLUS_VULKAN
+    boss::reset_game();
+    play(r, display, context, screen, program, vao, gpu_timer, clock);
+#elif defined(BOSS_GAME)
     auto game = [&] { play(r, display, context, screen, program, vao, gpu_timer, clock); };
     boss::with_game([](void* arg) { (*static_cast<decltype(game)*>(arg))(); }, &game);
     fprintf(stderr, "KEEP_CHANGED %d\nFIXED_SPACING %d\n", clock.keep_changed, clock.fixed_spacing);
@@ -4582,6 +4583,10 @@ void* run(void*) {
     }
     note("loading %s: a new guest and renderer start from it", from);
   }
+#ifdef PLUS_VULKAN
+  };
+  boss::with_game([](void* arg) { (*static_cast<decltype(runs)*>(arg))(); }, &runs);
+#endif
   // The last frame stays on both screens until the activity ends.
   return nullptr;
 }

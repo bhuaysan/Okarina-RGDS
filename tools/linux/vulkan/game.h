@@ -29,6 +29,9 @@ void main() {
   colour = vec4(texture(image, tc).rgb, 1.0);
 }
 )";
+#ifdef PLUS_VULKAN
+void reset_game();
+#endif
 void with_game(void (*play)(void *), void *arg);
 int game_frame(Session *session, const uint8_t *record, uint32_t size,
                uint32_t k);

@@ -207,7 +207,7 @@ static void record_transfer(DrawContext *ctx, int i, int slot) {
 // Before the first transfer to an address, expand its saved BGR8 at the
 // same nearest 2x scale as the other screens. No replay reference is used.
 static void initial_screen(DrawContext *ctx, int slot[2],
-                           const uint8_t *initial[2]) {
+                           const uint8_t *initial[2], int rgba) {
   VkCommandBuffer c = ctx->cmd[0];
   VkCommandBufferBeginInfo begin = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -220,15 +220,20 @@ static void initial_screen(DrawContext *ctx, int slot[2],
     int h = i ? BottomHeight : Height;
     unsigned offset = i * Width * Height * 4;
     uint8_t *out = (uint8_t *)ctx->pixels + offset;
-    for (int y = 0; y < h; ++y)
-      for (int x = 0; x < Width; ++x) {
-        const int row = direct_panel ? h - 1 - y : y;
-        const uint8_t *p = bgr + 3 * ((row / 2) * (Width / 2) + x / 2);
-        *out++ = p[2];
-        *out++ = p[1];
-        *out++ = p[0];
-        *out++ = 255;
-      }
+    if (rgba) {
+      // A Vulkan savestate already holds every sample in attachment order.
+      memcpy(out, initial[i], Width * h * 4);
+    } else {
+      for (int y = 0; y < h; ++y)
+        for (int x = 0; x < Width; ++x) {
+          const int row = direct_panel ? h - 1 - y : y;
+          const uint8_t *p = bgr + 3 * ((row / 2) * (Width / 2) + x / 2);
+          *out++ = p[2];
+          *out++ = p[1];
+          *out++ = p[0];
+          *out++ = 255;
+        }
+    }
     Image im = screens.output[i][slot[i]];
     if (panel_export)
       ownership(c, im.image, ctx->family, 1);

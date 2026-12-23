@@ -4,7 +4,7 @@
 #ifdef BOSS_GAME
 #include "game.h"
 #ifdef PLUS_VULKAN
-#include "readback.h"
+#include "panel-state.h"
 #endif
 #include <sched.h>
 #endif
@@ -1258,7 +1258,7 @@ static GLuint import_color(ReplayBuffers &b, int height = Height) {
   return texture;
 }
 
-static void read_pixels(GLuint texture, uint32_t w, uint32_t h,
+static bool try_read_pixels(GLuint texture, uint32_t w, uint32_t h,
                         std::vector<uint8_t> &rgb) {
   GLint old;
   GLuint fb;
@@ -1267,12 +1267,16 @@ static void read_pixels(GLuint texture, uint32_t w, uint32_t h,
   glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
   glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                          GL_TEXTURE_2D, texture, 0);
-  TEST(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
-       GL_FRAMEBUFFER_COMPLETE);
-  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
+  bool ok = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok) glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
   glBindFramebuffer(GL_READ_FRAMEBUFFER, old);
   glDeleteFramebuffers(1, &fb);
-  TEST(!glGetError());
+  return glGetError() == GL_NO_ERROR && ok;
+}
+
+static void read_pixels(GLuint texture, uint32_t w, uint32_t h,
+                        std::vector<uint8_t> &rgb) {
+  TEST(try_read_pixels(texture, w, h, rgb));
 }
 
 static void wait_on_gpu(int fd) {

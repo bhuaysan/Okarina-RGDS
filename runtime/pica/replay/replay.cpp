@@ -44,6 +44,9 @@
 #include "profile.h"
 #include "targets.h"
 #include "transfer.h"
+#ifdef PLUS_VULKAN
+#include "panel-state.h"
+#endif
 
 namespace {
 
@@ -824,6 +827,9 @@ namespace {
 // little-endian, the last one END.
 constexpr char kStateMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'R', 'N'};
 constexpr uint32_t kStateVersion = 1;
+#ifdef PLUS_VULKAN
+constexpr uint32_t kPanelVersion = 2;
+#endif
 constexpr uint32_t kStateEnd = 0, kStateGpu = 1, kStateScreens = 2, kStateVram = 3, kStateLinear = 4;
 constexpr uint32_t kStatePage = 0x1000;
 
@@ -881,15 +887,36 @@ bool put_session(Session* session, FILE* f) {
   uint8_t* gpu = static_cast<uint8_t*>(calloc(gpu_bytes, 1));
   bool ok = gpu != nullptr;
   if (ok) s.gpu.save_state(gpu);
-  const uint32_t head[2] = {kStateVersion, session->next};
+  uint32_t head[2] = {kStateVersion, session->next};
   const uint32_t screens[4] = {s.screen[0] != nullptr ? 1u : 0u, s.screen_addr[0],
                                s.screen[1] != nullptr ? 1u : 0u, s.screen_addr[1]};
   const uint32_t gpu_head[2] = {kStateGpu, gpu_bytes}, screens_head[2] = {kStateScreens, 16},
                  end[2] = {kStateEnd, 0};
+#ifdef PLUS_VULKAN
+  boss::PanelState panels;
+  if (boss::dual) {
+    head[0] = kPanelVersion;
+    boss::describe_panels(panels);
+    for (int i = 0; i < 2; ++i)
+      for (unsigned j = 0; j < panels.count[i]; ++j) {
+        const uintptr_t p = uintptr_t(boss::panel_address(i, j));
+        const uint32_t n = kRowPixels * 3 * kRows[i];
+        if (p - uintptr_t(s.vram) <= kVramSize - n)
+          panels.address[i][j] = kVramBase + (p - uintptr_t(s.vram));
+        else if (p - uintptr_t(s.linear) <= kLinearSize - n)
+          panels.address[i][j] = kLinearBase + (p - uintptr_t(s.linear));
+        else ok = false;
+      }
+    ok = ok && panels.valid(screens);
+  }
+#endif
   ok = ok && fwrite(kStateMagic, 1, 8, f) == 8 && fwrite(head, 4, 2, f) == 2 &&
        fwrite(gpu_head, 4, 2, f) == 2 && fwrite(gpu, 1, gpu_bytes, f) == gpu_bytes &&
        fwrite(screens_head, 4, 2, f) == 2 && fwrite(screens, 4, 4, f) == 4 &&
        put_pages(f, kStateVram, s.vram, kVramSize) && put_pages(f, kStateLinear, s.linear, kLinearSize) &&
+#ifdef PLUS_VULKAN
+       (!boss::dual || boss::write_panels(f, panels)) &&
+#endif
        fwrite(end, 4, 2, f) == 2;
   free(gpu);
   return fflush(f) == 0 && ok;
@@ -939,7 +966,17 @@ static bool read_session(const char* path, uint32_t* frame, Session* session) {
   char magic[8];
   uint32_t head[2] = {};
   if (why == nullptr && (fread(magic, 1, 8, f) != 8 || fread(head, 4, 2, f) != 2 ||
-                         memcmp(magic, kStateMagic, 8) != 0 || head[0] != kStateVersion))
+                         memcmp(magic, kStateMagic, 8) != 0))
+    why = "not a renderer state of this version";
+#ifdef PLUS_VULKAN
+  const bool vulkan = boss::dual && head[0] == kPanelVersion;
+  bool seen_panels = false;
+  boss::PanelState panels;
+  const uint8_t* address[2][boss::PanelState::slots] = {};
+#else
+  constexpr bool vulkan = false;
+#endif
+  if (why == nullptr && head[0] != kStateVersion && !vulkan)
     why = "not a renderer state of this version";
   uint32_t seen_gpu = 0, seen_screens = 0;
   uint32_t screens[4] = {};
@@ -960,6 +997,23 @@ static bool read_session(const char* path, uint32_t* frame, Session* session) {
     } else if (type == kStateScreens) {
       if (n != 16 || seen_screens++ != 0 || fread(screens, 4, 4, f) != 4 || screens[0] > 1 || screens[2] > 1)
         why = "the SCREENS record is malformed";
+#ifdef PLUS_VULKAN
+    } else if (type == boss::PanelState::record && vulkan) {
+      // The validation pass has no session. Consume even the raw pixels
+      // without changing any live bindings or submitting GPU work.
+      std::vector<uint8_t> pixels;
+      auto image = [&](int i, unsigned j, uint32_t size) {
+        if (!session) return read_memory(f, nullptr, gpu, size);
+        pixels.resize(size);
+        if (fread(pixels.data(), 1, size, f) != size) return false;
+        address[i][j] = place(session->s, panels.address[i][j], kRowPixels * 3 * kRows[i]);
+        boss::upload_panel(i, j, pixels.data());
+        return true;
+      };
+      if (seen_panels || !seen_screens || !panels.read(f, n, screens, mapped, image))
+        why = "the Vulkan panel record is malformed";
+      seen_panels = true;
+#endif
     } else if (type == kStateVram || type == kStateLinear) {
       const uint32_t size = type == kStateVram ? kVramSize : kLinearSize;
       uint8_t* mem = session == nullptr ? nullptr : type == kStateVram ? session->s.vram : session->s.linear;
@@ -973,6 +1027,9 @@ static bool read_session(const char* path, uint32_t* frame, Session* session) {
     }
   }
   if (why == nullptr && (seen_gpu != 1 || seen_screens != 1)) why = "the GPU or SCREENS record is missing";
+#ifdef PLUS_VULKAN
+  if (!why && vulkan && !seen_panels) why = "the Vulkan panel record is missing";
+#endif
   if (why == nullptr && fgetc(f) != EOF) why = "bytes after the END record";
   if (why == nullptr && ferror(f)) why = "read error";
   fclose(f);
@@ -990,6 +1047,9 @@ static bool read_session(const char* path, uint32_t* frame, Session* session) {
     }
   }
   if (why != nullptr) return bad("renderer state: %s: %s", path, why);
+#ifdef PLUS_VULKAN
+  if (session && vulkan) boss::load_panels(panels, address);
+#endif
   *frame = head[1];
   return true;
 }

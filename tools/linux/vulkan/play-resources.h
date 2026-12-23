@@ -304,7 +304,8 @@ const uint32_t *read_prefix(int screen, int first) {
 // Only between records, after draining the last frame. No recorded command
 // referencing the old descriptor sets can be reused after this point.
 void play_clear_textures(void) {
-  TEST(!resources.bytes && direct_panel);
+  flush_uploads();
+  TEST(direct_panel);
   for (int i = 0; i < 2; ++i)
     for (int j = 0; j < 2; ++j)
       recordings[i][j].count = 0;

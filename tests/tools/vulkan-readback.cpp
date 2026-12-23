@@ -1,10 +1,75 @@
-#include "readback.h"
+#include "panel-state.h"
 #include "transfer.h"
 #include "texture.h"
 #include <cassert>
 #include <vector>
 
+static void panels() {
+  constexpr unsigned base = pica::kVramPhysical;
+  uint32_t screens[] = {1, 200, 1, 300};
+  boss::PanelState state;
+  state.count[0] = 2;
+  state.count[1] = 1;
+  state.address[0][0] = 100;
+  state.address[0][1] = 200;
+  state.address[1][0] = 300;
+  state.crop[0][0] = true;
+  state.ranges = {{{base, 480, 400, false}, base, base + 64, 0, 1},
+                  {{base, 240, 320, true}, base + 80, base + 128, 1, -1}};
+  assert(state.valid(screens));
+  FILE *f = tmpfile();
+  assert(f);
+  auto pattern = [](int i, int j, unsigned n) {
+    return std::vector<uint8_t>(n, 8 * i + j);
+  };
+  assert(state.write(f, [&](int i, int j, unsigned n) {
+    return fwrite(pattern(i, j, n).data(), 1, n, f) == n;
+  }));
+  assert(ftell(f) == long(8 + state.size()));
+  auto read = [&]() {
+    rewind(f);
+    unsigned head[2];
+    assert(fread(head, 4, 2, f) == 2 && head[0] == 5);
+    boss::PanelState copy;
+    bool ok = copy.read(f, head[1], screens,
+      [](unsigned a, unsigned n) { return a && n <= 240 * 400 * 3; },
+      [&](int i, int j, unsigned n) {
+        std::vector<uint8_t> data(n);
+        return fread(data.data(), 1, n, f) == n && data == pattern(i, j, n);
+      });
+    if (ok) {
+      assert(copy.crop[0][0] && !copy.crop[0][1] && copy.address[0][1] == 200);
+      assert(copy.ranges.size() == 2 && copy.ranges[0].slot == 1 &&
+             copy.ranges[1].image.unknown && copy.ranges[1].slot == -1);
+    }
+    return ok;
+  };
+  assert(read());
+  auto reject = [&](long offset, unsigned value) {
+    unsigned old;
+    assert(!fseek(f, offset, SEEK_SET) && fread(&old, 4, 1, f) == 1);
+    assert(!fseek(f, offset, SEEK_SET) && fwrite(&value, 4, 1, f) == 1);
+    assert(!read());
+    assert(!fseek(f, offset, SEEK_SET) && fwrite(&old, 4, 1, f) == 1);
+  };
+  reject(4, state.size() - 1);
+  reject(8, 5);
+  reject(16, UINT32_MAX);
+  reject(20, 0);
+  reject(20, 200);
+  reject(24, 2);
+  reject(28 + state.bytes(0), 400); // selected address missing
+  const auto range = 8 + state.size() - 56;
+  reject(range, UINT32_MAX);
+  reject(range + 4, 0);
+  reject(range + 24, 3);
+  reject(range + 28 + 12, base + 48); // overlap
+  assert(read());
+  fclose(f);
+}
+
 int main() {
+  panels();
   constexpr unsigned base = pica::kVramPhysical;
   std::vector<boss::Debt> owed{{{base, 240, 320, false}, base, base + 307200, 1, 0}};
   boss::replace_range(owed, base + 32, 16);

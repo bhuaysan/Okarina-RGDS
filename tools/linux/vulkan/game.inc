@@ -1,6 +1,5 @@
-// The Vulkan session owns its resources for exactly one run of the Linux
-// player. Only the renderer and DisplayTransfers change. The guest still
-// supplies each record via the boundary, and the player still selects when
+// The Vulkan session owns its resources across guest restarts.
+// The guest still supplies each record via the boundary, and the player still selects when
 // to swap, scales to the panels and measures the KMS page flips.
 static void (*play_callback)(void *);
 static void *play_data;
@@ -29,21 +28,6 @@ void with_game(void (*play)(void *), void *arg) {
     return;
   }
   TEST(!play_callback);
-#ifdef PLUS_VULKAN
-  debts.clear();
-  prefix_reads = panel_reads = 0;
-  sources.clear();
-  texture_pages.reset();
-  meshes.new_store();
-  used = end = 0;
-  play_pixels.clear();
-  memset(output, 0, sizeof output);
-  memset(cropped, 0, sizeof cropped);
-  frames = idle_records = top_frames = bottom_frames = upper_hits = 0;
-  calls[0] = calls[1] = 0;
-  pending = 0;
-  drawing = -1;
-#endif
   play_callback = play;
   play_data = arg;
   dual = true;
@@ -67,6 +51,70 @@ static void drain_game() {
     in_flight = false;
   }
 }
+
+#ifdef PLUS_VULKAN
+void reset_game() {
+  if (!dual) return;
+  drain_game();
+  glFinish();
+  if (frames) play_clear_textures();
+  debts.clear();
+  shown[0] = shown[1] = -1;
+  prefix_reads = panel_reads = 0;
+  sources.clear();
+  texture_pages.reset();
+  meshes.new_store();
+  used = end = 0;
+  play_pixels.clear();
+  memset(output, 0, sizeof output);
+  memset(cropped, 0, sizeof cropped);
+  frames = idle_records = top_frames = bottom_frames = upper_hits = 0;
+  calls[0] = calls[1] = 0;
+  pending = 0;
+  drawing = -1;
+}
+
+static_assert(ScreenSlots == PanelState::slots && Width * Height * 4 == PanelState::bytes(0) &&
+              Width * int(BottomHeight) * 4 == PanelState::bytes(1));
+
+void upload_panel(int screen, int slot, const uint8_t *rgba) {
+  restore_panel(screen, slot, rgba);
+}
+
+const uint8_t *panel_address(int screen, int slot) {
+  return output[screen][slot];
+}
+
+void describe_panels(PanelState &state) {
+  state.ranges = debts;
+  std::sort(state.ranges.begin(), state.ranges.end(),
+            [](const Debt &a, const Debt &b) { return a.begin < b.begin; });
+  for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < ScreenSlots && output[i][j]; ++j) {
+      ++state.count[i];
+      state.crop[i][j] = cropped[i][j];
+    }
+}
+
+bool write_panels(FILE *f, const PanelState &state) {
+  drain_game();
+  std::vector<uint8_t> pixels;
+  return state.write(f, [&](int i, int j, uint32_t n) {
+    pixels.resize(n);
+    return try_read_pixels(panel[i][j], Width, n / (Width * 4), pixels) &&
+           fwrite(pixels.data(), 1, n, f) == n;
+  });
+}
+
+void load_panels(PanelState &state, const uint8_t *address[2][ScreenSlots]) {
+  debts.swap(state.ranges);
+  for (int i = 0; i < 2; ++i)
+    for (unsigned j = 0; j < state.count[i]; ++j) {
+      output[i][j] = address[i][j];
+      cropped[i][j] = state.crop[i][j];
+    }
+}
+#endif
 
 static void play_game(ReplayBuffers *b) {
   configure(b);
@@ -92,7 +140,7 @@ static void play_game(ReplayBuffers *b) {
   fprintf(stderr, "RECORD_AHEAD %d\n", record_ahead);
   defer_idle = getenv("DEFER_IDLE") != nullptr;
   TEST(!defer_idle || overlap);
-  check_images = getenv("BOSS_PATTERN") != nullptr;
+  check_images = getenv("BOSS_PATTERN") || getenv("VK_CHECK_IMAGES");
   direct = getenv("DIRECT_PANEL") != nullptr;
   lower_cache.enabled = getenv("LOWER_CACHE") != nullptr;
   TEST(!lower_cache.enabled || (overlap && direct && !mixed));
@@ -239,6 +287,7 @@ int game_frame(Session *s, const uint8_t *record, uint32_t size, uint32_t k) {
     // Read the two selected EGL textures before the player's final blit.
     // These runs provide no performance or audio measurements.
     for (int i = 0; i < 2; ++i) {
+      if (shown[i] < 0) continue;
       const auto h = i ? uint32_t(BottomHeight) : uint32_t(Height);
       std::vector<uint8_t> pixels(Width * h * 4);
       read_pixels(panel[i][shown[i]], Width, h, pixels);

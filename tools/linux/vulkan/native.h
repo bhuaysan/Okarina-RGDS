@@ -51,6 +51,7 @@ const uint32_t *play_spirv(int id, int index, size_t *bytes);
 void play_upload(int id, const uint8_t *pixels, size_t size);
 void play_material(int slot, State state, const int tex[3]);
 void play_clear_textures(void);
+void restore_panel(int screen, int slot, const uint8_t *rgba);
 #else
 #define PLAY_START(var) ((void)0)
 #define PLAY_END(cost, var) ((void)0)
