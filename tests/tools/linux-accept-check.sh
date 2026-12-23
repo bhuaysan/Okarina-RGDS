@@ -60,13 +60,13 @@ import sys
 d, late, avail, charger = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 N = 70
 out = ["okarina: start", "player mode: a draw the renderer cannot make is left out, the game plays on (a guest STOP still ends the run)", "first frame shown"]
-def screen(l): return "on time %d, late %d (2+ 0), early 0, load pauses 0" % (30 - l, l)
+def screen(l): return "on time %d, late %d (2+ %d), early 0, load pauses 0" % (30 - l, l, int(l > 0))
 for i in range(N):
     l = late if i == 40 else 0
     out.append("WINDOW %d s: guest frames %d-%d; audio read 200, underruns 0, silence 0; ms wait 500.0 parse 5.0 draw 300.0 (3000 draws, 900 calls) flush 1.0 load 1.0 read-back 0.0 transfer 1.0 shader 0.0 (0) texture 1.0 (2) present 20.0 swap 1.0; longest interval 33.5 ms; on the display top: %s; bottom: %s; display refresh top 16.667 ms (60), bottom 16.667 ms (60); guest VBlanks 60.0000 a second (60)" % (i, 60 * i, 60 * i + 60, screen(l), screen(0)))
 out.append("MEASURE interval 1: 2100 frames in 70 s after 30 s warm-up; frame time p50 33.336 ms p95 33.597 ms max 40.0 ms; fps p50 30.00 p95 29.76 mean 29.93; RSS app 74876 kB guest 92284 kB")
 for k, l in (("top", late), ("bottom", 0)):
-    out.append("MEASURE pictures on the display, %s: 2100 intervals between new pictures shown; in refreshes: 1: 0, 2: 2100, 3: 0, 4+: 0; never shown 0; queued: at their refresh 2100, later 0, earlier 0; against the guest's VBlanks: on time %d, late %d (by 2 or more refreshes 0), early 0, load pauses 0" % (k, 30 * N - l, l))
+    out.append("MEASURE pictures on the display, %s: 2100 intervals between new pictures shown; in refreshes: 1: 0, 2: 2100, 3: 0, 4+: 0; never shown 0; queued: at their refresh 2100, later 0, earlier 0; against the guest's VBlanks: on time %d, late %d (by 2 or more refreshes %d), early 0, load pauses 0" % (k, 30 * N - l, l, int(l > 0)))
 out.append("MEASURE audio over the window: read 14000, 200.0 a second, underruns 0, silence 0 of 3360000 output frames at 48000 Hz (0.00 %)")
 out.append("END ok: frames read 13185, published 13185")
 open(d + "/log", "w").write("\n".join(out) + "\n")
@@ -98,6 +98,8 @@ expect 1 "a game still runs after" "a game that does not end" -- rate
 [ ! -e "$S/dev/replays" ] || bad "a replay was started while a game ran"
 echo 1 >"$S/dev/running"; WAITS=60
 # rate: twelve replays, the first of each scene not counted.
+# Exactly 99% on the top panel, including one picture two refreshes late.
+logs "$S/dev" 21 500000 1
 expect 0 "accept: a game runs on the device; waiting" "rate waits, then runs" -- rate --room 21.5
 n=$((n + 1)); [ "$(wc -l <"$S/dev/replays")" -eq 12 ] || bad "rate made $(wc -l <"$S/dev/replays") replays, not 12"
 d=$(ls -d "$S"/out/accept/*-rate)
@@ -105,8 +107,17 @@ d=$(ls -d "$S"/out/accept/*-rate)
 grep -q 'replay/accept .*--profile 1 --profile-off 1 --warmup 30 --measure 300' "$S/dev/replays" || bad "the replay's folder or window: $(head -n 1 "$S/dev/replays")"
 grep -qx 'room 21.5' "$d/conditions.txt" && grep -qx 'version v1' "$d/conditions.txt" && grep -qx 'power charger' "$d/conditions.txt" || bad "the conditions: $(cat "$d/conditions.txt")"
 expect 0 "P1 rate: pass - locked: kokiri 3 of 3, hyrule 3 of 3, boss 3 of 3" "nine locked runs pass" -- report
+expect 0 "top 99.00 %, bottom 100.00 % on time, 1+0 late by 2+" "P1 still reports long delays" -- report
+n=$((n + 1))
+python3 "$here/tools/perf-attribute.py" boss "$S/dev/log" "$S/dev/guest" |
+  grep -q '^perf: SLOW boss ' || bad "the default rule still rejects a picture two refreshes late"
+sed -i '/^WINDOW 40 s:/s/underruns 0/underruns 1/; /^MEASURE audio/s/underruns 0/underruns 1/' "$S/dev/log"
+n=$((n + 1))
+python3 "$here/tools/perf-attribute.py" --plus-p1 boss "$S/dev/log" "$S/dev/guest" |
+  grep -q '^perf: SLOW boss ' || bad "an underrun outside transitions still fails P1"
 expect 0 "P3 memory: not measured - lowest available 488 MB over 12 runs" "memory over a part of the runs is not a pass" -- report
 # heat on both powers; first; a played run.
+logs "$S/dev" 0 500000 1
 : >"$S/dev/replays"
 expect 0 "heat boss 2: perf: END boss" "the chain on the charger" -- heat
 [ "$(wc -l <"$S/dev/replays")" -eq 6 ] || bad "heat made $(wc -l <"$S/dev/replays") replays, not 6"

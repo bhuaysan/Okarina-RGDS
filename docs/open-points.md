@@ -3,7 +3,9 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus passes its rate criterion P1 since the evening of 2026-12-16
+1. The Plus Vulkan build `444233a` passed its 30 FPS rate criterion P1 on 2026-12-23.
+   All nine runs met the 99% threshold on both panels. See the Vulkan results below.
+   Earlier Plus builds passed P1 on 2026-12-16
    (`v0.0.1-204-gc5d4337-dirty`, `docs/architecture/09-performance.md`, "P1 again"): 9 of 9 counted
    runs locked, guest frame 5109 of `boss` at most 1 refresh late. The build of `main` repeated it on
    2026-12-17 (`v0.0.1-214-gb929d42`, on battery), 9 of 9 again, and so did the build of point 16 on
@@ -504,6 +506,33 @@ here.
       the short 232821 replay. The full route still reached only 55.15 FPS
       and Ganondorf 57.61. Measure render work and the time waiting for the
       next display at 11601–13600 before changing the reserve again.
+    - [P1 rate](architecture/09-performance.md#the-ship-gate-on-the-rg-ds-plus)
+      passed on 2026-12-23 with `444233a`, Vulkan 2× at 30 FPS on the charger
+      (`build/plus-runs/accept/20261223-175431-rate/p1.txt`). The isolated
+      replays used the P6 shader caches and one uncounted warm-up per scene.
+      The maintainer accepted 99% on time per panel outside transitions.
+      Rejudging the same logs gave 9/9 passes, up from 3/9 under the
+      earlier rule. The lowest share was 99.65%. Three frames were two
+      or three refreshes late on both panels in every repeat of their
+      scene. The app attributed all three to rendering. Further work on
+      parse and draw time is optional. Use short replays at Kokiri 12559
+      (55.7–56.5 ms combined) and boss 5108 and 6326 (49.9–52.9 ms).
+      Both panels were on time around Kokiri 19674 in all three repeats.
+      All 12 runs ended with END ok, no omitted draws, timeouts, silence,
+      underruns or xruns. Available memory stayed at or above 378 MiB
+      in 323 samples. CPU and GPU frequency ceilings stayed unchanged.
+    - [P6 played run](architecture/09-performance.md#the-ship-gate-on-the-rg-ds-plus)
+      passed on battery on 2026-12-23 with the Plus Vulkan player at
+      `444233a`, 2× and 30 FPS (`build/plus-runs/20261223-172824-accept-played`).
+      Cold preparation took 183.52 s. The maintainer reported no issues
+      during 18 min 58 s of play. The game ended with END ok, no omitted
+      draws, timeouts, underruns or xruns. Available memory stayed at or
+      above 327 MiB in 131 samples. No sample showed throttling.
+      During play the battery fell from 80% to 70% at 5.11 W on average
+      with both panels at full brightness for 112 of 113 samples.
+      The mean current gives about 3.2 hours at 4247 mAh. This run had
+      no per-flip trace. The heat and cold-start acceptance results
+      in the combined report still come from earlier builds.
     - The Vulkan ending replay completed all 117590 records. The maintainer
       has deferred work on the sepia reads and the inverted RGB shader near
       frame 100678 as long as the ending still runs to completion. Keep the

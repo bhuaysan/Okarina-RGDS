@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""The verdict of one measured device run (ROADMAP item 106, D31): perf: SLOW, END or ERROR.
+"""The verdict of one measured device run (docs/architecture/09-performance.md).
 
-Usage: python3 tools/perf-attribute.py <profile> <log> [<guest.log>]
+Usage: python3 tools/perf-attribute.py [--plus-p1] <profile> <log> [<guest.log>]
+
+For RG DS Plus P1, --plus-p1 counts pictures two or more refreshes late against each
+panel's 99 % threshold without a separate veto. The audio checks stay the same.
 
 <log> is the app's logcat of the run (`adb logcat -d -s OOT3D`, or the bare lines), <guest.log>
 the guest's log of the same run (`run-as dev.okarina.app cat files/guest.log`), both of a run
 with `--ei profile 1` (the WINDOW and MEASURE lines). <profile> names the scene; any name is taken.
 
 The last line on stdout is the verdict, and nothing follows it:
-  perf: END <scene>                                   the run meets D31
+  perf: END <scene>                                   the run meets the selected rule
   perf: SLOW <scene> frames <a>-<b> <side>:<stage> <ms>   it does not, and its worst second is
                                                       guest frames a-b, where <stage> took <ms>
   perf: ERROR <scene> missing <what>                  the log lacks a number the verdict needs:
@@ -16,7 +19,7 @@ The last line on stdout is the verdict, and nothing follows it:
                                                       on the display line or the MEASURE audio
                                                       line's silence (a run without sound), or
                                                       no picture counted on a screen
-Before the verdict (END or SLOW) comes, since round 160 (ROADMAP item 117, D37):
+Before the verdict (END or SLOW) comes the base load (D37):
   perf: LOAD <scene> guest <ms a VBlank> app <ms a picture>   each side's steady cost: the median
                                                       over the seconds with no load pause and a new
                                                       picture; guest = the MEASURE blocks' busy
@@ -40,7 +43,7 @@ an unknown profile exits 2 with no perf: line (no scene to name), stderr says wh
 number is never read as a good one (round 151's review: no audio line read as 0 % silence, a
 screen with no picture as 100 % on time).
 
-D31 (ROADMAP.md): a run meets it when on each screen's display at least 99 % of the new pictures
+By default (D31), a run passes when on each screen's display at least 99 % of the new pictures
 are on time and none is 2 or more refreshes late (the load pauses left out), the silence is at
 most 0.15 % (D34 (owner 2026-11-30); D31 said 0.1 %), and every second with an underrun holds a load pause. The worse of the two screens
 counts (the integrator's decision for round 151). The numbers come from the app's lines (app.cpp,
@@ -90,7 +93,7 @@ names inside it), fault, dsp, compare, copy and slot. Round 151's rule took the 
 stage of either side, and named the guest's game in seconds where the app was busy the whole
 second. <side> is app or guest.
 
-Each late picture by its cause (round 153, ROADMAP item 113 (d) and (e)), printed before the perf:
+Each late picture by its cause, printed before the perf:
 line, which these lines do not change. The app prints one LATE line per late picture of a measured
 run (app.cpp: the times from its frame's receive - the guest's publish, when it was due, the
 display's composite-to-present latency - and, over the interval since the screen's picture before,
@@ -229,7 +232,7 @@ LATE_RE = re.compile(
     r"guest all (-?[0-9.]+) ms \(([0-9]+) threads\)"
     r"(?:; queued (-?[0-9.]+) ms, margin " + NUM + r" ms, queued for due ([-+][0-9.]+) refreshes; "
     r"cause ([a-z]+))?")
-# ROADMAP item 147: why each late picture missed the refresh it was due at, named by the app
+# Why each late picture missed the refresh it was due at, named by the app
 # (app/jni/ontime.h why_late); a LATE line of before carries none.
 CAUSES = ("unqueued", "flip", "queue", "margin", "guest", "backlog", "render")
 
@@ -420,7 +423,7 @@ def late_lines(run, new, trans=None):
                   for c in order)))
     out.append("attribute: unknown %d late pictures against %s predicted slips" % (
         classes.count("unknown"), dr[5] if dr is not None else "no"))
-    # ROADMAP item 147: the app's own cause on each LATE line (ontime.h why_late), over the run and
+    # The app's own cause on each LATE line (ontime.h why_late), over the run and
     # outside the transition seconds (D40's share; a LATE line's second is its "at", seconds from
     # the window's origin as the WINDOW lines count them).
     def causes(named):
@@ -459,7 +462,7 @@ def median(xs):
 
 
 def base_load(secs, own, blocks):
-    """ROADMAP item 117, D37: (guest ms a VBlank, app ms a picture, why-missing). Each is the
+    """D37: (guest ms a VBlank, app ms a picture, why-missing). Each is the
     median over the run's seconds that count no load pause and show a new picture (`own`: D31's
     load pause; D36's "no new picture"). Guest: the block field "busy" (game + compare + copy +
     slot, the dsp and write-fault times inside game) of the guest frames the second shares with
@@ -482,13 +485,15 @@ def base_load(secs, own, blocks):
     return (median(guest) if guest else None, median(app) if app else None)
 
 
-def verdict(profile, app_log, guest_log):
+def verdict(profile, app_log, guest_log, *, plus_p1=False):
     """The lines to print, the last one the perf: line, and the exit code."""
     scene = profile
     run = parse_app(app_log)
     blocks, loads = parse_guest(guest_log) if guest_log else ([], [])
     secs = run["seconds"]
     out = []
+    if plus_p1:
+        out.append("attribute: RG DS Plus P1, at least %g %% on time per panel, 2+ late included in the share" % KEEP)
 
     def error(what):
         return out + ["perf: ERROR %s missing %s" % (scene, what)], 2
@@ -585,7 +590,7 @@ def verdict(profile, app_log, guest_log):
             late2 = sc["later"] if sc["later"] is not None else 0
             out.append("attribute: %s stand-in: 2-refresh share %.2f %% (%d of %d), late (queued "
                        "later) %d" % (k, share, sc["two"], sc["intervals"], late2))
-        if share < KEEP or late2 > 0:
+        if share < KEEP or (late2 > 0 and not plus_p1):
             pictures_ok = False
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames if frames else 0.0
@@ -609,7 +614,7 @@ def verdict(profile, app_log, guest_log):
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))
-    # ROADMAP item 117, D37: each side's steady cost, ahead of the verdict (a missing source is an
+    # D37: each side's steady cost, ahead of the verdict (a missing source is an
     # ERROR, never a made-up value; the stand-in's logs of before round 151 have no per-second
     # picture counts and so no app load).
     def load_line():
@@ -670,7 +675,7 @@ def verdict(profile, app_log, guest_log):
         # one of those with a late or early picture.
         off_trans = [i for i in pool if not trans[i] and
                    any(d["late"] + d["early"] > 0 for d in secs[i].display)] if new else []
-        if new and fail2:
+        if new and fail2 and not plus_p1:
             pool = fail2
         elif off_trans:
             pool = off_trans
@@ -706,11 +711,14 @@ def verdict(profile, app_log, guest_log):
 
 
 def main(argv):
+    plus_p1 = argv[:1] == ["--plus-p1"]
+    if plus_p1:
+        argv = argv[1:]
     if len(argv) not in (2, 3):
         sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
         return 2
     try:
-        out, code = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None)
+        out, code = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None, plus_p1=plus_p1)
     except (SystemExit, OSError) as e:
         sys.stderr.write("%s\n" % e)
         return 2
