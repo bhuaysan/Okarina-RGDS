@@ -1,12 +1,12 @@
 #!/bin/sh
-# Okarina on BananaOS (ROADMAP D64): the run line pick.sh prints for the player's file in
+# Okarina on BananaOS: the run line pick.sh prints for the player's file in
 # roms/3ds. The first start imports the dump (okarina-import prepare: the checks, code.elf and the
 # RomFS range into <this folder>/<build>/); later starts reuse that. The game then runs with
 # <this folder>/<build> as its files directory - its saves (save/), shader caches and recordings
 # stay there between starts. This run's log is <this folder>/logs/okarina-<time>.log; the last
 # two are kept. A file Okarina cannot play (a .cia or .cxi, an encrypted dump, another game, a
 # build it does not know: okarina-import's one line) is named on the panels with the reason until
-# a key is pressed (okarina-linux --message, ROADMAP item 167): BananaOS's menu shows nothing a
+# a key is pressed (okarina-linux --message): BananaOS's menu shows nothing a
 # program prints.
 #   run.sh DUMP
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
@@ -50,8 +50,45 @@ if [ -f "$here/next-run.txt" ]; then
   rm -f "$here/next-run.txt"
   echo "okarina: this start's own options: $extra" >&2
 fi
-# shellcheck disable=SC2086
-"$here/okarina-linux" --files "$dir" --libs "$here" --image code.elf --romfs "$romfs" --save save $extra
-rc=$?
+# package.sh enables Vulkan only in a package that carries its private
+# loader and driver. Keep the system renderer for other regions, custom
+# sizes and filtering. The regular menu controls interpolation.
+vulkan=0
+if [ "$vulkan" = 1 ] && grep -q '^region USA$' "$dir/rom.txt" &&
+   [ "$(cat "$here/renderer.txt" 2>/dev/null)" != gles ]; then
+  files=$dir
+  set -f
+  # The same whitespace-separated options accepted by next-run.txt above.
+  # shellcheck disable=SC2086
+  set -- $extra
+  native=
+  while [ "$#" -ge 2 ]; do
+    case "$1" in
+      --files) files=$2 ;;
+      --render) vulkan=0 ;;
+      --smooth) [ "$2" = 0 ] || vulkan=0 ;;
+      --native) native=$2 ;;
+    esac
+    shift 2
+  done
+  case "$native" in
+    2) ;;
+    "") if grep -q '^render=[12]$' "$files/settings.txt" 2>/dev/null; then vulkan=0; fi ;;
+    *) vulkan=0 ;;
+  esac
+else
+  vulkan=0
+fi
+if [ "$vulkan" = 1 ]; then
+  vk=$here/vulkan
+  echo "okarina: Vulkan (PanVK)" >&2
+  # shellcheck disable=SC2086
+  sh "$vk/launch.sh" "$vk" "$vk" "$files" --romfs "$romfs" $extra
+  rc=$?
+else
+  # shellcheck disable=SC2086
+  "$here/okarina-linux" --files "$dir" --libs "$here" --image code.elf --romfs "$romfs" --save save $extra
+  rc=$?
+fi
 echo "okarina: exit $rc" >&2
 exit "$rc"

@@ -403,5 +403,30 @@ zcard; printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$Z/s
 sh "$B/install.sh" "$Z/systems.conf" >"$T/zo" && cp "$Z/systems.conf" "$T/zi" && sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
 printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds cia cxi\n' "$B" | cmp -s - "$T/zi" && printf '[3ds]\n' | cmp -s - "$Z/systems.conf" \
   && ok "a card installed before the state file (Okarina's pick, sh cci 3ds, no state): install adds cia cxi and records them, uninstall then takes all of Okarina's out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
+# The Plus payload includes only the named libraries, launcher, shaders
+# and binaries. Run it with a synthetic import and shell player stand-ins.
+. tools/linux/vulkan/libraries.sh
+mkdir "$P/vulkan"
+touch "$P/vulkan.enabled"
+cp "$P/guest" "$P/vulkan/libguest.so"
+for f in okarina-linux $vulkan_libs; do cp "$P/okarina-linux" "$P/vulkan/$f"; done
+for f in 0.vert.spv 0.frag.spv; do printf '\003\002\043\007' >"$P/vulkan/$f"; done
+for f in pan.json NOTICES.txt game.cci recipes.inc; do echo fixture >"$P/vulkan/$f"; done
+sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/plus" >/dev/null &&
+  start "$T/plus/Okarina.sh" && [ -f "$O/vulkan/libvulkan_panfrost.so" ] &&
+  [ ! -e "$O/vulkan/game.cci" ] && [ ! -e "$O/vulkan/recipes.inc" ] &&
+  keep | cmp -s - "$T/keep0" && ok "Plus update adds the private driver and excludes game files" || no "Plus install"
+cp "$IMP" "$O/okarina-import"
+printf '#!/bin/sh\necho gles\n' >"$O/okarina-linux"
+printf '#!/bin/sh\necho "$VK_DRIVER_FILES $XDG_CACHE_HOME $DUAL_SCREEN"\n' >"$O/vulkan/okarina-linux"
+chmod +x "$O/okarina-linux" "$O/vulkan/okarina-linux"
+echo "--files $dir --input play.input" >"$O/next-run.txt"
+[ "$(sh "$O/run.sh" "$ROM")" = "$O/vulkan/pan.json $dir 1" ] &&
+  ok "USA replay uses Vulkan with a private driver and the replay cache" || no "Plus launch"
+echo gles >"$O/renderer.txt"
+[ "$(sh "$O/run.sh" "$ROM")" = gles ] && ok "GLES override" || no "GLES override"
+STUB_KEY=y start "$T/plus/Okarina.sh"
+[ ! -e "$O/vulkan" ] && keep | cmp -s - "$T/keep0" &&
+  ok "uninstall removes Vulkan and keeps saves" || no "Plus uninstall"
 verdict=1
 exit $fail

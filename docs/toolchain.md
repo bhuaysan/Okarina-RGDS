@@ -25,6 +25,32 @@ Optional, each a named skip or one failing check without it: `strace` (three sav
 `tests/guest`), the address sanitizer's runtime `libasan`/`libubsan` (one run of `tests/pica`),
 `PySide6` for python3 (the builder's window, `tests/builder`).
 
+## Linux on the RG DS Plus
+
+Install `glslangValidator`, `curl`, GNU tar, xz and binutils on the host.
+Build the arm64 image once with `sh tools/linux/build.sh --image`.
+From the repository root run
+
+```sh
+sh tools/build-guest.sh
+sh tools/linux/package.sh
+```
+
+This builds both players and writes `build/linux-release/Okarina.sh`.
+Use `sh tools/linux/package.sh --bin build/linux-arm64` after a separate
+`sh tools/linux/build.sh`. The GLES-only option is
+`PLUS_VULKAN=0 sh tools/linux/package.sh`.
+
+For Vulkan, the NDK's host Clang targets Linux using the arm64 image's
+headers. The first build fetches pinned Debian arm64 archives under
+`build/linux-vulkan/deb/`. For an offline build put the filenames listed
+in [arm64.sha256](../tools/linux/vulkan/arm64.sha256) there first. The
+build checks each digest before extraction. PanVK 26.1.6 and its private
+loader are scoped to the Vulkan player. The package includes the Debian
+copyright notices and the two transfer shaders. It builds without a
+ROM catalogue. The player learns shaders on the device. See the
+[Vulkan measurements](../tools/linux/vulkan/README.md#savestates-on-the-plus-2026-12-23).
+
 ## Compiler cache
 
 When `ccache` is on PATH, `tools/compile.sh` uses it for host CMake targets, the

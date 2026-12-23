@@ -41,7 +41,7 @@ else
 fi
 printf '#!/bin/sh\nexec sh %s/play.sh\n' "$root" > "$out/Okarina-Vulkan.sh"
 cp "$out/guest" "$out/libguest.so"
-tar -cf - -C "$PWD/tools/linux/vulkan" play.sh -C "$PWD/build/vk/sequence" 0.frag.spv 0.vert.spv \
+tar -cf - -C "$PWD/tools/linux/vulkan" play.sh launch.sh -C "$PWD/build/vk/sequence" 0.frag.spv 0.vert.spv \
   -C "$PWD/$out" libguest.so okarina-linux Okarina-Vulkan.sh | ssh "$host" "set -e
   cd $root
   test -s lib/pan.json

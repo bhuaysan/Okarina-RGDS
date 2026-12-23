@@ -6,13 +6,16 @@ set -eu
 src=tools/linux/vulkan
 out=build/vk/game
 if [[ ${PLUS_VULKAN:-0} == 1 ]]; then out=build/vk/play; fi
-mkdir -p "$out/obj" build/vk/sequence
+spv=build/vk/sequence
+if [[ -n ${LINUX_PLAYER:-} ]]; then out=$LINUX_PLAYER; spv=$out; fi
+mkdir -p "$out/obj" "$spv"
 for stage in vert frag; do
-  glslangValidator --quiet -V "$src/transfer.$stage" -o build/vk/sequence/0.$stage.spv
+  glslangValidator --quiet -V "$src/transfer.$stage" -o "$spv"/0.$stage.spv
 done
 # Use the developer renderer so an unsupported draw invalidates a trial.
 flags=(-DBOSS_GAME -DBOSS_REPLAY -O2 -Wall -Wextra -Werror
        -I"$src" -Iapp/jni -Iapp/linux -Iruntime/pica -Iruntime/pica/replay)
+if [[ -n ${LINUX_PLAYER:-} ]]; then flags+=(-DOOT3D_PLAYER_MODE=1); fi
 if [[ ${TUNE_PLUS:-0} == 1 ]]; then
   flags+=(-O3 -mcpu=cortex-a55 -flto=thin)
   GAME_LDFLAGS="-flto=thin ${GAME_LDFLAGS:-}"
@@ -49,13 +52,14 @@ join_batch() {
   for pid in "${pids[@]}"; do wait "$pid"; done
   pids=()
 }
+jobs=$(sh tools/jobs.sh)
 for file in "${files[@]}"; do
   case "$file" in */replay/main.cpp|*/replay/live.cpp) continue;; esac
   obj="$out/obj/${file//\//_}.o"
   objects+=("$obj")
   ${CXX:-g++} "${flags[@]}" -std=c++20 -fno-exceptions -fno-rtti -c "$file" -o "$obj" &
   pids+=("$!")
-  if (( ${#pids[@]} >= 6 )); then join_batch; fi
+  if (( ${#pids[@]} >= jobs )); then join_batch; fi
 done
 join_batch
 ${CC:-gcc} "${flags[@]}" -Wno-unused-function -c "$src/boss-vk.c" -o "$out/native.o"

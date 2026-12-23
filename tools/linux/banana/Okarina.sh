@@ -1,4 +1,4 @@
-# Okarina for BananaOS (ROADMAP item 167, D65): the one file the player copies into
+# Okarina for BananaOS: the one file the player copies into
 # /data/roms/3ds beside the dump. The "Nintendo 3DS" shelf lists it as "Okarina"; BananaOS's
 # run-3ds starts a .sh it cannot read as a Pocket Native launcher with bash, cwd /, the menu's
 # environment, its output only in /data/banana/logs/banana-ui.log (RG DS Plus, BananaOS 0.7.0).
@@ -13,14 +13,14 @@
 #     first the old VERSION and pick.sh go (the old set is no longer one: the shelf's pick finds
 #     no pick.sh and starts nothing of it), then the new programs, pick.sh, VERSION last. An
 #     interrupted start leaves no VERSION, so the next start unpacks again; a set without
-#     pick.sh is never started by the shelf. Only FILES, VERSION, .okarina-part and round 317's
-#     two shelf scripts are ever written or removed here: /data/okarina/<build>/ (saves, imports,
+#     pick.sh is never started by the shelf. Only FILES, VERSION, .okarina-part and the two old
+#     shelf scripts are ever written or removed here: /data/okarina/<build>/ (saves, imports,
 #     shader caches), logs/ and everything else stay as they are. An older Okarina.sh started
 #     after a newer one installs its older programs the same way (the version differs); the saves
 #     and caches stay.
-#   - install.sh puts Okarina on the shelf ([3ds]'s pick and ext in systems.conf, round 317's
-#     rule); then the result is shown on the panels (okarina-linux --message) and, when
-#     systems.conf changed, the menu is restarted (round 317: banana-ui ended 2 s later,
+#   - install.sh puts Okarina on the shelf ([3ds]'s pick and ext in systems.conf).
+#     The result is shown on the panels (okarina-linux --message) and, when
+#     systems.conf changed, the menu is restarted (banana-ui ended 2 s later,
 #     detached; init respawns it and systems-merge reads the file again).
 #   - Started again with this version installed: the panels ask "A: back to the menu, Y:
 #     uninstall". Y runs install.sh --uninstall, removes FILES and VERSION (saves and caches
@@ -33,7 +33,7 @@ CONF=${OKARINA_CONF:-/data/banana/systems.conf}
 VERSION='@VERSION@'
 SUM=@SUM@
 SKIP=@SKIP@
-FILES="okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt"
+FILES="@FILES@"
 self=$0
 case "$SKIP" in
   '' | *[!0-9]*) echo "Okarina.sh: this is the template; tools/linux/package.sh makes the file"; exit 2 ;;
@@ -87,6 +87,7 @@ Is the card full? Free some space and start Okarina again." >/dev/null
   [ "$(cat "$part/VERSION")" = "$VERSION" ] || { rm -rf "$part"; log "not installed: the file's version does not match"; return 1; }
   sync
   rm -f "$O/VERSION" "$O/pick.sh" && sync || { log "not installed: $O/pick.sh cannot be replaced"; return 1; }
+  if [ -d "$part/vulkan" ]; then mkdir -p "$O/vulkan" || return 1; fi
   for f in $FILES; do
     [ "$f" = pick.sh ] && continue
     mv -f "$part/$f" "$O/$f" || { log "not installed: $O/$f cannot be replaced"; return 1; }
@@ -95,7 +96,7 @@ Is the card full? Free some space and start Okarina again." >/dev/null
   mv -f "$part/pick.sh" "$O/pick.sh" && sync && mv -f "$part/VERSION" "$O/VERSION" && sync ||
     { log "not installed: $O/VERSION cannot be written"; return 1; }
   rm -rf "$part"
-  # Round 317's shelf scripts in the folder are replaced by this file.
+  # This file replaces the old install and uninstall scripts on the shelf.
   rm -f "$O/Install Okarina.sh" "$O/Uninstall Okarina.sh"
   return 0
 }
@@ -154,6 +155,7 @@ say "Okarina is uninstalled.
 Your saves stay in $O. Start Okarina again to put it back, or delete Okarina.sh from roms/3ds." >/dev/null
 rm -f "$O/VERSION" "$O/pick.sh"
 for f in $FILES; do rm -f "$O/$f"; done
+rmdir "$O/vulkan" 2>/dev/null || true
 log "uninstalled: $out"
 restart_menu
 exit 0

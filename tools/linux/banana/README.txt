@@ -15,6 +15,18 @@ The first start of the game checks the whole dump and takes a few seconds
 longer. Hold the home key for 1.5 seconds to go back to the menu (save in
 the game first).
 
+On the RG DS Plus the standard package uses Vulkan for the USA game at
+the default size. Other regions and custom sizes use GLES. To select
+GLES, put the word gles in /data/okarina/renderer.txt. Remove that file
+to return to automatic selection. The private Vulkan driver and its
+notices are in /data/okarina/vulkan. First visits can pause for shaders.
+
+Open the menu with the Anbernic button to save or load a slot. Press
+both sticks to quick-save. Hold SELECT and press both sticks to load.
+Wait for the Saved message before turning off the device. Vulkan loads
+GLES states. A state saved with Vulkan needs Vulkan to load again.
+Keep using the game's own save function as well.
+
 If Okarina cannot play a file (an encrypted dump, a .cia or .cxi file,
 another game, a version it does not know), starting it says why on the
 screen.
