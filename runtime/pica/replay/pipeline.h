@@ -1,4 +1,4 @@
-// The replay's renderer (cards 068-c, 070-b, 072-b; S12 cards 6, 7, 10; ROADMAP D13, D15, D16):
+// The replay's renderer (docs/architecture/06-graphics.md):
 // what a DRAWELEMENTS (pica::Draw) becomes in GL. The draw's 16-bit indices and the vertices
 // they name are fetched from the replay's memory into GL buffers, each attribute is bound to the
 // shader input register it feeds (an array, or its fixed value), the colour and depth buffers
@@ -22,14 +22,20 @@
 #include "textures.h"
 #include "vshader.h"
 
+#ifdef BOSS_REPLAY
+namespace boss {
+void written(uint32_t addr, uint32_t size);
+}
+#endif
+
 namespace pipeline {
 
-// ROADMAP D39: the renderer's lever bit 0, of the app's `--ei lever` (app.cpp, which keeps that
+// The renderer's lever bit 0, of the app's `--ei lever` (app.cpp, which keeps that
 // bit from the guest's --lever) or PICA_REPLAY_DIRECT=1 for pica-replay. Read by every
 // Pipeline::draw; set before the first draw. Bit 0 clear (every default) is the deferral; set,
 // the direct path - each draw's GL calls made at once, as before - kept for A/B and as a fallback.
 //
-// The deferral (ROADMAP item 151, docs/spikes/S34-mali-draw-data-path.md and
+// The deferral (docs/spikes/S34-mali-draw-data-path.md and
 // S35-mali-driver-cache-pressure.md; S33 and the RG DS screening in docs/perf.md 2026-12-07/08): With repeats held (hold_repeats(): an owner that
 // calls draw_held() at each frame's end) a draw does all of its own work - the indices and
 // arrays into the streams, the caches, the texture decodes and uploads - and lists its GL calls
@@ -39,7 +45,7 @@ namespace pipeline {
 // (draw_held()): each Targets call that runs GL work (Targets::before_gl: a read-back, a
 // transfer, a load, the screens, another framebuffer object or record attachment), memory
 // written (written()), a stream or the instances' uniform buffer given a new store (reserve(),
-// the held draw's ring), a draw that queries GL (the counts of round 100 and 118: listed calls
+// the held draw's ring), a draw that queries GL (the alpha queries need listed calls
 // first, then its own at once) and the end of each frame record (replay.cpp one_frame). What runs
 // in GL between without a flush, and why it may: a texture decoded into a new texture object (no
 // listed call reads it; a listed bind names its own), a vertex or fragment shader compiled and
@@ -60,7 +66,7 @@ constexpr uint32_t kLeverHud = 1u << 4;
 // cache has no binary of linked on the pair thread (fshader.h Program::linked, pairlink.h).
 // Source: docs/spikes/S33-mali-draw-floor-bench.md (on the RG DS a draw's call costs 40-41 us
 // with the pipeline object, 21-23 us with a linked program), the screening on the RG DS and the
-// falsifiers of rounds 247 and 248 (docs/perf.md 2026-12-07). pica-replay sets it with
+// follow-up measurements (docs/perf.md 2026-12-07). pica-replay sets it with
 // PICA_REPLAY_SEPARABLE=1.
 constexpr uint32_t kLeverSeparable = 1u << 5;
 // Bit 6 clear (every default: 24, 0, -1, the builder's settings, pica-replay without env): several
@@ -129,7 +135,7 @@ class Pipeline final : public pica::Renderer {
   bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override {
     return targets_.invalidate(gpu, stop);
   }
-  // Everything above (and round 100's cases, stop_case()), and true when the draw was drawn, or
+  // Everything above (including the cases in stop_case()), and true when the draw was drawn, or
   // when its alpha test is Never and
   // pica::fragment_ops() passes (it changes no pixel: not drawn, no texture unit read). Else false with the register whose
   // memory is outside VRAM and FCRAM (INDEXBUFFER_CONFIG, ATTRIBBUFFERi_OFFSET), the one
@@ -144,15 +150,15 @@ class Pipeline final : public pica::Renderer {
   // array b at vertex_offset(b) of vertex_buffer(b); shaders() holds the compiled vertex
   // shaders, programs() the linked programs.
   //
-  // Round 118: the indices and the vertex arrays are not each a buffer of their own any more,
+  // The indices and the vertex arrays are not each a buffer of their own any more,
   // made anew for every draw (glBufferData), but go one after another into two streams, a
   // buffer for indices and one for vertices of kStreamBytes each, written through
   // glMapBufferRange without waiting for the GPU (GL_MAP_UNSYNCHRONIZED_BIT: no range is written
   // twice before the stream is given new storage, glBufferData with no data, when a draw's
   // bytes would not fit after the last). On the RG DS the uploads and the draw call were most
-  // of a draw's CPU time (docs/reviews/203).
+  // of a draw's CPU time.
   bool draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) override;
-  // ROADMAP item 158 (D59): the player's mode asks `fn(ctx, gpu, stop)` whether a draw that
+  // The player's mode asks `fn(ctx, gpu, stop)` whether a draw that
   // would stop is left out (pica.h, Renderer::left_out); without one (nullptr, the default) it
   // stops. A draw that draw() refused has changed no pixel of the targets (it fails before its
   // draw call, or after a count that writes nothing); the GL state it set is on this class's
@@ -190,10 +196,10 @@ class Pipeline final : public pica::Renderer {
   // that alpha, and stops instead (A292).
   bool alpha_unknown(uint32_t addr, uint32_t size) const { return unknown_alpha(addr, size); }
 
-  // After draw() returned false for one of round 100's cases, the case, named after "pica: STOP "
+  // For a rejected draw, the reason printed after "pica: STOP "
   // (the replay prints it in place of the register's line), else nullptr; cleared by each draw.
   //
-  // Round 100 (ledger A291, A292): a draw whose combined alpha depends on the lighting's output
+  // A draw (ledger A291, A292) whose combined alpha depends on the lighting's output
   // with lighting off (pica::Combiner::unknown_alpha) is drawn with its alpha not written, when
   // nothing in the draw shows that alpha: no alpha test but Always, no blend factor of the
   // source alpha on the colour channels. Its colour buffer (address and size) is then kept as
@@ -204,7 +210,7 @@ class Pipeline final : public pica::Renderer {
   // DisplayTransfer reads it as before: its only output kind is RGB8 (A292). Neither a MEMORY
   // record nor a later draw takes a buffer off the list.
   //
-  // Round 118 (ledger A360): for the blend the list is per pixel. Each listed buffer has a
+  // The blend keeps a per-pixel list (ledger A360). Each listed buffer has a
   // record, an R8 texture of its size at colour attachment 1 of every draw into it
   // (Targets::tag): 1 where a draw of the kind above left the alpha, 0 where a draw wrote an
   // alpha of its own (alpha writes on, no blend factor of the destination on the alpha half),
@@ -224,11 +230,11 @@ class Pipeline final : public pica::Renderer {
   // A draw left out (leave_out) leaves no case behind for a later stop of another kind to name.
   void forget_stop_case() { stop_case_ = nullptr; }
 
-  // The colour buffers whose alpha was left unknown (round 100, 118): a record of GL alone,
+  // The colour buffers whose alpha was left unknown: a record of GL alone,
   // which a savestate does not hold (docs/savestate.md), so a save is refused while there is one.
   uint32_t unknown_buffers() const { return unknowns_; }
 
-  // Round 152: the next draw sends all of its fixed-function state again (state_ below). Call it
+  // The next draw sends all of its fixed-function state again (state_ below). Call it
   // when GL state was changed by anyone but this class and Targets' passes: the replay does at
   // the start of each frame record, after the app's present.
   // Without kLeverSeparable also the program in use (used_): the app's present installs its own.
@@ -242,8 +248,8 @@ class Pipeline final : public pica::Renderer {
   // its c0-c95 as one more instance. A repeat: the register file the same but for the vertex
   // shader's float uniform registers and the draw's triggers (repeat_ignored(), pipeline.cpp),
   // the same draw, shader program and fog table, and nothing run in between. The game's light
-  // ball and light arrow hits draw ~250 such quads a picture, each changing c20-c22 alone (round
-  // 236, the host replay of the Ganondorf recording). draw_held() makes the held draw's call: one
+  // ball and light arrow hits draw ~250 such quads a picture, each changing c20-c22 alone (host
+  // replay of the Ganondorf recording). draw_held() makes the held draw's call: one
   // draw as before, or one instanced draw of the held pipeline's variant that reads instance i's
   // c0-c95 from a uniform buffer (vshader::Cache::get, `instanced`). It runs before the next
   // draw that is no repeat, before every Targets call that can run GL work (Targets::before_gl),
@@ -265,7 +271,7 @@ class Pipeline final : public pica::Renderer {
   // Not exact: two kinds can put fragments of equal depth on one pixel, and under Less the first
   // drawn wins such a tie. tools/replay-same.sh, slots against PICA_REPLAY_SINGLE=1: p5-scene1
   // (3101 frames) SAME; the Ganondorf capture 37 of its 15451 game frames differ, 1-2 pixels each
-  // (max 93 a channel, block 0.70), where meshes meet - accepted by the owner (ROADMAP D57).
+  // (max 93 a channel, block 0.70), where meshes meet - accepted by the owner.
   static constexpr uint32_t kSlots = 4;
   // Repeats are held only after this call, by an owner that calls draw_held() at the end of
   // each frame (replay.cpp one_frame). Without it every draw is drawn when it comes: a caller
@@ -288,7 +294,7 @@ class Pipeline final : public pica::Renderer {
   uint32_t deferred_most() const { return deferred_most_; }
 
  private:
-  // Round 152: the fixed-function state a draw sets, as last sent, and which items of it are
+  // The fixed-function state a draw sets, as last sent, and which items of it are
   // known (have_, bit per item); a draw sends an item only when it differs or is not known. GL
   // keeps such state until it is set again ("glEnable ... glBlendFunc ...", the ES 3.2 state
   // tables), and in a frame only this class and Targets' passes set it: those put back what they
@@ -435,12 +441,12 @@ class Pipeline final : public pica::Renderer {
   bool unknown_alpha(uint64_t addr, uint64_t size) const;
   // Makes u's record and its copy, all 0 (no alpha left unknown yet); false when GL fails.
   static bool make_tag(UnknownAlpha* u);
-  // Round 118: the uniforms a draw sets on its program (pipeline.cpp's table, kUniformName), and
+  // The uniforms a draw sets on its program (pipeline.cpp's table, kUniformName), and
   // per linked program their locations, looked up once, and the bytes last sent. A program keeps
   // a uniform's value until it is set again or the program is linked again (glUniform -
   // Khronos (OpenGL ES 3).html), and the cache's programs are linked once: a value equal to the
   // last one sent need not be sent again. On the RG DS the draws' uniform calls were the largest
-  // part of a draw's CPU time but the draw call (round 118, docs/reviews/203).
+  // part of a draw's CPU time but the draw call.
   enum Uniform : int {
     kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUFogColour,
     kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUSquash, kULit, kULight,
@@ -449,20 +455,19 @@ class Pipeline final : public pica::Renderer {
   // Without kLeverSeparable a record is a linked program's, of both stages' uniforms: each pair has its
   // own (its own GL program name), and a variant gets the held program's values (make_variant).
   struct Sent {
-    uint32_t program;  // round 126: the separate program it records (glProgramUniform)
+    uint32_t program;  // the separate program it records (glProgramUniform)
     int32_t loc[kUniforms];
     bool have[kUniforms];
     uint8_t* last;  // each uniform's bytes at its offset (pipeline.cpp, kUniformAt)
   };
   Sent& sent(uint32_t program);
-  // Sends uniform u (its size and type from the table) to the record's program (round 126:
-  // glProgramUniform, in use or not), unless the program has that value already; nothing when
-  // the program has no such uniform.
+  // Sends uniform u to the record's program with glProgramUniform only when
+  // the uniform exists and its value changed.
   void set(Sent& s, Uniform u, const void* value) { set(s, u, value, gl_); }
   void set(Sent& s, Uniform u, const void* value, calls::Log& log);
   Sent** sent_ = nullptr;  // by program name; nullptr until that program's first draw
   uint32_t sent_cap_ = 0;
-  uint32_t query_ = 0;  // the occlusion query of the blend's count (round 118)
+  uint32_t query_ = 0;  // the occlusion query of the blend's count
   // Sets stop_case_ to "<name of reg> <what>" and *stop to reg; returns false.
   bool refuse(uint32_t reg, const char* what, uint32_t* stop);
   UnknownAlpha unknown_[kUnknownBuffers] = {};
@@ -475,11 +480,11 @@ class Pipeline final : public pica::Renderer {
   const uint8_t* vram_;
   const uint8_t* fcram_;
   uint32_t vao_ = 0;
-  // Round 118: the two streams (0 vertices, 1 indices), where the next bytes go in each, and
+  // The two streams (0 vertices, 1 indices), where the next bytes go in each, and
   // where the last draw's indices and vertex arrays are.
   uint32_t stream_[2] = {}, stream_end_[2] = {}, index_at_ = 0, vertex_at_[12] = {};
-  uint32_t enabled_ = 0;  // round 121: the attribute arrays enabled in vao_, by register
-  // Round 152: the texture units' GLSL (pica::texunit_glsl) of the last draw that read a unit,
+  uint32_t enabled_ = 0;  // the attribute arrays enabled in vao_, by register
+  // The texture units' GLSL (pica::texunit_glsl) of the last draw that read a unit,
   // and what it was made from - the units read and the vertex shader's outputs, their
   // semantics and the texture coordinates' places, which is all texunit_glsl() reads. A draw
   // with the same is given the same text, not a new one (vsnprintf on every draw).
@@ -516,6 +521,9 @@ class Pipeline final : public pica::Renderer {
     void written(uint32_t addr, uint32_t size) override {
       p_.textures_.written(addr, size);
       p_.kept_.written(addr, size);
+#ifdef BOSS_REPLAY
+      boss::written(addr, size);
+#endif
     }
     Pipeline& p_;
   } told_{*this};

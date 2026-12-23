@@ -12,7 +12,7 @@ namespace pica {
 namespace {
 
 // A handler runs after a write has been stored. It returns false when the write asks for
-// something with no implementation: processing then stops, naming the id (ROADMAP D16).
+// something with no implementation: processing then stops, naming the id (D16).
 using Handler = bool (*)(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 
 // Configuration and data-transfer registers, the 11 ids without a name on the page among them
@@ -76,14 +76,14 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 // GPUREG_FLAT_SHADING (0x058): bit 0 "Flat shading (0 = disabled, 1 = enabled)"; "when flat shading
 // is enabled, the vertex color (including alpha) of the last vertex of each triangle is used for
 // the whole triangle"; "bit 8 has no known effect" (GPU_Internal Registers - 3dbrew.html). The
-// draws interpolate every output, so a write that leaves bit 0 set stops by name (round 090; D16).
+// draws interpolate every output, so a write that leaves bit 0 set stops by name (D16).
 // The register as stored is read, so a masked write that keeps an earlier bit stops too.
 bool flat_shading(Gpu& gpu, uint32_t id, uint32_t, uint32_t) { return (gpu.reg(id) & 1) == 0; }
 
 // GPUREG_RASTER_PIXEL_MASK (0x060): bits 8-9 "Raster pixel mask mode ... 0 All pixels", the other
 // values restrict rasterization to some pixels of each 2x2 block; bit 0 "Unknown" (same page). The
-// draws rasterize every pixel, so a write that leaves a mode other than 0 stops by name (round 090;
-// D16). Bit 0 alone does not: nothing says what it does.
+// draws rasterize every pixel, so a write that leaves a mode other than 0 stops by name (D16).
+// Bit 0 alone does not restrict rasterization.
 bool raster_pixel_mask(Gpu& gpu, uint32_t id, uint32_t, uint32_t) {
   return (gpu.reg(id) >> 8 & 3) == 0;
 }
@@ -227,7 +227,7 @@ bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
       f = {p[2] & 0xFFFFFF, (p[1] & 0xFFFF) << 8 | p[2] >> 24, (p[0] & 0xFF) << 16 | p[1] >> 16,
            p[0] >> 8, false};
     }
-    // Round 152: decoded here, once per write (Gpu::vsh_floats()), not on every draw: on the
+    // Decoded here, once per write (Gpu::vsh_floats()), not on every draw: on the
     // host replay of the sword route's heavy stretch (frames 13900-14299) decoding all 384
     // components per draw in vsh_config() was an eighth of the draws' CPU (perf), and the game
     // writes a few uniforms between draws.
@@ -416,7 +416,7 @@ bool draw_elements(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   g.restarted_ = false;
   if (stop == kNumRegs && g.renderer_->draw(g, d, &stop)) return true;
   if (stop == kNumRegs) stop = id;
-  // ROADMAP item 158 (D59): in the player's mode the renderer may leave the draw out (pica.h,
+  // In player mode (D59) the renderer may leave the draw out (pica.h,
   // Renderer::left_out). The register file keeps what was written, as for a draw that is drawn:
   // the next draw is decoded from it again, so one with the same state is left out too.
   if (g.renderer_->left_out(g, stop)) return true;
@@ -469,7 +469,7 @@ uint32_t framebuffer(const Gpu& g, Framebuffer* fb) {
 }
 
 uint64_t Gpu::vsh_program_hash() const {
-  // Round 121: kept until a code word or a descriptor is written (vsh_transfer clears it). On the
+  // Kept until a code word or a descriptor is written (vsh_transfer clears it). On the
   // RG DS every draw asked for it (vshader::Cache::get), 2560 bytes hashed each time.
   if (vsh_hashed_) return vsh_hash_;
   uint64_t h = 0xCBF29CE484222325u;
@@ -519,6 +519,9 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
 }
 
 bool word_by_word = false;
+#ifdef BOSS_GAME
+bool quick_store = false;
+#endif
 
 // Of the 61000 parameters a picture of the Ganondorf fight's lightning writes (the recording's
 // frames 16800-16999), 30 % are float uniforms, 16 % the fog table, 7 % fixed attributes, and most of
@@ -650,6 +653,33 @@ Status Gpu::submit(const uint32_t* words, size_t count) {
     }
     const uint32_t id = header & 0xFFFF, mask = (header >> 16) & 0xF;
     const bool consecutive = (header >> 31) != 0;
+#ifdef BOSS_GAME
+    // A pure store never triggers a handler. The common single-register case
+    // needs neither the parameter loop nor a variable-size copy. A repeated
+    // write to the same register leaves only the last masked value visible.
+    if (quick_store && !word_by_word && id < kNumRegs && kStored.n[id]) {
+      if (!extra || !consecutive) {
+        const uint32_t value = words[i + (extra ? extra + 1 : 0)];
+        if (mask == 0xF) {
+          regs_[id] = value;
+          written_[id] = 0xF;
+        } else {
+          const uint32_t bytes = byte_mask(mask);
+          regs_[id] = (regs_[id] & ~bytes) | (value & bytes);
+          written_[id] |= uint8_t(mask);
+        }
+        i += size;
+        continue;
+      }
+      if (mask == 0xF && extra < kStored.n[id]) {
+        regs_[id] = words[i];
+        memcpy(regs_ + id + 1, words + i + 2, extra * sizeof(uint32_t));
+        memset(written_ + id, 0xF, extra + 1);
+        i += size;
+        continue;
+      }
+    }
+#endif
     for (uint32_t k = 0; k <= extra; ++k) {
       const uint32_t reg = consecutive ? id + k : id;
       if (finalized_) {

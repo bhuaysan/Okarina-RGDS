@@ -25,6 +25,56 @@ Optional, each a named skip or one failing check without it: `strace` (three sav
 `tests/guest`), the address sanitizer's runtime `libasan`/`libubsan` (one run of `tests/pica`),
 `PySide6` for python3 (the builder's window, `tests/builder`).
 
+## Linux on the RG DS Plus
+
+Install `glslangValidator`, `curl`, GNU tar, xz and binutils on the host.
+Build the arm64 image once with `sh tools/linux/build.sh --image`.
+From the repository root run
+
+```sh
+sh tools/build-guest.sh
+sh tools/linux/package.sh
+```
+
+This builds both players and writes `build/linux-release/Okarina.sh`.
+Use `sh tools/linux/package.sh --bin build/linux-arm64` after a separate
+`sh tools/linux/build.sh`. The GLES-only option is
+`PLUS_VULKAN=0 sh tools/linux/package.sh`.
+
+For Vulkan, the NDK's host Clang targets Linux using the arm64 image's
+headers. The first build fetches pinned Debian arm64 archives under
+`build/linux-vulkan/deb/`. For an offline build put the filenames listed
+in [arm64.sha256](../tools/linux/vulkan/arm64.sha256) there first. The
+build checks each digest before extraction. PanVK 26.1.6 and its private
+loader are scoped to the Vulkan player. The package includes the Debian
+copyright notices and the two transfer shaders. It builds without a
+ROM catalogue. The player learns shaders on the device. See the
+[Vulkan measurements](../tools/linux/vulkan/README.md#savestates-on-the-plus-2026-12-23).
+
+## Compiler cache
+
+When `ccache` is on PATH, `tools/compile.sh` uses it for host CMake targets, the
+PICA sanitizer build, the NDK guests, the APK native library and the synthetic guest
+C programs. An explicit CMake C++ launcher takes precedence. Without ccache the
+launcher runs the compiler directly. Linking and test execution always stay outside
+the cache.
+
+The default directory is `build/ccache`. Set `CCACHE_DIR` to an absolute path to
+share a cache or isolate a measurement. Inspect the default with
+`CCACHE_DIR="$PWD/build/ccache" ccache -s`. Use `CCACHE_DISABLE=1` to bypass caching.
+
+## Local preflight CPU use
+
+Both stages of `sh tools/preflight.sh`, including Git hooks, use the first four logical
+CPUs allowed to the calling process on Linux. Child processes inherit the CPU affinity
+and a nice value of at least 10. The default allows two fixture areas at once, with two
+workers each for the app and guest tests. Other stages can overlap on the same CPUs.
+
+Use `PREFLIGHT_CPUS=2 sh tools/preflight.sh` for a smaller limit or set it to `8` for
+a larger one. Export the variable in the shell that runs Git to apply it to hooks.
+`PREFLIGHT_CPUS=0` or a nonempty `CI` leaves affinity, priority and parallelism unchanged.
+A busy host can extend elapsed time because other work has priority.
+
 ## The Android tools: where they are and how they are driven
 
 Everything is under `~/Tools/android-sdk` (not on `PATH`; `adb` is

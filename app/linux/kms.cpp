@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 
 #include "app_log.h"
 #include "ledger.h"
@@ -319,6 +320,12 @@ void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
     o->record(*st, st->queued_id, kUnknown);
     return;
   }
+#ifdef PLUS_VULKAN
+  static const bool trace = std::getenv("VK_PLAY_TRACE") != nullptr;
+  if (trace)
+    fprintf(stderr, "VK_FLIP %d %lld %llu\n", st->index, (long long)t,
+            (unsigned long long)st->queued_id);
+#endif
   o->record(*st, st->queued_id, t);
   st->grid = t;
 }

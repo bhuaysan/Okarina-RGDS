@@ -912,4 +912,13 @@ else
   echo "FAIL: tests/tools/site-release-json-check.py:"; sed 's/^/      /' "$FIX/site-release-json.txt" | tail -n 12; fail=1
 fi
 
+if "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -Itools/linux/vulkan -Iruntime/pica \
+    tests/tools/vulkan-readback.cpp runtime/pica/transfer.cpp runtime/pica/texture.cpp -o "$FIX/vulkan-readback" &&
+    "$FIX/vulkan-readback"; then
+  echo "ok:   Vulkan colour readback and tiled TextureCopy"
+else
+  echo "FAIL: Vulkan colour readback"
+  fail=1
+fi
+
 area_done tools

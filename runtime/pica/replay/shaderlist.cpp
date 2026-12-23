@@ -8,7 +8,7 @@
 // sub_003FAD68). The sweep's docstring holds the whole account; each fact is cited again where
 // the code below rests on it.
 // No per-title values: the EUR and JPN builds hold the same bytes at the same data addresses this
-// file reads (docs/spikes/S38-regions.md, "Question 1", the shader.* rows; ROADMAP item 145).
+// file reads (docs/spikes/S38-regions.md, "Question 1", the shader.* rows).
 #include "shaderlist.h"
 
 #include <stdarg.h>
@@ -496,7 +496,9 @@ void model_rows(Walk& w, const char* archive, const char* name, uint64_t at) {
       uint32_t n = 0;
       Why vwhy = {};
       if (material_words(md, mats, count, w.mats + kMatSize * i, v == 1, words, &n, &vwhy)) {
-        row(w, archive, name, int32_t(i), v == 1, words, n, nullptr);
+        const auto* m = w.mats + kMatSize * i;
+        w.visit(w.ctx, {archive, name, int32_t(i), v == 1, words, n, nullptr,
+                        m[4], m[0x134], m[0x135], le16(m + 0x136)});
       } else {
         any = true;
         ++w.counts->undecoded_variants;
@@ -836,6 +838,7 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
     return false;
   const uint64_t hash = fnv(source, strlen(source));
   free(source);
+  if (observe && origin_) observe(*origin_, hash, c.unknown_alpha);
   if (seen(hash) || failed_) return true;
   if (n_ == cap_) {
     const uint32_t cap = cap_ ? 2 * cap_ : 256;
@@ -865,9 +868,11 @@ constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x
 // When the colour channels depend on the lighting's output with lighting off and the draw gets
 // past fragment_ops() and lighting_off_shown() (the sweep's MAYBE), the draw counts its
 // fragments; under zero_factor() with the kCountFactorNonZero program, listed too.
-void List::add(const Word* words, uint32_t n) {
+void List::add(const Row& row) {
+  origin_ = &row;
   ++variants_;
-  add_variant(words, n, skips_);
+  add_variant(row.words, row.n, skips_);
+  origin_ = nullptr;
 }
 
 bool List::add_variant(const Word* words, uint32_t n, uint32_t* skips) {
@@ -928,7 +933,7 @@ bool find_file(void* ctx, const char* path, uint64_t offset, uint64_t size) {
 }
 
 void add_row(void* ctx, const Row& r) {
-  if (r.why == nullptr) static_cast<List*>(ctx)->add(r.words, r.n);
+  if (r.why == nullptr) static_cast<List*>(ctx)->add(r);
 }
 
 }  // namespace
@@ -1115,15 +1120,21 @@ bool List::add_code(const uint8_t* elf, size_t size, char* err, size_t err_size)
   // One code material: its words, then its programs (a second-class template's with the alpha
   // test off and on); one that does not decode or makes no program is undecoded (every one of
   // them is drawn by the game).
-  auto material = [&](const uint8_t* const* recs, uint32_t count, bool second = false) {
+  auto material = [&](const uint8_t* const* recs, uint32_t count, bool second = false,
+                      uint32_t va = 0) {
     ++code_.materials;
     bool ok = true;
     for (int v = 0; v < (second ? 2 : 1); ++v) {
       Word words[kMaxWords];
       uint32_t n = 0;
       Why why = {};
-      ok = ok && code_words(recs, count, v ? kAlphaGreater : kAlphaOff, words, &n, &why) &&
-           add_variant(words, n, skips);
+      Row row = {"", "code", int32_t(code_.materials), false, words, 0, nullptr};
+      row.template_va = va;
+      ok = ok && code_words(recs, count, v ? kAlphaGreater : kAlphaOff, words, &n, &why);
+      row.n = n;
+      origin_ = &row;
+      ok = ok && add_variant(words, n, skips);
+      origin_ = nullptr;
     }
     if (!ok) ++code_.undecoded;
   };
@@ -1180,7 +1191,7 @@ bool List::add_code(const uint8_t* elf, size_t size, char* err, size_t err_size)
     }
     const uint8_t* recs[6];
     for (int32_t s = 0; s < count; ++s) recs[s] = t + 0x28 + kRecSize * uint32_t(s);
-    material(recs, uint32_t(count), templates[i].second);
+    material(recs, uint32_t(count), templates[i].second, templates[i].va);
   }
   auto bytes = [](const uint16_t (&r)[20], uint8_t* b) {
     for (uint32_t i = 0; i < 20; ++i) b[2 * i] = uint8_t(r[i]), b[2 * i + 1] = uint8_t(r[i] >> 8);

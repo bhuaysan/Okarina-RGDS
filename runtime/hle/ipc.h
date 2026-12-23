@@ -174,31 +174,36 @@ bool threads_frames_set(const char* text, const char** why);
 // --frames would end it, with "guest: STOP forced at frame N (test)" (exit 3) - a STOP the app's
 // end screen and log can be tried with (ROADMAP item 126). threads.cpp.
 bool threads_stop_at_set(const char* text, const char** why);
-// The guest's --lever argument (ROADMAP D39): a mask of experimental levers, one bit each, as a
+// The guest's --lever argument is a mask of experimental levers, one bit each, as a
 // decimal number; the app passes its --ei lever extra here. Without it every bit is 0. Called by
 // main() before the game starts; false, with *why the reason, if it is not a decimal number or
 // names a bit no lever has. threads.cpp.
 // Retired bits, refused like any unknown one: 0 (a hand-over wakes only the new owner; always so
 // since its slice closed, threads.cpp hand_over), 1 (the write tracking's fault-ahead and bridged
 // re-guard; always so, capture.cpp).
-// Bit 2, kLeverDivider1 (ROADMAP item 111, docs/spikes/S22-frame-divider.md): the game draws every
-// VBlank instead of every second one; its logic steps once per drawn picture, so it also runs twice
-// as fast (case A of the spike). A measuring switch, never a way to play; runtime/guest/main.cpp.
+// Bit 2, kLeverDivider1. The game draws every VBlank instead of every second one.
+// Its logic steps once per drawn picture, so it also runs twice as fast.
+// A measuring switch, never a way to play (runtime/guest/main.cpp).
 constexpr uint32_t kLeverDivider1 = 1u << 2;
-// Bit 3, kLeverPanel (ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md): the game's
-// perspective covers 1.25 times more along the top screen's vertical axis, for the app to stretch
-// the 5:3 top onto a 4:3 panel; runtime/guest/main.cpp.
+// Bit 3, kLeverPanel. The game's perspective covers 1.25 times more along the top
+// screen's vertical axis so the app can stretch the 5:3 top onto a 4:3 panel
+// (runtime/guest/main.cpp).
 constexpr uint32_t kLeverPanel = 1u << 3;
 // Bit 10, kLeverInterp: each step of the game's logic is drawn twice, first half way between the last
 // step and this one (interp.cpp): 60 pictures a second, the game at its own speed. A prototype.
 // Bits 0, 4 to 9, 11 and 12 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
 // has one mask for both.
 constexpr uint32_t kLeverInterp = 1u << 10;
+// Bit 13, for A/B: use the frame queue and CPU alone, ignoring the audio reserve.
+constexpr uint32_t kLeverNoInterpReserve = 1u << 13;
+// Bit 14, for A/B: wait for all eight clear steps before drawing any extra pictures.
+constexpr uint32_t kLeverNoInterpRecovery = 1u << 14;
 // The guest's --interp-offer 1 places the same hooks, offered rather than asked for: when the title
 // has them, and the run goes on without them when it has not ("guest: interp not offered: <why>");
 // whether the pictures in between are drawn is then the app's word at each step (boundary.h
 // app_interp), so its menu can switch them while the game runs. The app gives it for the game.
-constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverInterp;
+constexpr uint32_t kLeversKnown =
+    kLeverDivider1 | kLeverPanel | kLeverInterp | kLeverNoInterpReserve | kLeverNoInterpRecovery;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
@@ -256,6 +261,9 @@ uint32_t capture_backlog();
 // --boundary's app_busy_us: the app's render thread's time at work in microseconds, wrapping;
 // 0 without the boundary. capture.cpp.
 uint32_t capture_app_busy_us();
+// The active DSP's reserve for drawing an extra picture (boundary.h interp_audio).
+namespace boundary { enum class InterpAudio; }
+boundary::InterpAudio capture_interp_audio();
 // Whether the app wants the pictures in between now (boundary.h app_interp); without the boundary
 // `otherwise`. capture.cpp.
 bool capture_interp_wanted(bool otherwise);

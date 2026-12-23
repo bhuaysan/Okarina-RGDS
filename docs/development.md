@@ -125,6 +125,11 @@ That folder holds game data and stays out of git.
 an A/B comparison. It runs in its own folder on the device, so the player's saves and caches
 are not touched, and it prints the same summary: the end line, the game's speed and the memory.
 
+For a slowdown or sound dropout at a known point, use
+[short replays from a savestate](architecture/09-performance.md#short-replays-from-a-savestate)
+by default. [Save the approach once](savestate.md#replaying-recorded-input-from-a-savestate-on-the-plus)
+and replay the same critical frames for each change.
+
 The acceptance runs (`docs/architecture/09-performance.md`, "The ship gate on the RG DS Plus")
 are replays too. They measure the version that is installed and install nothing:
 

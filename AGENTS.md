@@ -78,11 +78,16 @@ The RG DS is reached with `~/Tools/android-sdk/platform-tools/adb`.
 
 - A finding on the device decides the next step. Reproduce it with a replay, change one thing,
   replay again, and report both numbers.
+- For a repeatable slowdown, stutter or audio dropout, default to
+  [short replays from a savestate](docs/architecture/09-performance.md#short-replays-from-a-savestate).
+  Save once before the problem. Restore the same state and input for each variant, warm up,
+  then compare the same guest frames and the recovery. Use a longer run if the short one
+  misses the problem or its cause. Keep the full runs for confirmation and acceptance.
 - A comment that states a number says where it was measured. A choice that rests on a guess is
   marked `ASSUMPTION:` with what would prove it wrong.
 - Tests keep yesterday's behaviour. They do not show that the game plays well; the device does.
 - Small commits that say what changed and why. No round numbers, no new process files.
-- Older text names `ROADMAP.md`, `AGENTS.md`, review files and round numbers. They are not in
+- Older text names `ROADMAP.md`, review files and round numbers. They are not in
   this repository. Fix such a reference when you touch its file, not in a sweep.
 
 ## Open points

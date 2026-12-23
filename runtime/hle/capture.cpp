@@ -1,5 +1,5 @@
 // --capture DIR: a recording of what the game hands to the GPU, frame by frame, for pica-replay
-// (ROADMAP D13) and, one frame at a time, for the boundary's frame slots (D17). The format is
+// (D13) and, one frame at a time, for the boundary's frame slots (D17). The format is
 // docs/pica-capture.md; docs/overnight/058-a-capture.md is the card. Without --capture and
 // --boundary every function here returns at once and nothing else in the process changes.
 //
@@ -8,13 +8,13 @@
 // the CPU's data cache are recorded at the flush: FlushDataCache "calls svcFlushProcessDataCache
 // with the specified KProcess handle, address, and size" (GSPGPU_FlushDataCache),
 // FlushCacheRegions "calls svcFlushProcessDataCache for each buffer" (GSP Shared Memory). The
-// game also rewrites linear-heap buffers its draws read without flushing them (review 119, A91
+// game also rewrites linear-heap buffers its draws read without flushing them (A91
 // invalidated), so before every GX command that reads memory the linear-heap bytes that changed
 // since they were last recorded are recorded too, found by comparing the heap with a copy of
-// what the recording holds (ledger A111); since round 089 only the pages written since their last
+// what the recording holds (ledger A111). Only the pages written since their last
 // compare are compared (write tracking, below). Nothing here decodes a PICA200 register.
 //
-// --boundary PATH (round 078, ROADMAP D17): each frame record, as it ends, is also published
+// --boundary PATH (D17): each frame record, as it ends, is also published
 // into the frame queue of the boundary file the app created (runtime/shared/boundary.h); the
 // record is built by the same code whether it goes to capture.bin, to a slot, or to both. While
 // the ring is full the guest waits for the app (back-pressure, S11). The app asking to stop ends
@@ -23,11 +23,14 @@
 // frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the process
 // is written to the control page (run_state, exit_code).
 //
-// Round 103 (ROADMAP item 75, D24): when the app said it reads the boundary's audio ring
+// D24: When the app said it reads the boundary's audio ring
 // (audio_consumer), each audio frame the DSP's mixer makes is written there too, the guest
 // waiting at that idle while the app has the high-water mark's frames unread (boundary.h,
 // "Audio"); the app's stop request and the app found gone end the run there as at the frame
 // queue, a broken ring stops by name. Without --boundary, or without a consumer, nothing waits.
+#if defined(BOSS_GAME) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -66,15 +69,15 @@ uint32_t g_frame = 0;      // the frame being recorded: VBlank pairs raised befo
 uint8_t* g_buf = nullptr;  // the frame record being built: header, then its records
 uint32_t g_used = 0, g_size = 0, g_records = 0;
 
-// --measure N (round 089): the guest's own frame time split into stages, as a mean per frame
+// --measure N: the guest's own frame time split into stages, as a mean per frame
 // over each N frames, on one line "guest: MEASURE ..." (stderr). Off (0) by default: the times
 // differ run to run and every other line of the log must not. The stages (ns, summed over the
 // window): the compare of the linear heap with what the recording holds (record_changes without
 // the copies it makes), the copies into the frame record (lists, memory ranges, framebuffer
-// info), the writes of capture.bin, the wait for a free slot of the ring (since round 103 with
+// info), the writes of capture.bin, the wait for a free slot of the ring (including
 // the audio ring's wait and copy: the audio frames' time inside the frame) and the copy into it.
 // The rest of the frame's wall time is the game's code and every other service call.
-// Round 151 (ROADMAP item 106): two parts of that rest are named on the line's end, "in the game":
+// Two parts of that rest are named on the line's end, "in the game":
 // the DSP's audio frames (ipc_dsp.cpp dsp_audio_frame: the voices, the mixer, --audio-out; without
 // the audio ring's wait inside it, which is the wait stage's), as ms per frame, and the write
 // tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
@@ -85,9 +88,9 @@ uint32_t g_measure_from = 0;  // its first frame
 enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
 uint64_t g_stage[kStages] = {};
 uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window (faults: at its start)
-uint64_t g_dsp_ns = 0;                 // round 151: the audio frames' time in the window
+uint64_t g_dsp_ns = 0;                 // the audio frames' time in the window
 uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
-uint64_t g_fault_ns_from = 0;          // round 151: g_fault_ns at the window's start
+uint64_t g_fault_ns_from = 0;          // g_fault_ns at the window's start
 
 uint64_t now_ns() {
   timespec t;
@@ -115,10 +118,10 @@ constexpr uint32_t kPage = 0x1000, kBlock = 32;
 uint8_t* g_shadow = nullptr;
 uint32_t g_shadow_size = 0;
 
-// Write tracking (round 089, review 186): which pages of the linear heap may differ from the
+// Write tracking: which pages of the linear heap may differ from the
 // shadow, so that a compare reads those pages only, not the whole heap before every GX command
 // (49 of 50 s of a host run, docs/pica-capture.md "Size"; most of the guest's frame time on the
-// RG DS, review 186). A page that a compare left equal to the shadow is made read-only
+// RG DS). A page that a compare left equal to the shadow is made read-only
 // (mprotect, docs/reference/mprotect(2) - Linux man-pages 6.13.txt); the first write to it
 // raises SIGSEGV, and the handler makes it writable again and marks it dirty: only dirty pages
 // are compared at the next command, and every other page still equals the shadow. Invariant,
@@ -131,20 +134,20 @@ uint32_t g_shadow_size = 0;
 // capture_will_write first (ledger A217). The fault-ahead and the bridged re-guard (below) keep
 // this invariant: a page unguarded ahead of a fault is dirty, a freed or not-writable page is never unguarded, and a
 // bridged re-guard never makes a dirty or a freed page read-only. Soft-dirty bits and
-// userfaultfd's write protection were the other candidates; neither works on the RG DS's kernel
-// (review 186). That the store runs again after the handler returns is ledger A216.
+// userfaultfd's write protection were the other candidates; neither works on the RG DS's kernel.
+// That the store runs again after the handler returns is ledger A216.
 constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
 uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
 uint32_t g_guarded[kPages / 32];   // bit i: page i is read-only here and equals the shadow
 uint32_t g_seen_end = kLinear;     // the pages below were handed to the tracking, dirty at first
 struct sigaction g_old_segv;       // the action before ours, for a fault that is not ours
 volatile uint32_t g_fault_count = 0;   // tracked writes let through (--measure)
-// Round 151: the handler's time for those writes, with --measure (ns). Written by the handler
+// The handler's time for those writes, with --measure (ns). Written by the handler
 // only, read by measure_frame(); one guest thread runs at a time and the handler runs on it, so
 // the two never overlap (a 64-bit store is two on this CPU).
 volatile uint64_t g_fault_ns = 0;
 
-// Round 164 (ROADMAP item 107, lever 2): with --measure the shape of the faults and of the
+// Lever 2: With --measure the shape of the faults and of the
 // re-guard, summed over the run; all of it is touched only while g_measure != 0 (no clock for it
 // in the handler, one load and a branch otherwise). A "frame" is the span between two
 // capture_frame calls. g_seen_now bit i: page i faulted in this frame; g_seen_prev: in the last.
@@ -191,6 +194,13 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 // 147/208 (65 without). At the RG DS's costs (a fault 17.4-30.6 us, a compare 1.75-3.9 us) K = 8
 // saves the most: 45 faults less for 82 compares more; K = 16 saves 5 faults more for 61 compares.
 constexpr uint32_t kAhead = 8;
+#ifdef BOSS_GAME
+uint32_t g_ahead = kAhead;
+bool g_history, g_list_ahead;
+// Last record covering this page, from either memory ranges or lists.
+// A hint only: ahead_run still checks each candidate before unguarding it.
+volatile uint32_t g_recent[kPages], g_epoch;
+#endif
 constexpr uint32_t kBridgeMax = kBridge;   // mprotect of 8 pages costs as much as of 1 (same row)
 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
@@ -207,12 +217,24 @@ bool unguard_run(uint32_t i, uint32_t n) {
 bool unguard(uint32_t i) { return unguard_run(i, 1); }
 
 // (a): the number of pages to unguard for a fault on guarded page i, 1 + those after it that are
-// guarded and writable guest memory, at most kAhead of them.
+// guarded and writable guest memory, at most kAhead of them in the player.
 uint32_t ahead_run(uint32_t i) {
   uint32_t n = 1;
-  while (n <= kAhead && i + n < kPages && bit(g_guarded, i + n) &&
-         guest_range_writable(kLinear + (i + n) * kPage, kPage))
+#ifdef BOSS_GAME
+  const uint32_t limit = g_ahead;
+#else
+  constexpr uint32_t limit = kAhead;
+#endif
+  while (n <= limit && i + n < kPages && bit(g_guarded, i + n)) {
+#ifdef BOSS_GAME
+    // ASSUMPTION: recent consecutive writes predict the next bulk
+    // update. Test faults and compare time together on the late state.
+    if ((g_history || (g_list_ahead && n > kAhead)) && g_epoch - g_recent[i + n] > 4)
+      break;
+#endif
+    if (!guest_range_writable(kLinear + (i + n) * kPage, kPage)) break;
     ++n;
+  }
   return n;
 }
 
@@ -223,7 +245,7 @@ uint32_t ahead_run(uint32_t i) {
 // --capture (exit 139). A page the game freed is no longer writable guest memory: its stale
 // guard bit does not let a write through. Runs on the thread's signal stack (SA_ONSTACK; each
 // guest thread has one, trap.cpp, threads.cpp); only one guest thread runs at a time.
-// Round 151: with --measure the handler times itself, from its start to the page let through.
+// With --measure the handler times itself, from its start to the page let through.
 // clock_gettime is async-signal-safe (`docs/reference/signal-safety(7) - Linux man-pages
 // 6.13.txt`, the list), and errno is saved and restored around it as that page asks. Without
 // --measure the cost is one load of g_measure and a branch, twice per fault; no clock is read.
@@ -283,9 +305,117 @@ void tracking_start() {
   _exit(2);
 }
 
+#ifdef BOSS_GAME
+bool g_inplace = false, g_vector = false, g_proof = false, g_quad = false;
+// Only for the forced-pose image check. Hash the entire streams before
+// publication, including bytes the renderer might never read.
+struct StreamCheck {
+  uint64_t hash = 14695981039346656037ull;
+  unsigned count = 0;
+  void add(const void* data, uint32_t size) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (uint32_t i = 0; i < size; ++i) hash = (hash ^ p[i]) * 1099511628211ull;
+    ++count;
+  }
+};
+StreamCheck g_frames_check, g_audio_check;
+
+// Sample the lead-in, slowdown and recovery of the recorded encounter.
+// Defer I/O until playback ends so DSP writes cannot block on the log.
+struct FlowEvent {
+  uint64_t ns;
+  uint32_t frame, backlog, written, unread;
+  char kind;
+};
+// Read the process clock because the scheduler can hand work to a
+// different guest thread between publication and the next DSP frame.
+struct Span {
+  uint64_t wall, cpu, compare, pages;
+  uint32_t frame, faults, guards;
+  char kind;
+};
+Span g_spans[4096];
+unsigned g_span_count, g_guards;
+bool g_span_trace, g_span_open;
+uint64_t g_compare;
+void span(char kind) {
+  if (!g_span_trace) return;
+  if (kind == 'P') {
+    if (g_frame < 15400 || g_frame >= 16300) return;
+    if (g_span_open) fail("STOP publication without intervening DSP write");
+    g_span_open = true;
+  }
+  if (!g_span_open) return;
+  if (g_span_count == sizeof g_spans / sizeof *g_spans) fail("STOP span trace full");
+  timespec t;
+  if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)) fail("STOP span process clock");
+  g_spans[g_span_count++] = {boundary::BossWait::now(), uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec,
+                             g_compare, g_pages, g_frame, g_fault_count, g_guards, kind};
+  if (kind == 'D') g_span_open = false;
+}
+
+FlowEvent g_flow[8192];
+unsigned g_events;
+bool g_trace_flow;
+void flow(char kind) {
+  if (!g_trace_flow || g_frame < 15400 || g_frame >= 16300) return;
+  if (g_events == sizeof g_flow / sizeof *g_flow) fail("STOP flow trace full");
+  auto& c = *g_boundary.control;
+  const auto written = boundary::load(c.audio_written);
+  g_flow[g_events++] = {boundary::BossWait::now(), g_frame, capture_backlog(),
+                         written, written - boundary::load(c.audio_read), kind};
+}
+
+#if defined(__ARM_NEON)
+// Only equality matters. Compare the entire block, including its last
+// byte, without a library call between each pair of 32-byte blocks.
+uint32x2_t difference(const uint8_t* a, const uint8_t* b) {
+  static_assert(kBlock == 32);
+  const uint8x16_t x = veorq_u8(vld1q_u8(a), vld1q_u8(b));
+  const uint8x16_t y = veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16));
+  const uint32x4_t bits = vreinterpretq_u32_u8(vorrq_u8(x, y));
+  return vorr_u32(vget_high_u32(bits), vget_low_u32(bits));
+}
+bool equal_block(const uint8_t* a, const uint8_t* b) {
+  const uint32x2_t bits = difference(a, b);
+  return vget_lane_u32(vpmax_u32(bits, bits), 0) == 0;
+}
+
+// Four independent blocks per scalar result. Each byte is 0xff for
+// a changed block and zero otherwise, in ascending address order.
+uint32_t changed_four(const uint8_t* a, const uint8_t* b) {
+  const auto lo = vpmax_u32(difference(a, b), difference(a + 32, b + 32));
+  const auto hi = vpmax_u32(difference(a + 64, b + 64), difference(a + 96, b + 96));
+  const auto changed = vcgtq_u32(vcombine_u32(lo, hi), vdupq_n_u32(0));
+  const auto half = vmovn_u32(changed);
+  const auto bytes = vmovn_u16(vcombine_u16(half, half));
+  return vget_lane_u32(vreinterpret_u32_u8(bytes), 0);
+}
+#endif
+uint8_t* g_local = nullptr;
+uint32_t g_local_size = 0, g_direct_frames = 0;
+bool g_in_slot = false;
+void try_slot() {
+  // The acquired done count releases this slot to the sole producer.
+  // If the renderer is still reading it, keep working in the local
+  // buffer and let publish() wait as usual at the end of the record.
+  if (g_boundary.control && capture_backlog() < boundary::kFrameSlots) {
+    g_local = g_buf;
+    g_local_size = g_size;
+    g_buf = boundary::slot(g_boundary, g_frame) + boundary::kSlotHeaderBytes;
+    g_size = boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes;
+    g_in_slot = true;
+    ++g_direct_frames;
+  }
+}
+#endif
+
 void put(const void* bytes, uint32_t size) {
   const uint64_t t0 = stage_start();
   if (size > g_size - g_used) {
+#ifdef BOSS_GAME
+    if (g_in_slot) fail("STOP boundary: record exceeds the frame slot");
+#endif
     uint32_t want = g_size == 0 ? 0x10000 : g_size;
     while (want - g_used < size) {
       if (want > 0x80000000u) fail("a frame record is larger than 2 GiB");
@@ -312,6 +442,10 @@ void record(uint32_t type, uint32_t payload) {
 
 void frame_begin() {
   g_used = 0;
+#ifdef BOSS_GAME
+  g_epoch = g_frame;
+  if (g_inplace) try_slot();
+#endif
   g_records = 0;
   put_u32(kFrameMagic);
   put_u32(g_frame);
@@ -342,7 +476,7 @@ void boundary_end(int code, const char* line, bool ended = true) {
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
   g_boundary.control = nullptr;   // nothing more is published
   // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
-  // end it a second time (review 178: it was then recorded twice and pica-replay refused it).
+  // end it a second time or pica-replay will reject the duplicate.
   g_frame_ended = ended;
   if (!g_exiting) exit(code);
 }
@@ -382,6 +516,20 @@ uint32_t capture_app_busy_us() {
   return g_boundary.control == nullptr ? 0 : boundary::load(g_boundary.control->app_busy_us);
 }
 
+#ifdef BOSS_GAME
+uint32_t boss_unread() {
+  if (!g_boundary.control) return 0;
+  const auto& c = *g_boundary.control;
+  const uint32_t read = boundary::load(c.audio_read);
+  return boundary::load(c.audio_written) - read;
+}
+#endif
+
+boundary::InterpAudio capture_interp_audio() {
+  if (g_boundary.control == nullptr || !dsp_started()) return boundary::InterpAudio::kInactive;
+  return boundary::interp_audio(*g_boundary.control);
+}
+
 namespace {
 
 // --boundary: the finished frame record into the next slot (boundary.h, publish()).
@@ -403,7 +551,14 @@ void publish() {
     }
     t0 = stage_add(kWait, t0);
   }
+#ifdef BOSS_GAME
+  flow('B');
+#endif
   const boundary::Publish published = boundary::publish(g_boundary, g_frame, g_buf, g_used);
+#ifdef BOSS_GAME
+  flow('P');
+  span('P');
+#endif
   stage_add(kSlot, t0);
   switch (published) {
     case boundary::Publish::kOk:
@@ -436,7 +591,17 @@ void frame_end() {
     g_offset += g_used;
     stage_add(kFile, t0);
   }
+#ifdef BOSS_GAME
+  if (g_proof) g_frames_check.add(g_buf, g_used);
+#endif
   publish();
+#ifdef BOSS_GAME
+  if (g_in_slot) {
+    g_buf = g_local;
+    g_size = g_local_size;
+    g_in_slot = false;
+  }
+#endif
 }
 
 // --measure (spike S43): a frame whose game time (its wall time less the stages above, as on the
@@ -491,7 +656,7 @@ void measure_reset(uint64_t at, uint32_t frame) {
   for (uint64_t& v : g_stage) v = 0;
   g_pages = g_commands = g_bytes = 0;
   g_faults = g_fault_count;
-  g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;   // round 151
+  g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;
   g_shape_from = g_shape;
 }
 void measure_window(uint32_t frame, uint64_t t);
@@ -548,6 +713,26 @@ void at_exit() {
   if (!g_on) return;
   g_exiting = true;
   if (!g_frame_ended) frame_end();
+#ifdef BOSS_GAME
+  fprintf(stderr, "guest: pace %u\n", boundary::pace_reserve);
+  for (unsigned i = 0; i < g_events; ++i) {
+    const auto& e = g_flow[i];
+    fprintf(stderr, "FLOW %c %u %llu %u %u %u\n", e.kind, e.frame,
+            (unsigned long long)e.ns, e.backlog, e.written, e.unread);
+  }
+  for (unsigned i = 0; i < g_span_count; ++i) {
+    const auto& e = g_spans[i];
+    fprintf(stderr, "SPAN %c %u %llu %llu %llu %llu %u %u\n", e.kind, e.frame,
+            (unsigned long long)e.wall, (unsigned long long)e.cpu,
+            (unsigned long long)e.compare, (unsigned long long)e.pages, e.faults, e.guards);
+  }
+  if (g_proof)
+    fprintf(stderr, "STREAMS %u %016llx %u %016llx\n", g_frames_check.count,
+            (unsigned long long)g_frames_check.hash, g_audio_check.count,
+            (unsigned long long)g_audio_check.hash);
+  fprintf(stderr, "guest: vector %d\n", g_vector);
+  fprintf(stderr, "guest: inplace %d frames %u\n", g_inplace, g_direct_frames);
+#endif
   if (g_data != nullptr && (fclose(g_data) != 0 || fclose(g_index) != 0))
     fail("cannot write the recording");
   g_data = nullptr;
@@ -559,6 +744,20 @@ void at_exit() {
 void start() {
   if (g_on) return;
   g_on = true;
+#ifdef BOSS_GAME
+#ifdef __ARM_NEON
+  g_vector = getenv("VECTOR_BLOCKS") != nullptr;
+  g_quad = getenv("QUAD_BLOCKS") != nullptr;
+#else
+  if (getenv("QUAD_BLOCKS")) fail("STOP quad blocks need NEON");
+#endif
+  if (getenv("SHORT_AHEAD")) g_ahead = 3;
+  g_history = getenv("HISTORY_AHEAD") != nullptr;
+  if (g_history) g_ahead = 32;
+  g_list_ahead = getenv("LIST_AHEAD") != nullptr;
+  if (g_list_ahead) g_ahead = 96;
+  fprintf(stderr, "guest: quad %d ahead %u\n", g_quad, g_ahead);
+#endif
   tracking_start();
   frame_begin();
   atexit(at_exit);
@@ -590,6 +789,9 @@ void shadow_grow(uint32_t end) {
 // Write-protects pages [from, to) (indices) that a compare left equal to the shadow.
 void guard(uint32_t from, uint32_t to) {
   if (from == to) return;
+#ifdef BOSS_GAME
+  if (g_span_open) ++g_guards;
+#endif
   const uint64_t t0 = stage_start();
   if (mprotect(reinterpret_cast<void*>(kLinear + from * kPage), (to - from) * kPage, PROT_READ) != 0)
     fail("cannot write-protect the linear heap");
@@ -625,6 +827,9 @@ bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
 // skipped: nothing may read it. A compared page that is writable guest memory is guarded again;
 // one that is not writable (a read-only commit) stays dirty and is compared at every command.
 void record_changes() {
+#ifdef BOSS_GAME
+  const uint64_t begin = g_span_open ? boundary::BossWait::now() : 0;
+#endif
   const uint64_t t0 = stage_start();
   const uint64_t copied = g_stage[kCopy];
   const uint32_t end = linear_heap_end();
@@ -655,9 +860,29 @@ void record_changes() {
       const uint8_t* had = g_shadow + (page - kLinear);
       if (memcmp(now, had, kPage) == 0) {
         close(page);
+#if defined(BOSS_GAME) && defined(__ARM_NEON)
+      } else if (g_quad) {
+        for (uint32_t b = 0; b < kPage; b += 4 * kBlock) {
+          uint32_t mask = changed_four(now + b, had + b);
+          if (!mask) {
+            close(page + b);
+          } else if (mask == UINT32_MAX) {
+            if (!run) run = page + b;
+          } else {
+            for (uint32_t offset = 0; offset < 4 * kBlock; offset += kBlock, mask >>= 8) {
+              if (!(mask & 255)) close(page + b + offset);
+              else if (!run) run = page + b + offset;
+            }
+          }
+        }
+#endif
       } else {
         for (uint32_t b = 0; b < kPage; b += kBlock) {
+#if defined(BOSS_GAME) && defined(__ARM_NEON)
+          if (g_vector ? equal_block(now + b, had + b) : memcmp(now + b, had + b, kBlock) == 0)
+#else
           if (memcmp(now + b, had + b, kBlock) == 0)
+#endif
             close(page + b);
           else if (run == 0)
             run = page + b;
@@ -673,6 +898,9 @@ void record_changes() {
   close(kLinear + next * kPage);
   // After the compare and its records (which read the pages): nothing has written since.
   guard(guard_from, guard_to);
+#ifdef BOSS_GAME
+  if (begin) g_compare += boundary::BossWait::now() - begin;
+#endif
   if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
 }
 
@@ -693,11 +921,21 @@ bool capture_set(const char* dir, const char** why) {
 }
 
 bool capture_boundary_set(const char* path, const char** why) {
-  // The first frame published is the one being recorded: 0, or a loaded state's (round 185).
+  // The first frame published is the one being recorded: 0, or a loaded state's.
   if (!boundary::attach(path, &g_boundary, why, g_frame)) {
     g_boundary.control = nullptr;
     return false;
   }
+#ifdef BOSS_GAME
+  if (const char* reserve = getenv("PACE_RESERVE")) {
+    if (strcmp(reserve, "14") && strcmp(reserve, "18")) fail("STOP bad PACE_RESERVE");
+    boundary::pace_reserve = atoi(reserve);
+  }
+  g_trace_flow = getenv("FLOW_TRACE") != nullptr;
+  g_span_trace = getenv("SPAN_TRACE") != nullptr;
+  g_proof = getenv("BOSS_PATTERN") != nullptr;
+  g_inplace = getenv("DIRECT_RECORD") != nullptr;
+#endif
   boundary::set_state(g_boundary, boundary::kRunning, 0);
   if (g_interp_told != 0) boundary::store(g_boundary.control->guest_interp, g_interp_told);
   if (g_boots_told != 0) boundary::store(g_boundary.control->guest_boots, g_boots_told);
@@ -705,7 +943,7 @@ bool capture_boundary_set(const char* path, const char** why) {
   return true;
 }
 
-// --- savestates over the boundary (round 185; boundary.h "Savestates") ------------------------
+// --- savestates over the boundary (boundary.h "Savestates") ------------------------
 // Both writers hold the save queue lock. The boundary stays attached until the queue drains.
 void capture_commit(uint32_t status) {
   if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_commit, status);
@@ -815,10 +1053,16 @@ bool capture_state_load(uint32_t frame, uint32_t size) {
 // Where the shadow's byte at heap offset `offset` (below the size capture_state_load gave) is.
 uint8_t* capture_shadow_at(uint32_t offset) { return g_shadow + offset; }
 
-// --boundary's audio ring (round 103): one audio frame of the mixer, at the idle that raised it.
-// Round 151 (--measure): an audio frame of the DSP begins and ends (dsp_audio_frame): its time
-// without the audio ring's wait inside it goes to the line's dsp. Nothing while --measure is off.
+// --boundary's audio ring: one audio frame of the mixer, at the idle that raised it.
+#ifdef BOSS_GAME
+void boss_span_step() { span('S'); }
+#endif
+
+// --measure excludes waits for space in the ring from the DSP time.
 void capture_dsp_begin() {
+#ifdef BOSS_GAME
+  span('M');
+#endif
   if (g_measure == 0) return;
   g_dsp_wait0 = g_stage[kWait];
   g_dsp_t0 = now_ns();
@@ -831,10 +1075,19 @@ void capture_dsp_end() {
 
 void capture_boundary_audio(const int16_t* frame) {
   if (g_boundary.control == nullptr || g_boundary.control->audio_consumer == 0) return;
+#ifdef BOSS_GAME
+  if (g_proof) g_audio_check.add(frame, boundary::kAudioFrameBytes);
+#endif
   static boundary::AudioWriter writer;
   char line[160];
   const uint64_t t0 = stage_start();
   const boundary::Audio a = boundary::write_audio(g_boundary, writer, frame);
+#ifdef BOSS_GAME
+  if (a == boundary::Audio::kWritten) {
+    span('D');
+    flow('D');
+  }
+#endif
   stage_add(kWait, t0);
   switch (a) {
     case boundary::Audio::kWritten:
@@ -855,8 +1108,8 @@ void capture_boundary_audio(const int16_t* frame) {
   }
 }
 
-// --boundary's input block (round 082): the app's latest sample, read without waiting; the
-// latch (round 096) applied by boundary::take_input, which also acknowledges the sample.
+// --boundary's input block: the app's latest sample, read without waiting; the
+// latch applied by boundary::take_input, which also acknowledges the sample.
 bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
                             uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro, int32_t* grav) {
   if (g_boundary.control == nullptr) return false;
@@ -870,12 +1123,12 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy
   return true;
 }
 
-// --boundary's marks (round 150): the count the app wrote last; 0 without the boundary.
+// --boundary's marks: the count the app wrote last; 0 without the boundary.
 uint32_t capture_boundary_mark() {
   return g_boundary.control == nullptr ? 0 : boundary::load_mark(*g_boundary.control);
 }
 
-// --boundary's system event (round 138): the word the app wrote last, against the last one taken.
+// --boundary's system event: the word the app wrote last, against the last one taken.
 uint32_t capture_boundary_event(uint32_t frame, bool can_take) {
   if (g_boundary.control == nullptr) return 0;
   static uint32_t taken = 0, held = 0;   // app_event starts 0 (create() empties the file)
@@ -908,6 +1161,15 @@ void capture_gx(const uint32_t* entry) {
 
 void capture_list(uint32_t addr, uint32_t size) {
   if (!g_on) return;
+#ifdef BOSS_GAME
+  // A repeated list is a sequential write candidate. The hint may
+  // add dirty pages. It never exempts a page from a writable-range
+  // check or a subsequent comparison.
+  if (g_list_ahead && addr >= kLinear && addr < kLinearEnd && size && size <= kLinearEnd - addr) {
+    const uint32_t last = (addr - kLinear + size - 1) / ::kPage;
+    for (uint32_t i = (addr - kLinear) / ::kPage; i <= last; ++i) g_recent[i] = g_epoch;
+  }
+#endif
   record(kRecordList, 8 + size);   // ProcessCommandList: size is a multiple of 8
   put_u32(addr);
   put_u32(size);
@@ -927,6 +1189,12 @@ void capture_memory(uint32_t addr, uint32_t size) {
   if (addr >= kLinear && addr < kLinearEnd) {   // what a replay now holds there
     const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
     shadow_grow(addr + n);
+#ifdef BOSS_GAME
+    if (g_history && n) {
+      const uint32_t last = (addr - kLinear + n - 1) / ::kPage;
+      for (uint32_t i = (addr - kLinear) / ::kPage; i <= last; ++i) g_recent[i] = g_epoch;
+    }
+#endif
     memcpy(g_shadow + (addr - kLinear), reinterpret_cast<const void*>(addr), n);
   }
 }

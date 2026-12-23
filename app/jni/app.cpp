@@ -96,6 +96,10 @@
 #include "app_log.h"
 #include "ledger.h"
 #include "app_core.h"
+#ifdef BOSS_GAME
+#include "game.h"
+#include <vector>
+#endif
 
 extern char** environ;
 
@@ -512,7 +516,22 @@ constexpr int64_t kQueueMarginNs = 4000000;
 constexpr int64_t kQueueMarginTwiceNs = 11000000;
 // The margin for the rendering mode `native` (--ei native). Outside the anonymous namespace so that
 // tests/app/t_app.cpp checks it (present-queue).
-int64_t queue_margin(int native) { return native == 2 ? kQueueMarginTwiceNs : kQueueMarginNs; }
+int64_t queue_margin(int native) {
+#ifdef BOSS_GAME
+  // The Vulkan player queues a blit of an already selected buffer.
+  static const int64_t lead = []() -> int64_t {
+    const char* value = getenv("PANEL_LEAD");
+    if (!value) return 0;
+    if (strspn(value, "2468") != 1 || value[1]) {
+      fprintf(stderr, "pica: STOP invalid panel lead %s\n", value);
+      exit(1);
+    }
+    return int64_t(value[0] - '0') * 1000000;
+  }();
+  if (lead) return lead;
+#endif
+  return native == 2 ? kQueueMarginTwiceNs : kQueueMarginNs;
+}
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin) {
   if (period <= 0) return 0;
@@ -691,6 +710,21 @@ int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[
 namespace {
 
 struct DisplayClock {
+#ifdef BOSS_GAME
+  struct Flip { uint32_t frame; int screen; int64_t time, target; };
+  // Allocate the full trace off the render thread's stack, before playback.
+  const unsigned trace_size =
+      getenv("OKARINA_VULKAN_PLAY") ? 0 : (getenv("FULL_FIGHT") ? FightRecords : 200);
+  std::vector<Flip> flips = std::vector<Flip>(2 * trace_size);
+  unsigned flip_count = 0;
+  struct Sample { uint32_t frame, newer, changes, underruns; uint64_t silent, work; };
+  std::vector<Sample> samples = std::vector<Sample>(trace_size);
+  std::vector<uint64_t> published = std::vector<uint64_t>(trace_size);
+  unsigned sample_count = 0;
+  const bool release_early = getenv("RELEASE_EARLY") != nullptr;
+  const bool keep_changed = getenv("KEEP_CHANGED") != nullptr;
+  const bool fixed_spacing = getenv("FIXED_SPACING") != nullptr;
+#endif
   // The times a picture has (platform::Stamp, app_core.h), named as the extension names them.
   static constexpr platform::Stamp kDisplayPresentTime = platform::kDisplayPresentTime,
                                    kRenderingComplete = platform::kRenderingComplete;
@@ -849,6 +883,14 @@ struct DisplayClock {
                         picture_refresh(0, c.queued_at, v[0], v[2], v[1], spacing,
                                         queue_margin(g_opt.native)),
                         v[1]);
+#ifdef BOSS_GAME
+    // An early queue can compress the two-refresh cadence. Allow one
+    // extra refresh of lead while still meeting the previous target + 2.
+    if (fixed_spacing && t && c.target && spacing == 2 && v[1] > 0) {
+      const auto due = c.target + 2 * v[1];
+      if (due - t > v[1] / 2 && due - t < 3 * v[1] / 2) t += v[1];
+    }
+#endif
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;
@@ -995,6 +1037,9 @@ struct DisplayClock {
       } else {
         done(c, display, s, p);
         compose(c, display, s, p);
+#ifdef BOSS_GAME
+        if (flip_count < std::size(flips)) flips[flip_count++] = {p.frame, i, t, p.target};
+#endif
         if (i == 0) rate.picture(t);  // round 150: a new picture shown on the top screen
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
@@ -1486,6 +1531,12 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindTexture(GL_TEXTURE_2D, image);
   const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
                                   g_opt.smooth != 0);
+#ifdef BOSS_GAME
+  if (filter != 0 && (getenv("DIRECT_PANEL") || getenv("SHARP_ONLY"))) {
+    LOG("pica: STOP boss panel filter %d", filter);
+    return false;
+  }
+#endif
   // blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
   static GLuint linear = 0;
   static EGLContext linear_in = EGL_NO_CONTEXT;  // a later run's context has no such sampler
@@ -1511,6 +1562,10 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindSampler(0, filter == 2 ? linear : filter == 0 ? nearest : 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
+#ifdef BOSS_GAME
+  if (getenv("DIRECT_PANEL"))
+    glUniform1f(glGetUniformLocation(program, "visible_width"), float(tex_w) / boss::kPanelWidth);
+#endif
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
   // --ei native 2 (ROADMAP item 111): the top's 800x480 on its 640x384 place, box-filtered (blit.h).
   glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
@@ -2672,6 +2727,9 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   s.set.counter = g_counter.load() ? 1 : 0;  // R3 may have changed it
   s.finger = false;
   s.sizes = platform::chooses_size();
+#ifdef PLUS_VULKAN
+  if (getenv("DUAL_SCREEN")) s.sizes = false;
+#endif
   const uint64_t t0 = now_ns();
   const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
   LOG("MENU opened after frame %u: no frame is read until it closes; the guest waits on the full "
@@ -2682,7 +2740,11 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   auto show = [&] {
     for (int i = 0; i < 2; ++i) {
       uint32_t rows = 0, tex_w = 0, tex_h = 0;
-      const GLuint image = session_screen_texture(r.session, i, &rows, &tex_w, &tex_h);
+      GLuint image = 0;
+#ifdef BOSS_GAME
+      image = boss::game_texture(i, &rows, &tex_w, &tex_h);
+#endif
+      if (!image) image = session_screen_texture(r.session, i, &rows, &tex_w, &tex_h);
       if (image == 0) continue;
       uint64_t swap = 0, buffer = 0;
       if (!present(display, context, screen[i], image, rows, tex_w, tex_h, program, vao, i, &swap,
@@ -3251,7 +3313,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
-  // ROADMAP item 158 (D59): the mode follows the build, nothing else (owner 2026-12-09). The
+  // D59: the mode follows the build (owner 2026-12-09). The
   // release build (app/build.sh --template, every app the builder makes from it, and
   // okarina-linux, tools/linux/build.sh) is the player's: a draw that would stop is left out and the game plays on (tell_left_out). The
   // developer build keeps the hard STOP, as every host tool does. A guest's STOP stays hard in
@@ -3794,7 +3856,19 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
     profile::tex_frame = {};
+#ifdef BOSS_GAME
+    if (clock.release_early) {
+      // next() bounds the record to a single slot. Keep an aligned copy
+      // until replay has consumed it, letting the guest publish in parallel.
+      alignas(64) static uint8_t copy[boundary::kFrameSlotBytes];
+      memcpy(copy, record, size);
+      record = copy;
+      boundary::done(m, k);
+    }
+    const int rc = boss::game_frame(session, record, size, k);
+#else
     const int rc = session_frame(session, record, size, k, nullptr);
+#endif
     // A frame whose new textures took about a quarter of a picture's 33.3 ms (guest frame 5108 of the
     // boss replay on the RG DS Plus: docs/architecture/09-performance.md, "What fails boss").
     if (profile::tex_frame.total_ns >= 8000000) {
@@ -3814,7 +3888,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       acc.parse += d[profile::kParse], acc.draw += draw, acc.rest += all - draw - d[profile::kParse];
       acc.queries += profile::query_count - q0, acc.query_ns += profile::query_ns - qns0;
     }
-    boundary::done(m, k);
+#ifdef BOSS_GAME
+    if (!clock.release_early)
+#endif
+      boundary::done(m, k);
     // From finding the slot to freeing it, excluding the display and GPU completion.
     if (measuring && counted && !frame_work.append(now_ns() - w0)) {
       end(r, "cannot grow frame work samples");
@@ -3853,6 +3930,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     clock.recv = w0, clock.pub = pub;  // round 153
     if (changes != r.changes_seen) r.game_frame = k - 1, r.changes_seen = changes;
     const uint32_t newer = boundary::load(c.frame_seq) - k;
+#ifdef BOSS_GAME
+    if (clock.sample_count < std::size(clock.samples)) {
+      const auto elapsed = now_ns() - w0;
+      const auto a = audio::counts();
+      clock.published[clock.sample_count] = pub;
+      clock.samples[clock.sample_count++] = {k - 1, newer, changes, a.underruns, a.silent, elapsed};
+    }
+#endif
     if (wake_skip_present(r.wake, boundary::load(c.audio_written) - boundary::load(c.audio_read),
                           uint32_t(g_opt.audio_hw), newer, r.must_show)) {
       ++r.wake_skipped;  // round 144: the guard, audio first
@@ -3863,6 +3948,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       std::lock_guard<std::mutex> l(g_present_mu);
       in_time = !g_paused && clock.in_time(display, g_surface[0]);
     }
+#ifdef BOSS_GAME
+    // At 30 Hz the next queued record can carry the very same picture.
+    // Test retaining each change even when two records are queued.
+    if (clock.keep_changed && picture_spacing(unsigned(g_opt.lever)) == 2) in_time = true;
+#endif
     if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed, in_time)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
@@ -3916,6 +4006,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         GLuint image;
         {
           ledger::Scope tex(&ledger::render(), ledger::kTexture);
+#ifdef BOSS_GAME
+          image = boss::game_texture(i, &rows[i], &tex_w, &tex_h);
+          if (!image)
+#endif
           image = session_screen_texture(session, i, &rows[i], &tex_w, &tex_h);
         }
         const uint64_t p1 = now_ns();
@@ -4216,7 +4310,6 @@ bool wait_for_load() {
 
 void* run(void*) {
   GpuTimer gpu_timer;
-  DisplayClock clock;  // round 130
   // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = platform::egl_display();
   eglInitialize(display, nullptr, nullptr);
@@ -4252,7 +4345,6 @@ void* run(void*) {
   // only, spike S28); glcompat::prepare checks the 3.1 context's extensions once it is current.
   EGLContext context =
       count == 1 ? glcompat::create_context(display, config, EGL_NO_CONTEXT) : EGL_NO_CONTEXT;
-  Screen screen[2];
   // Round 107: the context is current without a surface except while presenting (the globals'
   // comment): EGL_KHR_surfaceless_context, "eglMakeCurrent ... with EGL_NO_SURFACE" for draw and
   // read (`docs/reference/EGL_KHR_surfaceless_context - Khronos.txt`); without it the run ends.
@@ -4278,7 +4370,6 @@ void* run(void*) {
     LOG("END FAIL: start-up: the GPU's OpenGL ES lacks what the renderer needs");
     return nullptr;
   }
-  clock.open(egl_ext);
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -4339,8 +4430,15 @@ void* run(void*) {
         parts_exact, double(now_ns() - t0) / 1e6);
   }
   const GLuint program = glCreateProgram();
-  glAttachShader(program, compile(GL_VERTEX_SHADER, blit::kVertex));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, blit::kFragment));
+  const char* panel_vertex = blit::kVertex;
+  const char* panel_fragment = blit::kFragment;
+#ifdef BOSS_GAME
+  if (getenv("SHARP_ONLY")) panel_fragment = boss::kSharpFragment;
+  fprintf(stderr, "SHARP_ONLY %d\n", panel_fragment == boss::kSharpFragment);
+  if (getenv("DIRECT_PANEL")) panel_vertex = boss::kDirectVertex;
+#endif
+  glAttachShader(program, compile(GL_VERTEX_SHADER, panel_vertex));
+  glAttachShader(program, compile(GL_FRAGMENT_SHADER, panel_fragment));
   glLinkProgram(program);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);
@@ -4422,10 +4520,43 @@ void* run(void*) {
   // and session, as pica-live's restart does. Each run has its own END line.
   char from[1300] = "";
   if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/%s", g_opt.states, g_opt.state);
+  // Keep the Vulkan device and compiled pipelines across loads. Only
+  // per-guest bindings and the display clock belong to the old timeline.
+#ifdef PLUS_VULKAN
+  auto runs = [&] {
+#endif
   for (;;) {
+    // A load keeps the EGL surfaces but starts a new guest timeline. Reusing the
+    // last queued frame would turn a rewind into a huge unsigned VBlank distance.
+    // Fresh placements make present() initialise both screens on the new clock.
+    DisplayClock clock;
+    clock.open(egl_ext);
+    Screen screen[2];
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
+#ifdef PLUS_VULKAN
+    boss::reset_game();
     play(r, display, context, screen, program, vao, gpu_timer, clock);
+#elif defined(BOSS_GAME)
+    auto game = [&] { play(r, display, context, screen, program, vao, gpu_timer, clock); };
+    boss::with_game([](void* arg) { (*static_cast<decltype(game)*>(arg))(); }, &game);
+    fprintf(stderr, "KEEP_CHANGED %d\nFIXED_SPACING %d\n", clock.keep_changed, clock.fixed_spacing);
+    fprintf(stderr, "RELEASE_EARLY %d\n", clock.release_early);
+    fprintf(stderr, "MARGIN_NS %lld\n", (long long)queue_margin(g_opt.native));
+    for (unsigned j = 0; j < clock.sample_count; ++j) {
+      const auto& s = clock.samples[j];
+      fprintf(stderr, "PUBLISHED %u %llu\n", s.frame, (unsigned long long)clock.published[j]);
+      fprintf(stderr, "SAMPLE %u %u %u %u %llu %llu\n", s.frame, s.newer, s.changes,
+              s.underruns, (unsigned long long)s.silent, (unsigned long long)s.work);
+    }
+    for (unsigned j = 0; j < clock.flip_count; ++j) {
+      const auto& f = clock.flips[j];
+      fprintf(stderr, "PANEL %u %d %lld\n", f.frame, f.screen, (long long)f.time);
+      fprintf(stderr, "TARGET %u %d %lld\n", f.frame, f.screen, (long long)f.target);
+    }
+#else
+    play(r, display, context, screen, program, vao, gpu_timer, clock);
+#endif
     close_requests(&r);
     finish(r);
     if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
@@ -4452,6 +4583,10 @@ void* run(void*) {
     }
     note("loading %s: a new guest and renderer start from it", from);
   }
+#ifdef PLUS_VULKAN
+  };
+  boss::with_game([](void* arg) { (*static_cast<decltype(runs)*>(arg))(); }, &runs);
+#endif
   // The last frame stays on both screens until the activity ends.
   return nullptr;
 }

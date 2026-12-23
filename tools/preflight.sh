@@ -23,6 +23,12 @@
 #
 # Exit: 0 green · 1 a gate failed · 2 a prerequisite is missing or a wrong argument.
 set -u
+# Local hooks and manual runs share the same limit. CI keeps its existing parallelism.
+if [ -z "${CI:-}" ] && [ "${PREFLIGHT_CPUS:-4}" != 0 ] && [ -z "${_PREFLIGHT_STARTED:-}" ]; then
+  export _PREFLIGHT_STARTED=1
+  exec python3 "$(dirname "$0")/preflight-cpus.py" sh "$0" "$@"
+fi
+unset _PREFLIGHT_STARTED
 cd "$(dirname "$0")/.."
 
 MODE=full

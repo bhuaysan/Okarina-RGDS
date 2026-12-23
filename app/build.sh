@@ -70,13 +70,13 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # turn it off; the developer build keeps the hard STOP, as every host tool does.
 MODE=
 [ "$TEMPLATE" -eq 1 ] && MODE=-DOOT3D_PLAYER_MODE=1
-# shellcheck disable=SC2086
-"$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
-  -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I romtool/src \
-  -DROMTOOL_NO_MAIN $MODE -Wl,--no-undefined \
-  -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
-  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA \
-  -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
+. tools/ndk-link.sh
+ndk_link "$BIN/aarch64-linux-android34-clang++" "$OUT/liboot3d.unstripped.so" \
+  "-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti
+   -I runtime/pica -I runtime/pica/replay -I romtool/src -DROMTOOL_NO_MAIN $MODE" \
+  "-shared -Wl,--no-undefined -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++" \
+  app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
+  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/liboot3d.so" "$OUT/liboot3d.unstripped.so"

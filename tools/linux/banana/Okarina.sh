@@ -33,7 +33,7 @@ CONF=${OKARINA_CONF:-/data/banana/systems.conf}
 VERSION='@VERSION@'
 SUM=@SUM@
 SKIP=@SKIP@
-FILES="okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt LICENSE THIRD-PARTY.txt"
+FILES="@FILES@"
 self=$0
 case "$SKIP" in
   '' | *[!0-9]*) echo "Okarina.sh: this is the template; tools/linux/package.sh makes the file"; exit 2 ;;
@@ -87,6 +87,7 @@ Is the card full? Free some space and start Okarina again." >/dev/null
   [ "$(cat "$part/VERSION")" = "$VERSION" ] || { rm -rf "$part"; log "not installed: the file's version does not match"; return 1; }
   sync
   rm -f "$O/VERSION" "$O/pick.sh" && sync || { log "not installed: $O/pick.sh cannot be replaced"; return 1; }
+  if [ -d "$part/vulkan" ]; then mkdir -p "$O/vulkan" || return 1; fi
   for f in $FILES; do
     [ "$f" = pick.sh ] && continue
     mv -f "$part/$f" "$O/$f" || { log "not installed: $O/$f cannot be replaced"; return 1; }
@@ -154,6 +155,7 @@ say "Okarina is uninstalled.
 Your saves stay in $O. Start Okarina again to put it back, or delete Okarina.sh from roms/3ds." >/dev/null
 rm -f "$O/VERSION" "$O/pick.sh"
 for f in $FILES; do rm -f "$O/$f"; done
+rmdir "$O/vulkan" 2>/dev/null || true
 log "uninstalled: $out"
 restart_menu
 exit 0

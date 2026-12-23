@@ -6,6 +6,7 @@
 //   unconfigured  open() before configure(): refused by name
 //   open-fails    the device refuses to open: open() false, the device named, nothing started
 //   bad-params    a device that opens with a buffer below its period: refused, the device closed
+//   prime         experimental player only, wait for the reserve and finish the final block
 //   pace          the guest writes as fast as the ring lets it: the sink reads it at the DSP's real
 //                 rate (204.55 audio frames a second, +-10 %) - the clock D24 paces the guest by -
 //                 with no underrun; the sound is the guest's level after a fade-in with no step;
@@ -17,7 +18,6 @@
 //                 device's rate (the guest stays paced), each period counted as silence
 //   pause         pause() fades out (no step), the stream dropped once, no ring read while paused,
 //                 resume() prepares it and the sound comes back faded in
-// Added by the falsifier of round 300:
 //   startup       the ring empty before the guest's first frame, and empty again once the guest has
 //                 stopped running: neither counted as an underrun
 //   rate-32000    a device that opens at 32000 Hz, not 48000: the guest still paced at 204.55 +-10 % (the
@@ -30,6 +30,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -291,6 +292,44 @@ int main(int argc, char** argv) {
   check(!audio::open() && logged("needs a rate of 1-1000000 Hz and a buffer of at least one period"),
         "a buffer below its period refused by name");
   check(g_fake.closes == 1, "the refused device closed");
+
+#ifdef BOSS_GAME
+  g_case = "prime";
+  setenv("PRIME_AUDIO", "1", 1);
+  {
+    fake_reset();
+    Run r(dir, "prime-empty");
+    check(audio::open() && audio::start(&r.m), "start with no producer");
+    sleep_ms(20);
+    audio::stop();
+    check(fake_writes() == 0, "stop interrupts prime before the first block");
+  }
+  {
+    fake_reset();
+    Run r(dir, "prime");
+    boundary::set_audio_high_water(*r.m.control, 22);
+    boundary::AudioWriter writer;
+    int16_t block[boundary::kAudioFrameSamples * 2];
+    for (auto& sample : block) sample = kLevel;
+    auto put = [&] {
+      check(boundary::write_audio(r.m, writer, block) == boundary::Audio::kWritten, "DSP block");
+    };
+    for (int i = 0; i < 21; ++i) put();
+    check(audio::open() && audio::start(&r.m), "start below target");
+    sleep_ms(20);
+    check(fake_writes() == 0, "no early PCM write");
+    put();
+    for (int i = 0; i < 100 && !fake_writes(); ++i) sleep_ms(1);
+    check(fake_writes() && logged("PRIME 22 22 "), "start when the reserve is ready");
+    boundary::set_state(r.m, boundary::kStopped, 4);
+    audio::stop();
+    check(audio::counts().read == 22 && audio::counts().silent == 0 && logged("pending 0"),
+          "all blocks consumed without inserting silence");
+    const auto out = fake_left();
+    check(out.size() >= 5100 && out[4800] == kLevel, "last block reaches the PCM");
+  }
+  unsetenv("PRIME_AUDIO");
+#endif
 
   g_case = "pace";
   {

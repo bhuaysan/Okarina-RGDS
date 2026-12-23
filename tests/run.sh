@@ -6,7 +6,7 @@
 # Each area ends with "AREA <area>: PASS"; an area that fails, or exits 0 without that line,
 # fails the gate. The verdict line below is what tools/preflight.sh looks for.
 #
-# The areas run at once (AREA_SERIAL=1: one after the other); their output is printed in the
+# PREFLIGHT_AREAS limits concurrent areas (AREA_SERIAL=1: one after the other); their output is printed in the
 # order above, each area's block with a "time  area <name>: <s> s" line, so the slowest area
 # (the floor of the stage) is visible.
 set -eu
@@ -42,8 +42,30 @@ for a in "$@"; do
     *) echo "FAIL: tests/run.sh: no area named '$a' (areas: $ALL)"; fail=1 ;;
   esac
 done
+case "${PREFLIGHT_AREAS:-1}" in
+  *[!0-9]*|0*) echo "FAIL: PREFLIGHT_AREAS must be a positive integer"; exit 2 ;;
+esac
 if [ -z "${AREA_SERIAL:-}" ]; then
-  for a in $todo; do run_area "$a" & pids="$pids $!"; done
+  active=""
+  for a in $todo; do
+    if [ -n "${PREFLIGHT_AREAS:-}" ]; then
+      while :; do
+        pending=""
+        running=0
+        for area in $active; do
+          if [ ! -e "$tmp/$area.sec" ]; then
+            pending="$pending $area"
+            running=$((running + 1))
+          fi
+        done
+        active=$pending
+        [ "$running" -lt "$PREFLIGHT_AREAS" ] && break
+        sleep 0.2
+      done
+      active="$active $a"
+    fi
+    run_area "$a" & pids="$pids $!"
+  done
 fi
 for a in $todo; do
   if [ -n "${AREA_SERIAL:-}" ]; then

@@ -1,13 +1,13 @@
 #!/bin/sh
-# okarina-linux for the RG DS under BananaOS (ROADMAP item 147, D63): cross-built for aarch64
+# okarina-linux for the RG DS under BananaOS: cross-built for aarch64
 # glibc in an arm64 Debian 12 container (glibc 2.36, not newer than BananaOS 0.5.0's 2.41; spike
 # S28's way), libstdc++ and libgcc linked in, so the program needs only the device's libEGL,
-# libGLESv2, libdrm and libgbm (Mesa) and libasound (alsa-lib). The guest is not built here: it is the NDK build,
-# build/guest/guest, unchanged.
+# libGLESv2, libdrm and libgbm (Mesa) and libasound (alsa-lib). The GLES guest comes from
+# build/guest/guest. The Plus player and its guest are built by vulkan/release.sh.
 #
 # Usage (from the repository root):
-#   sh tools/linux/build.sh [out-dir]        build <out-dir>/okarina-linux and okarina-import
-#                                            (default build/linux-arm64)
+#   sh tools/linux/build.sh [out-dir]        build both players and okarina-import (default build/linux-arm64)
+#   PLUS_VULKAN=0 sh tools/linux/build.sh    GLES only
 #   sh tools/linux/build.sh --image          make the container image (once; needs the network)
 #   sh tools/linux/build.sh --check          exit 3 when the image is missing (the gate's skip)
 # It compiles tools/jobs.sh's number of files at once (OKARINA_JOBS=<n> sets it). It started all of
@@ -36,7 +36,7 @@ mkdir -p "$here/$out"
 # input_core.cpp kept), motion.cpp, import.cpp and shaders.cpp (its JNI; the links themselves,
 # shader_link.cpp, are built, with prelink.cpp and prelink_run.cpp in place of the JNI).
 # OOT3D_PLAYER_MODE: okarina-linux is the Plus's release build, so it is the player's mode as
-# app/build.sh --template is (ROADMAP item 158, D59): a renderer's draw STOP leaves that draw out,
+# app/build.sh --template is: a renderer's draw STOP leaves that draw out,
 # tells it once per kind (log line, a log in <files>/logs, a line over the game) and the game
 # plays on. A guest STOP still ends the run. The host tools keep the hard STOP.
 # shellcheck disable=SC2016
@@ -78,4 +78,10 @@ g++ -std=c++20 -O2 -I runtime/pica -I tests/pica -o /tmp/t_texture tests/pica/t_
 /out/okarina-linux --help | head -n 1
 /out/okarina-linux --files /tmp --image c --romfs /r:0:1 --card /dev/null 2>&1 | head -n 1
 '
+cd "$here"
+rm -f "$out/vulkan.enabled"
+if [ "${PLUS_VULKAN:-1}" = 1 ]; then
+  sh tools/linux/vulkan/release.sh "$out" "$IMAGE"
+  touch "$out/vulkan.enabled"
+fi
 echo "build-linux: $out/okarina-linux $out/okarina-import"

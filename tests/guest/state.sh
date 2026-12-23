@@ -25,6 +25,9 @@ FX=${3:-build/fixtures/guest}
 T=${STATE_DIR:-build/state-test}   # its own per run when several run at once
 rm -rf "$T"
 mkdir -p "$T"
+# A parallel guest holding the shared save lock adds a wait line to
+# one of the logs compared byte for byte. Keep this suite's lock local.
+export GUEST_SAVE_DIR="$T/save"
 PROGRAMS="t_state_kinds t_state_memory"
 OPTS="--gx-hash 1"
 fail=0

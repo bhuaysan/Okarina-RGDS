@@ -1,4 +1,4 @@
-// pcm::Ops over alsa-lib (pcm.h; ROADMAP item 147 slice 4, D63). Built only for the device.
+// pcm::Ops over alsa-lib (pcm.h, D63). Built only for the device.
 //
 // From the saved pages (docs/reference/):
 // - `alsa-lib - PCM Interface (functions).html`: snd_pcm_open in blocking mode (mode 0), and
@@ -86,6 +86,12 @@ int drop(void* ctx) { return snd_pcm_drop(static_cast<Alsa*>(ctx)->h); }
 int prepare(void* ctx) { return snd_pcm_prepare(static_cast<Alsa*>(ctx)->h); }
 void close(void* ctx) {
   Alsa* a = static_cast<Alsa*>(ctx);
+#ifdef BOSS_GAME
+  if (a->h && snd_pcm_state(a->h) == SND_PCM_STATE_RUNNING) {
+    const int rc = snd_pcm_drain(a->h);
+    if (rc < 0) fprintf(stderr, "AUDIO FAIL drain: %s\n", snd_strerror(rc));
+  }
+#endif
   if (a->h != nullptr) snd_pcm_close(a->h);
   a->h = nullptr;
 }

@@ -192,6 +192,9 @@ constexpr uint32_t kLightTables = 24, kLightEntries = 256;
 // path before 2026-12-18, kept for A/B (replay/pipeline.h kLeverWords). Clear (the default): the runs
 // Gpu::block() knows are taken whole. Both leave the same state, stops included.
 extern bool word_by_word;
+#ifdef BOSS_GAME
+extern bool quick_store;
+#endif
 
 class Gpu {
  public:

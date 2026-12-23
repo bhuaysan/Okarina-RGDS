@@ -1,4 +1,4 @@
-// okarina-linux (ROADMAP item 147, D63): the app's portable core (app/jni/app.cpp, app_core.h) on
+// okarina-linux (D63): the app's portable core (app/jni/app.cpp, app_core.h) on
 // Linux - the RG DS under BananaOS. The two 3DS screens go to two DRM connectors by KMS, each a
 // GBM surface with an EGL window surface on EGL_PLATFORM_GBM_KHR
 // (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
@@ -53,6 +53,28 @@ kms::Device* g_device = nullptr;
 std::atomic<int> g_signal{0};
 void on_signal(int s) { g_signal.store(s); }
 }  // namespace
+
+#ifdef PLAY_PREPARE
+// Only the render thread uses this board, before its first KMS present.
+static kms::Panel boot_panels[2];
+extern "C" void play_progress(unsigned done, unsigned total, int stages) {
+  static message::Board board;
+  if (!done) {
+    char error[256];
+    if (!message::board_open(g_device, boot_panels, &board, error, sizeof error))
+      LOG("Vulkan: cannot display pipeline progress: %s", error);
+  }
+  if (!board.open) return;
+  if (!stages && done == total) {
+    message::board_close(g_device, &board);
+    return;
+  }
+  char text[128];
+  snprintf(text, sizeof text, "Preparing graphics\n\n%s\n%u / %u pipelines",
+           stages ? "Compiling shaders" : "Building pipelines", done, total);
+  message::board_draw(&board, boot_panels, text, "Okarina");
+}
+#endif
 
 // The EGL display of the GBM device; the other platform functions are platform_linux.cpp's.
 namespace platform {
@@ -155,16 +177,23 @@ int main(int argc, char** argv) {
     LOG("okarina-linux: input check ended");
     return 0;
   }
-  // The first start links item 141's program list before the run (prelink.h, ROADMAP item 168):
+  // The first start links the program list before the run (prelink.h):
   // after the Mesa cache is set (above) and before the run's KMS and GBM surfaces exist, so its
   // text has the panels to itself. Whatever it returns, the run starts (a program not linked
   // ahead links in play), unless a signal came during it.
-  prelink::run(g_device, panels, o.files, o.romfs, o.image, &g_signal);
+#ifdef PLUS_VULKAN
+  if (!getenv("DUAL_SCREEN"))
+#endif
+    prelink::run(g_device, panels, o.files, o.romfs, o.image, &g_signal);
   if (g_signal.load() != 0) {
     LOG("okarina-linux: signal %d before the run: nothing started", g_signal.load());
     kms::device_close(g_device);
     return 0;
   }
+#ifdef PLAY_PREPARE
+  boot_panels[0] = panels[0];
+  boot_panels[1] = panels[1];
+#endif
   linux_platform::open(kms::ops(g_device), panels, o.flip);
   audio::configure(pcm::alsa(), o.audio_device,
                    (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);

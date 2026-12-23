@@ -1,12 +1,12 @@
 #!/bin/sh
 # The BananaOS release: build/linux-release/Okarina.sh - one file the
 # player copies into /data/roms/3ds - and README.txt beside it (the release text; the same file is
-# inside). Okarina.sh is tools/linux/banana/Okarina.sh with VERSION, SUM and SKIP filled in and a
-# gzip'd tar appended holding exactly okarina-linux, okarina-import, libguest.so (the NDK guest,
-# build/guest/guest), run.sh, pick.sh, install.sh, README.txt, LICENSE, THIRD-PARTY.txt and VERSION. No game data: the
-# player's dump stays theirs, the import makes the rest on the card. Each file is checked for its
-# kind (the two programs AArch64 ELF, the guest 32-bit ARM ELF, the rest text), nothing else is
-# packed. The tar is made the same way each time (names in order, owner 0, mtime 0, gzip -n), so
+# inside). Okarina.sh is tools/linux/banana/Okarina.sh with FILES, VERSION, SUM and SKIP filled in and a
+# gzip'd tar appended holding okarina-linux, okarina-import, libguest.so (the NDK guest,
+# build/guest/guest), run.sh, pick.sh, install.sh, README.txt, LICENSE, THIRD-PARTY.txt and
+# VERSION, plus the Vulkan files listed below when enabled.
+# No game data. Each binary is checked for its kind and only
+# named files are packed. The tar uses fixed names, order, owner 0, mtime 0 and gzip -n, so
 # the same files give the same Okarina.sh.
 #   VERSION  "<git describe --always --dirty> <12 hex digits of the files' SHA-256s>": a start of
 #            Okarina.sh unpacks only when /data/okarina/VERSION differs (Okarina.sh's head).
@@ -42,6 +42,8 @@ if d[:4] == b"\x7fELF":
     k = {(2, 183): "aarch64", (1, 40): "arm32"}.get((d[4], m), "other")
     # The guest is the NDK build: its ELF note names Android (code.elf, also 32-bit ARM, has none).
     print(k if k != "arm32" or b"Android" in d else "arm32-not-ndk")
+elif d[:4] == b"\x03\x02\x23\x07":
+    print("spirv")
 else:
     print("text" if b"\0" not in d else "other")' "$1"
 }
@@ -67,6 +69,27 @@ for f in $scripts; do cp "$here/tools/linux/banana/$f" "$st/"; done
 need "$st/LICENSE" text
 need "$st/THIRD-PARTY.txt" text
 files="okarina-linux okarina-import libguest.so $scripts LICENSE THIRD-PARTY.txt"
+if [ -f "$bin/vulkan.enabled" ]; then
+  . "$here/tools/linux/vulkan/libraries.sh"
+  vk=$bin/vulkan
+  need "$vk/okarina-linux" aarch64
+  need "$vk/libguest.so" arm32
+  need "$vk/0.vert.spv" spirv
+  need "$vk/0.frag.spv" spirv
+  need "$vk/pan.json" text
+  need "$vk/NOTICES.txt" text
+  for f in $vulkan_libs; do need "$vk/$f" aarch64; done
+  mkdir "$st/vulkan"
+  cp "$here/tools/linux/vulkan/launch.sh" "$st/vulkan/"
+  for f in okarina-linux libguest.so 0.vert.spv 0.frag.spv pan.json NOTICES.txt $vulkan_libs; do
+    cp "$vk/$f" "$st/vulkan/"
+    files="$files vulkan/$f"
+  done
+  files="$files vulkan/launch.sh"
+  chmod 644 "$st"/vulkan/*
+  chmod 755 "$st/vulkan/okarina-linux" "$st/vulkan/libguest.so"
+  sed -i 's/^vulkan=0$/vulkan=1/' "$st/run.sh"
+fi
 chmod 755 "$st/okarina-linux" "$st/okarina-import" "$st/libguest.so" "$st/run.sh" "$st/pick.sh" "$st/install.sh"
 chmod 644 "$st/README.txt" "$st/LICENSE" "$st/THIRD-PARTY.txt"
 name=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
@@ -76,11 +99,12 @@ printf '%s\n' "$version" >"$st/VERSION"
 chmod 644 "$st/VERSION"
 tar -C "$st" --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - $files VERSION |
   gzip -n -9 >"$out/payload.tgz"
-python3 -I - "$here/tools/linux/banana/Okarina.sh" "$out/payload.tgz" "$out/Okarina.sh" "$version" <<'PYEOF'
+python3 -I - "$here/tools/linux/banana/Okarina.sh" "$out/payload.tgz" "$out/Okarina.sh" "$version" "$files" <<'PYEOF'
 import hashlib, sys
-head, payload, dest, version = sys.argv[1:]
+head, payload, dest, version, files = sys.argv[1:]
 h = open(head, encoding="utf-8").read()
 p = open(payload, "rb").read()
+h = h.replace("@FILES@", files)
 for k in ("@VERSION@", "@SUM@", "@SKIP@"):
     assert h.count(k) == 1, k
 h = h.replace("@VERSION@", version).replace("@SUM@", hashlib.sha256(p).hexdigest())

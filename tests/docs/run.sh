@@ -41,6 +41,13 @@ else
   fail=1
 fi
 
+# Inspect the actual child of each stage without starting a recursive build.
+if python3 tests/docs/preflight-cpus.py; then
+  echo "ok:   local preflight CPU limits, opt-out and CI"
+else
+  echo "FAIL: preflight CPU limits"; fail=1
+fi
+
 # HLE status lives at the handler: every SVC() line of runtime/hle/svc_list.inc ends
 # with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
 # kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.

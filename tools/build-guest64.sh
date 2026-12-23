@@ -12,10 +12,10 @@ NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++
 [ -x "$CXX" ] || { echo "GUEST64 BUILD: FAIL - no NDK compiler at $CXX"; exit 2; }
 mkdir -p "$OUT"
-"$CXX" -std=c++20 -O2 -g -ffp-contract=off -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
-  -Wno-c99-designator -Wno-int-to-pointer-cast \
-  -static -Wl,--image-base=0x5500000000 \
-  -o "$OUT/guest64" \
+. tools/ndk-link.sh
+ndk_link "$CXX" "$OUT/guest64" \
+  "-std=c++20 -O2 -g -ffp-contract=off -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-c99-designator -Wno-int-to-pointer-cast" \
+  "-static -Wl,--image-base=0x5500000000" \
   runtime/guest/main.cpp runtime/guest/loader.cpp runtime/guest/title.cpp runtime/guest64/jit.cpp \
   runtime/hle/*.cpp
 echo "GUEST64 BUILD: PASS $OUT/guest64"
