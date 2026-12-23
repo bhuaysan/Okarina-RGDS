@@ -1,5 +1,18 @@
 # RG DS Plus Vulkan experiment
 
+For the design and a reproducible testing sequence, start with
+[Vulkan on a small Linux handheld](../../../docs/architecture/12-vulkan.md).
+This file is the experiment log. Earlier trials use different worker counts,
+shader specializations and recording-specific resource lists.
+
+| Task | Where to start |
+| --- | --- |
+| Build a player | [Free play](#free-play-on-the-plus) and [ROM catalogue](#rom-recipe-experiment-on-the-plus-2026-12-22) |
+| Compare cold and warm starts | [Retained configuration and eight replays](#shorter-cold-preparation-on-the-plus) |
+| Check a new driver | [Synthetic panels](#rg-ds-plus-panel-experiment) and [indexed draws](#indexed-draw-diagnosis-on-the-plus-2026-12-21) |
+| Trace a shared image | [DMA-BUF handoff](#dma-buf-handoff-on-the-plus) and [direct rendering](#rendering-directly-to-the-shared-images-on-the-plus-2026-12-21) |
+| Diagnose a missed refresh | [Recording ahead](#recording-while-the-gpu-runs-on-the-plus), [audio reserve](#pacing-the-guest-renderer-and-audio-on-the-plus) and [guest work](#guest-work-before-the-next-dsp-write-on-the-plus) |
+
 The current performance target is 98–99% of 60 FPS on average
 (58.8–59.4 upper FPS) in the full recorded Ganondorf encounter.
 The two list trials in [the full comparison](#full-encounter-with-the-same-build)
@@ -12,12 +25,13 @@ resource tables and has its own performance characteristics.
 
 ## Free play on the Plus
 
-Use the Nintendo 3DS shelf entry `Okarina-Vulkan`. The usual CCI
-entry still runs the installed GLES player. The Vulkan launcher
+The [regular Linux build](../../../docs/toolchain.md#linux-on-the-rg-ds-plus)
+now ships Vulkan for the USA build. Use the usual CCI entry. The separate
+`Okarina-Vulkan` launcher below keeps its own save directory and
 starts from boot with live controls, both panels at 2x, the normal
 menu and ALSA. It requests adaptive 60 FPS. Hold HOME for 1.5 s to
-return to BananaOS. Use the game's own save function. The port's
-savestates do not capture Vulkan attachments and are disabled here.
+return to BananaOS. Both launchers support menu slots and quick states.
+See [Vulkan panels](../../../docs/savestate.md#vulkan-panels-on-the-rg-ds-plus).
 
 This experiment needs the installed USA Rev 1 game, one CCI on the
 shelf and a working private PanVK directory for this BananaOS build.
@@ -41,10 +55,12 @@ is `/data/okarina/replay/vulkan-play`. The launcher keeps the two
 latest logs in `player/app.log` and `player/previous.log`. Automated
 launches use `play.sh --test` with a separate `test/` files directory.
 
-See [Boss Rush and local shader snapshots](#boss-rush-and-local-shader-snapshots-on-the-plus-2026-12-22) for the current cache and worker settings.
+See [cache controls](#cache-controls) for the snapshot identity and worker
+settings. The commands above build without a list. For embedded fragment
+stages and four-worker preparation use the [ROM build](#rom-recipe-experiment-on-the-plus-2026-12-22).
 
 The live renderer translates each new pair from guest state, compiles
-the GLSL to SPIR-V on the Plus and builds graphics pipelines on demand.
+missing stages to SPIR-V on the Plus and builds missing pipelines on demand.
 Texture writes invalidate decoded mip chains. When a cache fills, the
 renderer drains outstanding work before recycling the storage and any
 recorded bindings. The title uses multiple transfers per record,
@@ -57,6 +73,43 @@ resolves pending and retained colour bytes on demand. The final
 `Vulkan: colour reads` line counts private pass renders and panel reads
 separately. Run `sh tests/run.sh tools` for the synthetic byte checks.
 Depth and general attachment sampling remain open.
+
+### Savestates on the Plus, 2026-12-23
+
+Replay `20261213-165552-kokiri` with `VK_CHECK_IMAGES=1`, no guest
+profiling, and use the stick-click chords to save and rewind. This
+diagnostic reads and hashes both selected images before presentation on
+every record. It makes realtime audio and timing comparisons invalid.
+
+| Setting | Repeated guest frames | Upper hashes equal | Lower hashes equal |
+| --- | --- | ---: | ---: |
+| 30 FPS, lever 56 | 268–468 | 201/201 | 201/201 |
+| Adaptive 60 FPS, lever 1080 | 269–458 | 183/190 | 190/190 |
+| All eligible intermediate poses, lever 1080 | 266–430 | 163/165 | 165/165 |
+
+At adaptive 60 the upper hashes differed at 273–279. The first four
+and every frame from 280 matched. With 90 ones in `BOSS_PATTERN`,
+the first restored picture matched, 267 repeated 266 and 268 showed
+the original 267. Every frame from 269 matched. A fresh guest starts
+without the previous camera and model history. `interp_begin` in
+`runtime/hle/interp.cpp` needs a previous camera to blend a pose even
+when the pattern asks for one. The adaptive path also depends on live
+queue and sound levels. Compare at 30 FPS to exclude these decisions.
+
+With hashing off, the packaged player saved at 514 and refused a copy
+missing the last 200 bytes of renderer.bin. It continued and loaded the
+intact state twice. After the second load, 5069 of 5069 audio blocks
+reached the sink with zero underruns through frame 2000. The initial
+cold run logged 304 underruns. The title menu saved slot 1 with a
+480×360 preview at 174 and loaded it from 1085. A fresh process also
+opened that slot. A GLES quick state saved at 262 loaded into Vulkan
+and reached 1050 with zero underruns. Use a state saved without a script
+for a standalone launch. A scripted state can require its input anchors.
+
+Two starts of the final Linux package in the isolated test directory
+loaded slot 1 at 174 and ended at 720. Both delivered 1861/1861 audio
+blocks. The first learned 30 shaders and logged 107 underruns (50719
+silent frames). The repeat with the same cache logged zero underruns.
 
 ### GX 4 colour readback on the Plus
 
@@ -216,10 +269,11 @@ or state still take the normal miss path. Mesa owns its driver binaries.
 Regenerate the list after changes to translation or state layout.
 This is a route-specific warmup for the general renderer. It does not
 cover every material. The preparation build uses the Linux message board on the panels before
-the first game present. VK_PARALLEL_BOOT=1 (set by play.sh) creates
-pipelines on two workers after stage compilation. It joins them before
-starting the guest. Capture forces serial preparation. Unset the variable
-for the single-thread control. The original build without recipes ignored this flag.
+the first game present. These early parallel trials used two workers.
+To repeat that setting today, use VK_PARALLEL_BOOT=1 (set by play.sh)
+and VK_BOOT_WORKERS=2. The player joins all workers before starting the
+guest. Capture forces serial preparation. Unset VK_PARALLEL_BOOT for
+the single-thread control.
 
 Concatenate matching binary captures under build/ for a combined list.
 The generator deduplicates by source pair, fixed state and vertex packing.

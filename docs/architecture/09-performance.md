@@ -309,6 +309,11 @@ About 60 % of those draws repeat the draw before them in everything but three ve
 
 ### Short replays from a savestate
 
+The [Vulkan free-play experiment](12-vulkan.md#run-a-controlled-comparison) cannot
+restore its attachments from a port savestate. Use the original game save and replay
+from boot for that build. Its [trace example](12-vulkan.md#read-a-free-play-trace)
+measures displayed FPS and separates preparation from pipeline creation during play.
+
 For a reproducible drop in picture rate, uneven motion or loss of sound, **save once
 and replay the critical section** on the device. Each trial then needs just the warm-up,
 the event and the recovery. If events are far apart, save before each one. Use the

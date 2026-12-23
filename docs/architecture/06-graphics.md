@@ -164,6 +164,10 @@ The renderer is `runtime/pica`. The same library runs in the app process on the 
 host tool `pica-replay`. It uses GLES 3.2 and GLSL ES 3.10. We chose GLES over Vulkan because the
 RG DS's Mali Vulkan driver is version 1.1 and less tested, and Android's own UI already uses GLES.
 
+The [experimental Vulkan backend on the Linux Plus](12-vulkan.md#follow-one-submission)
+consumes the same ordered records. It shares the PICA decoder and shader translation with
+this path and hands the rendered images to GLES for the final panel blit.
+
 ### The parts
 
 | Part | File | What it does |

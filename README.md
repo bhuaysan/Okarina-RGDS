@@ -78,6 +78,8 @@ app data so it can use the same game key for future updates.
 3. On the handheld, open the "Nintendo 3DS" shelf, start "Okarina" and press A when it says it is installed. The menu restarts.
 4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file and takes a few seconds longer.
 
+At the default resolution the US version uses Vulkan. Other regions and custom resolutions use GLES. Vulkan can load older GLES save states. To load a state saved with Vulkan, use the default resolution and Vulkan again. Compiling shaders can cause pauses the first time you visit an area.
+
 Hold the home key for 1.5 seconds to go back to the menu. Save in the game first.
 
 To update, copy the newer `Okarina.sh` over the old one and start "Okarina" again. Your saves stay. To uninstall, start "Okarina" and press Y; your saves stay in `/data/okarina`.
@@ -187,6 +189,9 @@ sh tools/preflight.sh
 ```
 
 More information: [docs/development.md](docs/development.md). How the port works, from the 3DS hardware to the renderer: [docs/architecture/](docs/architecture/README.md).
+
+For developers porting a renderer to another device, [Vulkan on a small Linux handheld](docs/architecture/12-vulkan.md)
+explains how the experimental Plus backend shares images, prepares pipelines and measures frame pacing and audio.
 
 ## License
 

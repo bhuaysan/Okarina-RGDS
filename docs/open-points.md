@@ -416,8 +416,13 @@ here.
       The two panels showed the title and Start prompt with live input devices open.
       The recorded Hyrule run from boot through guest frame 10300 averaged about
       57.6 upper FPS including transitions. It logged 2.36 s of inserted silence
-      with a partially warm Mesa cache. Shader compilation on first visits,
-      renderer snapshots and general attachment sampling remain open.
+      with a partially warm Mesa cache. Shader compilation on first visits
+      and general attachment sampling remain open. On 2026-12-23 the regular
+      Plus package gained Vulkan and [savestates](../tools/linux/vulkan/README.md#savestates-on-the-plus-2026-12-23).
+      At 30 FPS all 201 repeated frames matched on each screen. At adaptive
+      60 FPS seven upper frames differed after a rewind. Requesting every
+      eligible intermediate pose reduced the difference to two frames.
+      A new guest starts without the preceding camera and model history.
       GX TextureCopy
       now resolves pending and retained RGBA8 colour sources on demand.
       The [Plus measurements](../tools/linux/vulkan/README.md#gx-4-colour-readback-on-the-plus)

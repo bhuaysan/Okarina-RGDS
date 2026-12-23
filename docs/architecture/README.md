@@ -23,6 +23,7 @@ Each chapter ends with a list of its sources in this repository. The terms have 
 | [09 Performance](09-performance.md) | What "30 fps" means here, where the time goes, and which changes helped and which did not. |
 | [10 Method](10-method.md) | The clean room, the oracle, the STOP line, reference frames, tests and measurement rules. |
 | [11 Limits and risks](11-limits-and-risks.md) | What the port does differently from a 3DS, and what can break it. |
+| [12 Vulkan on a small Linux handheld](12-vulkan.md) | How to build and measure a Vulkan backend, from a synthetic pass to two panels, live audio and pipeline preparation on the RG DS Plus. |
 
 For a standalone case study, see [How a Vulkan renderer got close to 60 FPS](../vulkan-frame-pacing.md).
 It follows a missed refresh from the display back to the simulation and shows
@@ -30,8 +31,8 @@ how to repeat the measurements in another engine.
 
 ## Before you read
 
-- The port supports one game version: USA, Rev 1. Addresses in these chapters are addresses of
-  that version.
+- The addresses and Vulkan catalogue measurements in these chapters refer to USA Rev 1.
+  See the [game requirements](../../README.md#what-you-need) for supported versions.
 - This repository contains no game data. Numbers such as addresses, offsets and counts come from
   measurements on the user's own copy. The chapters show no bytes of the game.
 - A measured number carries its date. The measurement log, the spikes, the decision record and
