@@ -474,6 +474,14 @@ here.
       replay (-0.312 FPS), check the four unpacked misses and verify inventory and song effects
       visually before changing the installed player. Investigate the
       203.5 ms wait around records 11434–11495 separately.
+    - On 2026-12-23 the regular USA Vulkan package gained
+      [on-device preparation](../tools/linux/vulkan/README.md#release-preparation-on-the-plus).
+      The first 1801 Kokiri records at 30 FPS went from 11.994 s to 38 ms of inserted
+      silence with empty caches. Preparation took 176 s cold and 5.2 s warm.
+      At adaptive 60 FPS the same startup went from 12.054 s of silence to zero
+      with 181 s of preparation. Top frames 50 and 968 were still late. Check the
+      guest delay at 945 and the late pictures at 50 and 289, reduce cold preparation
+      time and confirm longer routes with the release player.
     - Closed on 2026-12-18: on the RG DDS the bottom screen, which has a new picture every second
       VBlank, showed one in twelve of them a refresh late and as many early at 60. Android queued
       each one refresh after the last, a refresh that had passed; its distance in guest VBlanks now

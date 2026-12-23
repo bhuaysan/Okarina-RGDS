@@ -921,4 +921,14 @@ else
   fail=1
 fi
 
+if "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -DLIVE_CATALOG -DPLUS_VULKAN \
+    -Itools/linux/vulkan -Iruntime/pica -Iruntime/pica/replay tests/tools/vulkan-catalog.cpp \
+    runtime/pica/replay/shaderlist.cpp "$BUILD/libpica.a" -o "$FIX/vulkan-catalog" &&
+    "$FIX/vulkan-catalog" && python3 tests/tools/rom-recipes-check.py; then
+  echo "ok:   Vulkan device and host material recipes"
+else
+  echo "FAIL: Vulkan material recipes"
+  fail=1
+fi
+
 area_done tools

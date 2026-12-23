@@ -7,7 +7,9 @@ guest and audio device were running.
 
 This chapter describes the experimental RG DS Plus renderer at `9d26d56`.
 It covers the measurements of 2026-12-21 and 2026-12-22. The regular Linux package
-added the Vulkan player for the USA build on 2026-12-23. The [experiment log][log] has the individual controls, build
+added the Vulkan player for the USA build on 2026-12-23. See
+[preparation on the Plus](#preparation-in-the-linux-package) for the release path.
+The [experiment log][log] has the individual controls, build
 options and raw counts. The design below separates lessons another port can
 test from choices specific to this game, GPU and driver.
 
@@ -330,6 +332,27 @@ reference scenes separate from generation.
 5. Keep a synchronous path for an unseen supported draw. Learn it for the
    next boot. An unsupported operation must stop by name. Skipping it would
    reward a faster renderer for drawing less.
+
+### Preparation in the Linux package
+
+The release builds without a game image. On the Plus the USA launcher
+passes the imported RomFS range and uses the selected files directory
+for both code.elf and the caches. Before starting the guest, the player
+shows progress while it reads the materials, compiles shader stages and
+builds graphics pipelines. The [device catalogue](../../tools/linux/vulkan/live-catalog.cpp)
+uses the same decoded material rows as the GLES program list. The walk
+also reads mesh attributes and the USA Rev 1 template tables for Vulkan.
+The device ranks the variants using the same rules as the private host
+experiment. On the host, all 3,644 fixed states, layouts and fragment
+keys matched the private catalogue in order on 2026-12-23.
+
+The first 768 jobs keep their pipelines. Four workers build the full
+set to populate Mesa's cache. The application writes its own snapshot
+before play and updates it with learned variants on exit. On subsequent
+starts the player rebuilds the list of jobs from the player's files,
+reuses cached SPIR-V and lets Mesa reuse the compiled driver work. A
+missing or stale cache can extend preparation again. The procedure
+cannot guarantee that every supported draw has been predicted.
 
 ### What the catalogue predicted
 

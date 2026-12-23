@@ -90,7 +90,7 @@ app data so it can use the same game key for future updates.
 3. On the handheld, open the "Nintendo 3DS" shelf, start "Okarina" and press A when it says it is installed. The menu restarts.
 4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file and takes a few seconds longer.
 
-At the default resolution the US version uses Vulkan. Other regions and custom resolutions use GLES. Vulkan can load older GLES save states. To load a state saved with Vulkan, use the default resolution and Vulkan again. Compiling shaders can cause pauses the first time you visit an area.
+At the default resolution the US version uses Vulkan. Other regions and custom resolutions use GLES. Vulkan can load older GLES save states. To load a state saved with Vulkan, use the default resolution and Vulkan again. On the first Vulkan start, allow several minutes for the handheld to prepare graphics from your game. Later starts reuse the shader cache. An effect outside the prepared set can still pause the game briefly.
 
 Hold the home key for 1.5 seconds to go back to the menu. Save in the game first.
 

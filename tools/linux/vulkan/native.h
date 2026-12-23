@@ -32,6 +32,18 @@ typedef struct {
 } ReplayTimes;
 
 #ifdef PLUS_VULKAN
+typedef struct {
+  State state;
+  int packed;
+  const char *vertex, *fragment;
+  const uint32_t *words;
+  size_t count;
+} BootRecipe;
+
+#ifdef LIVE_CATALOG
+unsigned build_catalog(const BootRecipe **recipes);
+void release_catalog(void);
+#endif
 enum PlayCost { SourceCost, ConvertCost, CompileCost, SpirvCost, ModuleCost,
                 PipelineCost, DecodeCost, UploadCost, UploadWait, FenceWait,
                 StageHit, StageMiss, PipelineHit, PipelineMiss, CostCount };

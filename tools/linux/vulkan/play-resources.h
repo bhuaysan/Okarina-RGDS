@@ -98,14 +98,6 @@ static VkPipeline prepare_state(State state, int packed) {
 
 #ifdef PLAY_PREPARE
 void play_progress(unsigned done, unsigned total, int stages);
-typedef struct {
-  State state;
-  int packed;
-  const char *vertex, *fragment;
-  const uint32_t *words;
-  size_t count;
-} BootRecipe;
-
 // Finish all stage and slot allocation on the render thread before
 // workers take immutable references to shader words. Each slot has
 // exactly one writer. No submissions or guest draws until the join.
@@ -140,12 +132,19 @@ static void *build_boot_pipelines(void *data) {
 
 static void prepare_boot(void) {
   double start = now();
+#ifdef LIVE_CATALOG
+  play_progress(0, 0, 1);
+  const BootRecipe *recipes;
+  const unsigned built = build_catalog(&recipes);
+  const unsigned resident = built < 768 ? built : 768;
+#else
 #include "recipes.inc"
   const unsigned built = sizeof recipes / sizeof *recipes;
 #ifdef PLAY_RESIDENT_COUNT
   const unsigned resident = PLAY_RESIDENT_COUNT;
 #else
   const unsigned resident = built;
+#endif
 #endif
   const unsigned learned = load_shaders();
   const int capture = getenv("VK_CAPTURE_RECIPES") != NULL;
@@ -203,6 +202,9 @@ static void prepare_boot(void) {
       update = now();
     }
   }
+#ifdef LIVE_CATALOG
+  release_catalog();
+#endif
   if (queued) {
     BootQueue queue = {.jobs = jobs, .total = work};
 #ifdef PLAY_BOOT_ORDER
@@ -237,6 +239,7 @@ static void prepare_boot(void) {
   free(jobs);
   play_progress(total, total, 0);
   start_learning();
+  store_shaders();
   fprintf(stderr, "Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);
 }
 #endif

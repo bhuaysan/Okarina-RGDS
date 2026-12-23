@@ -464,6 +464,42 @@ void undecoded_row(Walk& w, const char* archive, const char* model, const char* 
 // The rows of one model (the sweep's model_rows): CmbRes (sub_0031FF64): the u32 at +0x28 is the
 // offset of the materials' chunk (sub_004C34AC with model + it): u32 count at +0x8, the materials
 // from +0xC, 0x15C bytes each, then the combiner records, 0x28 bytes each.
+#ifdef LIVE_CATALOG
+// The same mesh signatures as rom-recipes.py layouts(). Each View read
+// can move its window, so keep offsets and copy fields before reading again.
+bool mesh_layouts(const Model& md, unsigned count, uint8_t* masks, Why* why) {
+  auto read = [&](uint64_t at, unsigned n) { return md.bytes(at, n, why); };
+  auto p = read(0x30, 4);
+  if (!p) return false;
+  uint64_t root = le32(p);
+  p = read(root, 16);
+  if (!p || memcmp(p, "sklm", 4)) return false;
+  uint64_t meshes = root + le32(p + 8), shapes = root + le32(p + 12);
+  p = read(shapes, 12);
+  if (!p || memcmp(p, "shp ", 4)) return false;
+  unsigned ns = le32(p + 8);
+  p = read(meshes, 12);
+  if (!p || memcmp(p, "mshs", 4)) return false;
+  unsigned nm = le32(p + 8);
+  for (uint64_t i = 0; i < nm; ++i) {
+    p = read(meshes + 16 + 4*i, 4);
+    if (!p || le16(p) >= ns || p[2] >= count) return false;
+    unsigned material = p[2];
+    p = read(shapes + 16 + 2*le16(p), 2);
+    if (!p) return false;
+    p = read(shapes + le16(p), 44 + 7*28 + 4);
+    if (!p || memcmp(p, "sepd", 4)) return false;
+    constexpr unsigned types[] = {0x1406, 0x1400, 0x1401, 0x1402, 0, 0, 0x1401, 0x1401};
+    bool packed = true;
+    for (unsigned j = 0; j < 8; ++j)
+      if ((le16(p + 10) >> j & 1) && (!types[j] || le32(p + 44 + 28*j) != types[j]))
+        packed = false;
+    masks[material] |= 1u << packed;
+  }
+  return true;
+}
+#endif
+
 void model_rows(Walk& w, const char* archive, const char* name, uint64_t at) {
   Model md = {&w.view, at};
   Why why = {};
@@ -476,6 +512,11 @@ void model_rows(Walk& w, const char* archive, const char* name, uint64_t at) {
     say(why.text, sizeof why.text, "material count %u does not fit the model", count);
     return undecoded_row(w, archive, name, why.text);
   }
+#ifdef LIVE_CATALOG
+  uint8_t layouts[0x1000] = {};
+  if (count && !mesh_layouts(md, count, layouts, &why))
+    return undecoded_row(w, archive, name, "invalid CMB mesh layout");
+#endif
   if (count != 0) ++w.counts->models;  // the sweep counts a model by its material rows
   const uint64_t bytes = kMatSize * count;
   if (bytes > w.mats_cap) {
@@ -497,8 +538,12 @@ void model_rows(Walk& w, const char* archive, const char* name, uint64_t at) {
       Why vwhy = {};
       if (material_words(md, mats, count, w.mats + kMatSize * i, v == 1, words, &n, &vwhy)) {
         const auto* m = w.mats + kMatSize * i;
-        w.visit(w.ctx, {archive, name, int32_t(i), v == 1, words, n, nullptr,
-                        m[4], m[0x134], m[0x135], le16(m + 0x136)});
+        Row variant = {archive, name, int32_t(i), v == 1, words, n, nullptr,
+                        m[4], m[0x134], m[0x135], le16(m + 0x136)};
+#ifdef LIVE_CATALOG
+        variant.layouts = layouts[i];
+#endif
+        w.visit(w.ctx, variant);
       } else {
         any = true;
         ++w.counts->undecoded_variants;
@@ -838,7 +883,7 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
     return false;
   const uint64_t hash = fnv(source, strlen(source));
   free(source);
-  if (observe && origin_) observe(*origin_, hash, c.unknown_alpha);
+  if (observe && origin_) observe(*origin_, hash, c.unknown_alpha, c.fog);
   if (seen(hash) || failed_) return true;
   if (n_ == cap_) {
     const uint32_t cap = cap_ ? 2 * cap_ : 256;
@@ -855,7 +900,7 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
 // pica::lighting_check() lets through: one light, ambient only, nothing else enabled), so that a
 // lit material's combiner is decoded with what the material itself selects (light_words()); the
 // scene's lights are uniforms of the program, not its text.
-// Round 238: with TEXUNIT_CONFIG (0x080) 0x7, which no material writes: units 0-2 on, so that a
+// With TEXUNIT_CONFIG (0x080) 0x7, which no material writes: units 0-2 on, so that a
 // material's texture sources are read as the game's draws read them (a unit that is off reads
 // (0, 0, 0, 0), combiner_config()); texture 3 off, as in the game's draws seen (0x00011001).
 constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x1D9, 0},
@@ -1130,6 +1175,14 @@ bool List::add_code(const uint8_t* elf, size_t size, char* err, size_t err_size)
       Why why = {};
       Row row = {"", "code", int32_t(code_.materials), false, words, 0, nullptr};
       row.template_va = va;
+#ifdef LIVE_CATALOG
+      if (va) {
+        row.config = e.at(va + 0x1c, 8);
+        row.writes = e.at(0x4e0870, 16);
+        row.compares = e.at(0x4e0880, 16);
+        row.blends = e.at(0x4e07e0, 4*36);
+      }
+#endif
       ok = ok && code_words(recs, count, v ? kAlphaGreater : kAlphaOff, words, &n, &why);
       row.n = n;
       origin_ = &row;

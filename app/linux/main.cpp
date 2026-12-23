@@ -59,12 +59,16 @@ void on_signal(int s) { g_signal.store(s); }
 static kms::Panel boot_panels[2];
 extern "C" void play_progress(unsigned done, unsigned total, int stages) {
   static message::Board board;
-  if (!done) {
+  if (!done && !board.open) {
     char error[256];
     if (!message::board_open(g_device, boot_panels, &board, error, sizeof error))
       LOG("Vulkan: cannot display pipeline progress: %s", error);
   }
   if (!board.open) return;
+  if (!total) {
+    message::board_draw(&board, boot_panels, "Preparing graphics\n\nReading game materials", "Okarina");
+    return;
+  }
   if (!stages && done == total) {
     message::board_close(g_device, &board);
     return;
@@ -191,6 +195,9 @@ int main(int argc, char** argv) {
     return 0;
   }
 #ifdef PLAY_PREPARE
+#ifdef LIVE_CATALOG
+  setenv("OKARINA_ROMFS", o.romfs, 1);
+#endif
   boot_panels[0] = panels[0];
   boot_panels[1] = panels[1];
 #endif

@@ -52,6 +52,10 @@ struct Row {
   int cull = -1, test = -1, write = -1, depth = -1;
   // Zero for CMB rows and records built at runtime without a static template.
   uint32_t template_va = 0;
+#ifdef LIVE_CATALOG
+  unsigned layouts = 0;  // bit 0 unpacked, bit 1 packed
+  const uint8_t *config = nullptr, *writes = nullptr, *compares = nullptr, *blends = nullptr;
+#endif
 };
 using Visit = void (*)(void* ctx, const Row& row);
 
@@ -162,8 +166,8 @@ class List {
   // Internal: one decoded variant (walk()'s visitor).
   void add(const Row& row);
 
-  // Optional host inspection before deduplication. Row storage is borrowed.
-  void (*observe)(const Row&, uint64_t hash, bool unknown_alpha) = nullptr;
+  // Optional inspection before deduplication. Row storage is borrowed.
+  void (*observe)(const Row&, uint64_t hash, bool unknown_alpha, bool fog) = nullptr;
 
  private:
   const Row* origin_ = nullptr;

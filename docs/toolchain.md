@@ -48,7 +48,8 @@ in [arm64.sha256](../tools/linux/vulkan/arm64.sha256) there first. The
 build checks each digest before extraction. PanVK 26.1.6 and its private
 loader are scoped to the Vulkan player. The package includes the Debian
 copyright notices and the two transfer shaders. It builds without a
-ROM catalogue. The player learns shaders on the device. See the
+ROM catalogue. The Plus [generates its catalogue](architecture/12-vulkan.md#preparation-in-the-linux-package)
+from the imported USA game before play and learns additional variants on the device. See the
 [Vulkan measurements](../tools/linux/vulkan/README.md#savestates-on-the-plus-2026-12-23).
 
 ## Compiler cache

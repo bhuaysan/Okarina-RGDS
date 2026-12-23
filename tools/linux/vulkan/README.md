@@ -26,7 +26,8 @@ resource tables and has its own performance characteristics.
 ## Free play on the Plus
 
 The [regular Linux build](../../../docs/toolchain.md#linux-on-the-rg-ds-plus)
-now ships Vulkan for the USA build. Use the usual CCI entry. The separate
+now ships Vulkan for the USA build. It [prepares the material catalogue](#release-preparation-on-the-plus)
+on the handheld. Use the usual CCI entry. The separate
 `Okarina-Vulkan` launcher below keeps its own save directory and
 starts from boot with live controls, both panels at 2x, the normal
 menu and ALSA. It requests adaptive 60 FPS. Hold HOME for 1.5 s to
@@ -73,6 +74,45 @@ resolves pending and retained colour bytes on demand. The final
 `Vulkan: colour reads` line counts private pass renders and panel reads
 separately. Run `sh tests/run.sh tools` for the synthetic byte checks.
 Depth and general attachment sampling remain open.
+
+### Release preparation on the Plus
+
+On 2026-12-23 the regular package started generating jobs from the player's
+own files. The [device path](../../../docs/architecture/12-vulkan.md#preparation-in-the-linux-package)
+uses the same ranking as the offline generator. The USA ROM check
+`tests/rom/checks/vulkan-catalog.sh` compares every ordered pipeline key.
+The release embeds neither the catalogue nor game-specific SPIR-V.
+
+On the Plus, unpack each package in a fresh replay directory, import the
+same USA Rev 1 image, copy the initial save and play.input from
+`20261213-165552-kokiri` and launch through BananaOS. Use
+`--input play.input --frames 1800 --profile 1 --measure 60`. Leave
+settings at default for 30 FPS. Use `fps=60` in the isolated settings
+for the adaptive runs. The cold runs each started without vulkan.bin or
+a Mesa cache in their files directory. The warm run reused both. The
+preparation timer excludes import. The maximum is from MEASURE interval
+and includes transitions. Silence counts samples inserted at 48 kHz.
+
+| Package and cache | Preparation | Longest interval | Underruns | Silence | Guest timeouts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8e812d9, 30 cold | none | 4197.5 ms | 1208 | 11993.5 ms | 6 |
+| Prepared, 30 cold | 176.076 s | 172.5 ms | 4 | 38.4 ms | 0 |
+| Prepared, 30 warm | 5.152 s | 132.7 ms | 0 | 0 | 0 |
+| Prepared, adaptive 60 cold | 181.123 s | 125.0 ms | 0 | 0 | 0 |
+| 8e812d9, adaptive 60 cold | none | 4301.5 ms | 1212 | 12053.5 ms | 6 |
+
+The rows give run order. All prepared runs used the same executable.
+At adaptive 60 the mean in MEASURE interval went from 42.07 to 58.46 FPS.
+Both runs delivered 6136 audio blocks. With preparation the upper
+pictures at 50 and 968 were five and three refreshes late respectively.
+
+At 30 FPS the cold player saved 1,074 stages before play. It learned
+23 pipelines by exit. On restart 21 promoted transient jobs and two
+added new jobs. The four underruns all occurred in the window containing
+guest frame 945. The guest published that frame late. Its top picture
+was seven refreshes late, with 1.8 ms parse and 0.3 ms draw. The same
+delay did not recur on the warm run. Frame 50 was still three refreshes
+late on both runs. These short tests cover startup and the first menus.
 
 ### Savestates on the Plus, 2026-12-23
 

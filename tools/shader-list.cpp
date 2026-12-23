@@ -313,7 +313,7 @@ int main(int argc, char** argv) {
   }
   static shaderlist::List list;
   if (export_list) {
-    list.observe = [](const shaderlist::Row& r, uint64_t hash, bool unknown_alpha) {
+    list.observe = [](const shaderlist::Row& r, uint64_t hash, bool unknown_alpha, bool) {
       uint32_t blend = 0;
       for (uint32_t i = 0; i < r.n; ++i)
         if (r.words[i].reg == 0x101) blend = r.words[i].value;

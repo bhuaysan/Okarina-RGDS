@@ -19,7 +19,9 @@ On the RG DS Plus the standard package uses Vulkan for the USA game at
 the default size. Other regions and custom sizes use GLES. To select
 GLES, put the word gles in /data/okarina/renderer.txt. Remove that file
 to return to automatic selection. The private Vulkan driver and its
-notices are in /data/okarina/vulkan. First visits can pause for shaders.
+notices are in /data/okarina/vulkan. Allow several minutes for the first
+Vulkan start to prepare graphics from your game. Later starts reuse the
+cache. A new effect can still cause a short pause.
 
 Open the menu with the Anbernic button to save or load a slot. Press
 both sticks to quick-save. Hold SELECT and press both sticks to load.

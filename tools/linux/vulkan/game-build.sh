@@ -25,6 +25,10 @@ files=("$src/replay-native.cpp" app/jni/{app,motion_core,input_core,shader_link}
        runtime/pica/*.cpp runtime/pica/replay/*.cpp)
 if [[ ${PLUS_VULKAN:-0} == 1 ]]; then
   flags+=(-DPLUS_VULKAN)
+  if [[ -n ${LINUX_PLAYER:-} ]]; then
+    flags+=(-DLIVE_CATALOG)
+    files+=("$src/live-catalog.cpp")
+  fi
   if [[ -n ${PLAY_ROM:-} ]]; then
     if [[ -n ${PLAY_CATALOG:-} || -n ${PLAY_RECIPES:-} ]]; then
       echo "PLAY_ROM generates its own catalogue" >&2
