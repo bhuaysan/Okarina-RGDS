@@ -20,11 +20,19 @@ Pre-release. The game runs on the RG DS, the RG DS Plus and the RG DDS with pict
 
 If the game uses a graphics effect that the port does not have yet, the port leaves that effect out and shows a short note. The game continues.
 
+## Frame rate and resolution
+
+| Handheld | Download | Resolution | Default with US Rev 1 |
+| --- | --- | --- | --- |
+| RG DS | Android builder APK | 2× | 30 FPS |
+| RG DDS | Android builder APK | 3× | Up to 60 FPS |
+| RG DS Plus | Okarina.sh for BananaOS | 2× | 30 FPS |
+
+With **US Rev 1**, choose **Pictures a second** in the in-game menu to switch between 30 and 60 FPS. The top screen can show an extra frame between game updates. The game still runs at its original speed. On RG DS Plus, adaptive interpolation skips extra frames to protect audio playback. For steadier pacing in demanding scenes, choose 30 FPS. The European and Japanese versions run at 30 FPS.
+
 ## Features
 
 - Both screens. The bottom screen is a touch screen.
-- 60 fps on the RG DDS: the port draws a picture in between each two of the game's own. The RG DS and the RG DS Plus run at 30 fps. "Pictures a second" in the in-game menu switches between 30 and 60.
-- 3× resolution on the RG DDS, 2× on the RG DS and the RG DS Plus.
 - The top screen uses the full panel. On the RG DS and the RG DS Plus the view is widened to 4:3; the RG DDS's top panel has the 3DS screen's own shape.
 - Aim by motion (gyro) on the RG DS and the RG DDS. The RG DS Plus has no motion sensor.
 - Item slots I and II on L2 and R2, and the Iron and Hover Boots on the D-pad. You can change these buttons in the in-game menu.
@@ -40,6 +48,8 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 `.cia` and `.cxi` files are not accepted. The game uses the language of your device if your version has it: English, French or Spanish in the US version; English, French, German, Italian or Spanish in the European version. If your version does not have it, the game is in English. The Japanese version is always in Japanese. The builder can set a fixed language instead, and "Game language" in the in-game menu changes it on either handheld; a change takes effect the next time the game starts. On the RG DS Plus the game is in English until you choose another language there.
 
 ## Install
+
+> **Updating from Android builder v0.0.1 or v0.0.2?** Back up the entire `Okarina-RGDS` folder first. Follow the [one-time reinstall instructions](#upgrading-from-builder-v001-or-v002) before removing the old builder.
 
 ### RG DS and RG DDS
 
@@ -93,7 +103,7 @@ app data so it can use the same game key for future updates.
 1. Download `Okarina.sh` from the Releases page.
 2. On a computer, copy `Okarina.sh` and your game file into the folder `roms/3ds` on the handheld's card.
 3. On the handheld, open the "Nintendo 3DS" shelf, start "Okarina" and press A when it says it is installed. The menu restarts.
-4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file and takes a few seconds longer.
+4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file.
 
 At the default resolution the US version uses Vulkan. Other regions and custom resolutions use GLES. Vulkan can load older GLES save states. To load a state saved with Vulkan, use the default resolution and Vulkan again. On the first Vulkan start, allow several minutes for the handheld to prepare graphics from your game. Later starts reuse the shader cache. An effect outside the prepared set can still pause the game briefly.
 

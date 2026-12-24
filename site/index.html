@@ -42,7 +42,7 @@
     <div class="hero-copy">
       <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-line" aria-hidden="true"><span class="logo-tag">RGDS</span></span></p>
       <h1 id="hero-title">A native port of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> for the RG&nbsp;DS, RG&nbsp;DS&nbsp;Plus and RG&nbsp;DDS.</h1>
-      <p class="lede">Made to play smoothly on Anbernic&rsquo;s two-screen handhelds. 60&nbsp;fps on the RG&nbsp;DDS.</p>
+      <p class="lede">Up to 60 FPS on the top screen with US Rev 1. Now on Android and BananaOS.</p><p class="legal"><a href="#upgrade">Updating the Android builder? Back up your saves first.</a></p>
 
       <div class="get">
         <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/download/v0.0.0/okarina-rgds-builder.apk">
@@ -74,10 +74,11 @@
       <h2 id="features-title">Features</h2>
     </header>
     <dl class="needs">
-      <div><dt>60&nbsp;fps on the RG&nbsp;DDS</dt><dd>A picture in between each two of the game's own. The RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus hold a steady 30&nbsp;fps. &ldquo;Pictures a second&rdquo; in the in-game menu switches between 30 and 60.</dd></div>
+      <div><dt>Up to 60 FPS</dt><dd>With US Rev 1, the RG DDS starts in 60 FPS mode. The RG DS and RG DS Plus start at 30 FPS. Choose &ldquo;Pictures a second&rdquo; in the game menu to switch. European and Japanese copies run at 30 FPS.</dd></div>
+      <div><dt>Vulkan graphics</dt><dd>US Rev 1 uses Vulkan at the default resolution. Allow a few minutes for the first launch. Later starts reuse the graphics cache.</dd></div>
       <div><dt>Sharper picture</dt><dd>Three times the 3DS resolution on the RG&nbsp;DDS, twice on the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus.</dd></div>
       <div><dt>The whole top screen</dt><dd>On the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus the view is widened to 4:3. The RG&nbsp;DDS's top panel has the 3DS's own shape. No black bars, nothing stretched.</dd></div>
-      <div><dt>Save states</dt><dd>Save anywhere and pick up from there. On the RG&nbsp;DS.</dd></div>
+      <div><dt>Save states</dt><dd>Save anywhere and pick up from there. Keep save states on the same device model. For Vulkan states, use the same resolution and Vulkan again.</dd></div>
       <div><dt>Aim by motion</dt><dd>Tilt the handheld to aim, as with the 3DS gyro. Switch it on or off and set its sensitivity. On the RG&nbsp;DS and RG&nbsp;DDS; the RG&nbsp;DS&nbsp;Plus has no motion sensor.</dd></div>
     </dl>
   </section>
@@ -98,11 +99,12 @@
       <h2 id="install-title">Install</h2>
       <p>On the RG DS and RG DDS. No computer needed.</p>
     </header>
+    <p class="aside" id="upgrade"><strong>Updating from v0.0.1 or v0.0.2?</strong> Back up the entire <code>Okarina-RGDS</code> folder and keep it in place. Uninstall only the old builder. The signing key changed, so Android will also ask you to reinstall the game when you rebuild. Check your backup before confirming.</p>
     <ol class="steps">
-      <li><h3>Install the builder</h3><p>Open the downloaded APK and confirm. Android may ask you to allow installs from your browser or file manager.</p></li>
-      <li><h3>Copy your game file to the RG DS</h3><p>Internal storage or SD card, any folder.</p></li>
-      <li><h3>Build</h3><p>Open the builder, pick the file and press Build. If the file can't be used, the builder says why.</p></li>
-      <li><h3>Play</h3><p>Confirm the install. The game is now its own app; you can remove the builder.</p></li>
+      <li><h3>Install the builder</h3><p>Open the APK on your RG DS or RG DDS and confirm the installation.</p></li>
+      <li><h3>Copy your game</h3><p>Create an <code>Okarina-RGDS</code> folder in device storage and copy your game file into it.</p></li>
+      <li><h3>Build and install</h3><p>Grant All files access, choose your game and tap Build and install. Allow installs from the builder when prompted.</p></li>
+      <li><h3>Play</h3><p>Confirm the installation and tap Play. Keep the builder and its app data for updates.</p></li>
     </ol>
     <p class="aside">To change settings, build again. It installs as an update.</p>
 
@@ -113,7 +115,7 @@
     <ol class="steps">
       <li><h3>Copy two files to the card</h3><p><code>Okarina.sh</code> and your game file go into the folder <code>roms/3ds</code>.</p></li>
       <li><h3>Install</h3><p>On the handheld, open the &ldquo;Nintendo 3DS&rdquo; shelf, start &ldquo;Okarina&rdquo; and press A when it says it is installed. The menu restarts.</p></li>
-      <li><h3>Play</h3><p>Start your game from the &ldquo;Nintendo 3DS&rdquo; shelf. The first start checks the whole file and takes a few seconds longer. Hold the home key for 1.5&nbsp;seconds to go back to the menu.</p></li>
+      <li><h3>Play</h3><p>Start your game from the &ldquo;Nintendo 3DS&rdquo; shelf. The first start checks the whole file and can take several minutes. Hold the home key for 1.5&nbsp;seconds to go back to the menu.</p></li>
     </ol>
     <p class="aside">To update, copy the newer <code>Okarina.sh</code> over the old one and start &ldquo;Okarina&rdquo; again. Your saves stay.</p>
   </section>
@@ -129,7 +131,7 @@
       </details>
       <details>
         <summary><span>What does "native" mean?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The game's code runs directly on the handheld's processor, not inside an emulator. Graphics are translated to OpenGL ES. The RG DDS's processor cannot run the game's 32-bit code as it is, so there the port translates it first.</p>
+        <p>The game's code runs directly on the handheld's processor, not inside an emulator. Graphics are translated to Vulkan or OpenGL ES. The RG DDS's processor cannot run the game's 32-bit code as it is, so there the port translates it first.</p>
       </details>
       <details>
         <summary><span>Which game files work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
@@ -140,8 +142,8 @@
         <p>They have two screens like the 3DS, and they are fast enough for the game once it is optimized for them. The port is tuned and tested on each of the three.</p>
       </details>
       <details>
-        <summary><span>Why 60&nbsp;fps only on the RG DDS?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The game itself runs at 30. For 60, the port draws a picture in between each two of the game's, which is nearly twice the drawing work. The RG DDS has room for it. On the RG DS and RG DS Plus it does not run smoothly enough, so they keep 30; you can still try 60 in the in-game menu.</p>
+        <summary><span>How does 60 FPS mode work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>The game updates 30 times a second. Interpolation adds frames on the top screen without changing game speed. On RG DS Plus, adaptive interpolation skips extra frames to keep audio playing smoothly. The frame rate varies by scene. Choose 30 FPS for steadier pacing.</p>
       </details>
       <details>
         <summary><span>Something looks or plays wrong.</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
