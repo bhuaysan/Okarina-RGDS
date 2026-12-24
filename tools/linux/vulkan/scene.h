@@ -1,12 +1,19 @@
 #pragma once
+#include "panel-size.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#define VK_LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
+#else
+#define VK_LOG(...) fprintf(stderr, __VA_ARGS__)
+#endif
 #define TEST(x)                                                                \
   do {                                                                         \
     if (!(x)) {                                                                \
-      fprintf(stderr, "boss: STOP %s:%d %s\n", __FILE__, __LINE__, #x);        \
+      VK_LOG("pica: STOP Vulkan %s:%d %s\n", __FILE__, __LINE__, #x);        \
       exit(1);                                                                 \
     }                                                                          \
   } while (0)
@@ -27,9 +34,17 @@ enum {
 #else
   Block = 3072,
 #endif
+#ifndef __ANDROID__
   Width = 480,
-  Height = 800
+  Height = 800,
+  BottomHeight = 640
+#endif
 };
+#ifdef __ANDROID__
+#define Width (240 * PanelScale)
+#define Height (400 * PanelScale)
+#define BottomHeight (320 * PanelScale)
+#endif
 typedef struct {
   int w, h, min, mag, s, t, lo, hi, offset;
 } Texture;

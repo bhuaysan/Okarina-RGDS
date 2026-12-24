@@ -1,9 +1,10 @@
 // Print the same key as the host's catalog.json for each device job.
 #include "native.h"
 
-int main() {
+int main(int argc, char **argv) {
+  TEST(argc == 1 || (argc == 2 && !strcmp(argv[1], "float")));
   const BootRecipe *recipes;
-  unsigned count = build_catalog(&recipes);
+  unsigned count = build_catalog(&recipes, argc == 1);
   for (unsigned i = 0; i < count; ++i) {
     const auto &r = recipes[i];
     const auto &s = r.state;

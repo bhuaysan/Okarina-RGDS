@@ -1,4 +1,7 @@
 #pragma once
+#ifdef __ANDROID__
+#include "android-buffer.h"
+#else
 // PanVK on the Plus reports Vulkan 1.0. Enable the dependencies explicitly.
 static const char *dma_instance_extensions[] = {
     "VK_KHR_get_physical_device_properties2",
@@ -78,6 +81,8 @@ static void export_color(VkDevice device, Image color, ReplayBuffers *out) {
   printf("DMA-BUF linear RGBA8 pitch %d offset %d\n", out->pitch, out->offset);
 }
 
+#endif
+
 // GLES uses a different driver. The Vulkan fence and the previous frame's
 // glFinish order the two APIs. The release makes the attachment writes visible.
 static void ownership(VkCommandBuffer cmd, VkImage image, uint32_t family,
@@ -102,7 +107,7 @@ static void ownership(VkCommandBuffer cmd, VkImage image, uint32_t family,
                        0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
-#ifdef BOSS_REPLAY
+#if defined(BOSS_REPLAY) && !defined(__ANDROID__)
 static VkSemaphore make_signal(VkInstance instance, VkPhysicalDevice gpu,
                                VkDevice device) {
   PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR query =

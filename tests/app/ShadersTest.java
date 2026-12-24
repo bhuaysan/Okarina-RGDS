@@ -13,6 +13,17 @@ public final class ShadersTest {
     }
 
     public static void main(String[] args) {
+        for (String game : new String[] {"game/romfs.bin:0:469812208", "base.apk:123:469812208",
+                                         "oot3d.cci:0x2fd800:0x1c00c3f0"}) {
+            for (boolean dds : new boolean[] {false, true}) {
+                check(Shaders.supportsVulkan(game, -1, dds), "default resolution");
+                check(Shaders.supportsVulkan(game, 2, dds), "2x");
+                check(Shaders.supportsVulkan(game, 1, dds) == dds, "panel size");
+                check(!Shaders.supportsVulkan(game, 0, dds), "1x");
+            }
+        }
+        check(!Shaders.supportsVulkan("", -1, false), "synthetic");
+        check(!Shaders.supportsVulkan("romfs.bin:0:475508672", -1, true), "other region");
         // The phases are shader_prep.h's Phase.
         check(Shaders.IDLE == 0 && Shaders.CHECK == 1 && Shaders.LIST == 2 && Shaders.LINK == 3
               && Shaders.DONE == 4, "the phases are not shader_prep.h's");
@@ -34,7 +45,7 @@ public final class ShadersTest {
         check(Shaders.progress(412, 1036, false).equals("412 of 1036 shaders"), "progress en");
         check(Shaders.progress(412, 1036, true).equals("412 von 1036 Shadern"), "progress de");
         for (boolean de : new boolean[] {false, true}) {
-            for (String k : new String[] {"title", "body", "packed", "list"}) {
+            for (String k : new String[] {"title", "body", "packed", "list", "vulkan", "stages", "pipelines"}) {
                 final String t = Shaders.text(k, de);
                 check(t != null && !t.isEmpty(), k + " empty");
             }

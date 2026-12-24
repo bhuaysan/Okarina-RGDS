@@ -57,6 +57,8 @@
 //            (the top on the whole panel, item 111 (b)) + 16 (bit 4, the renderer's: the top's 2D
 //            draws back to 1:1, only with bit 8); --ei lever 8 is the stretched HUD, --ei lever 0
 //            the letterboxed top (default 24)
+//   vulkan   0 GLES, 1 Vulkan with preparation, 2 Vulkan without preparation.
+//            Packaged and imported USA Rev 1 games use Vulkan at 2x and DDS 3x.
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
@@ -219,7 +221,7 @@ public final class Main extends Activity {
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
-                                     String gameRomfs, String language, int stopFrame,
+                                     String gameRomfs, String language, int vulkan, int stopFrame,
                                      int picaStopFrame);
     // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
@@ -236,6 +238,7 @@ public final class Main extends Activity {
     // any earlier one before its next link.
     private static native String shaderPrepare(String files, String romfs, String code,
                                                String pack, long id);
+    private static native int vulkanProgress();
     private static native int shaderPhase();
     private static native int shaderDone();
     private static native int shaderTotal();
@@ -627,6 +630,7 @@ public final class Main extends Activity {
         @Override public void run() {
             if (!started) return;
             final String why = running(run) ? null : ended(run);
+            if (vulkan == 1) showVulkanProgress(why == null ? vulkanProgress() : -1);
             // The player's own end needs no line: the activity finishes (onDestroy: stop()) and its
             // task goes from the recents list, so Android shows its launcher again.
             if (why != null && playerQuit(run)) {
@@ -673,6 +677,8 @@ public final class Main extends Activity {
         @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {
             Log.i(TAG, "surface " + screen + " " + w + "x" + hh);
             surface[screen] = h.getSurface();
+            panelSize[screen][0] = w;
+            panelSize[screen][1] = hh;
             // The game draws 30 pictures a second. Android 16 on the RG DDS takes that for a reason
             // to compose at 30 Hz too: after some 14 s of the title the compositor's interval went
             // from 16.7 to 33.3 ms, and the app, which places each picture two intervals after the
@@ -1088,11 +1094,34 @@ public final class Main extends Activity {
         return importView;
     }
 
-    // --- ROADMAP item 141 slice 2: the program list linked before the first run -----------------
-    // In the import screen's look (its card, title, sentence and bar), shown only once the stamp
-    // does not match (Shaders.screen): a start whose stamp matches never sees it. No button: the
-    // links are not the player's to cancel; leaving the app lets them go on, the activity's end
-    // stops them (no stamp then, the next start links what is missing).
+    // Vulkan prepares the pipelines on the render thread before guest startup.
+    // Reuse the import card and poll the native counters with the run status.
+    private final int[][] panelSize = new int[2][2];
+    private int vulkan;
+    private boolean preparingVulkan;
+
+    private void showVulkanProgress(int step) {
+        if (step < 0) {
+            if (preparingVulkan) {
+                importing = preparingVulkan = false;
+                importView.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (!preparingVulkan) {
+            preparingVulkan = true;
+            importScreen(Shaders.text("title", de), Shaders.text("vulkan", de));
+            progressBox.setVisibility(View.VISIBLE);
+            importBar.setMax(2000);
+        }
+        importBar.setProgress(step);
+        importPercent.setText(step / 20 + " %");
+        importCount.setText(Shaders.text(step == 0 ? "list" :
+                step < 1000 ? "stages" : "pipelines", de));
+    }
+
+    // GLES links its program list before the first run. A matching stamp
+    // skips the progress screen. Leaving the Activity stops a pending link.
     private boolean shadersChecked;   // this activity has prepared (whatever the result)
     private long shaderId;            // the running prepare's id (0: none)
     private String shaderPack = "";   // the running prepare's pack (packedShaders)
@@ -1197,6 +1226,17 @@ public final class Main extends Activity {
             return;
         }
         answeredStorage();
+        // The live material catalogue describes USA Rev 1. Keep the existing
+        // GLES preparation for other regions, 1x and the DS panel-size mode.
+        String spec = !apkRomfs.isEmpty() ? apkRomfs : !gameRomfs.isEmpty() ? gameRomfs : romfs;
+        int choice = i.getIntExtra("vulkan", packaged ? -1 : 0);
+        boolean supported = Shaders.supportsVulkan(spec, cfg.forStart("native"),
+                                                    Settings.rgDds(panelSize));
+        if (choice < -1 || choice > 2 || (choice > 0 && !supported)) {
+            refuse("Vulkan requires USA Rev 1 and 2x or RG DDS 3x resolution");
+            return;
+        }
+        vulkan = choice == -1 ? (supported ? 1 : 0) : choice;
         // Item 141: a packaged or imported game links its program list before its first run in
         // this activity (shaders.cpp: nothing when the stamp matches); the run starts after.
         // A developer's run of an image and a RomFS in files/ (extras image and romfs) links the
@@ -1205,7 +1245,7 @@ public final class Main extends Activity {
                 && !romfs.isEmpty() && apkRomfs.isEmpty() && gameRomfs.isEmpty();
         final String gameSpec = !apkRomfs.isEmpty() ? apkRomfs
                 : devList ? new File(getFilesDir(), romfs).getPath() : gameRomfs;
-        if (!shadersChecked && !gameSpec.isEmpty()) {
+        if (vulkan == 0 && !shadersChecked && !gameSpec.isEmpty()) {
             final String fImage = image, fRomfs = romfs, fApk = apkRomfs, fShared = sharedSave;
             final String fGame = gameRomfs;
             final boolean fPackaged = packaged;
@@ -1250,7 +1290,7 @@ public final class Main extends Activity {
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
               text(i, "language", Settings.languageCode(cfg.get("lang"),
                                                         Locale.getDefault().getLanguage())),
-              i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
+              vulkan, i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
         poll.postDelayed(check, 1000);
     }
 

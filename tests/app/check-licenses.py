@@ -20,6 +20,8 @@ for package in map(Path, sys.argv[1:]):
             notices = apk.read("assets/licenses/THIRD-PARTY.txt")
     if license_text != Path("LICENSE").read_bytes():
         sys.exit(f"{package}: GPL differs")
+    if not plus and (ndk / "NOTICE.toolchain").read_bytes() not in notices:
+        sys.exit(f"{package}: missing NDK shader compiler notices")
     for source in common + gcc:
         data = source.read_bytes()
         if not data or (data in notices) != (plus or source in common):

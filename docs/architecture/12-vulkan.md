@@ -1,4 +1,4 @@
-# Vulkan on a small Linux handheld
+# Vulkan on the RG DS Plus, RG DS and RG DDS
 
 A renderer can finish a replay in 20 ms per frame and still lose sound for seconds
 when somebody starts a new game. We saw both on the same Mali-G52. The replay
@@ -9,6 +9,7 @@ This chapter describes the experimental RG DS Plus renderer at `9d26d56`.
 It covers the measurements of 2026-12-21 and 2026-12-22. The regular Linux package
 added the Vulkan player for the USA build on 2026-12-23. See
 [preparation on the Plus](#preparation-in-the-linux-package) for the release path.
+The [Android player](#preparation-on-android) shares the command renderer and catalogue.
 The [experiment log][log] has the individual controls, build
 options and raw counts. The design below separates lessons another port can
 test from choices specific to this game, GPU and driver.
@@ -359,6 +360,55 @@ starts the player rebuilds the list of jobs from the player's files,
 reuses cached SPIR-V and lets Mesa reuse the compiled driver work. A
 missing or stale cache can extend preparation again. The procedure
 cannot guarantee that every supported draw has been predicted.
+
+### Preparation on Android
+
+The arm64 app consumes the same boundary records from the RG DS guest and the
+RG DDS translator. Packaged and imported USA Rev 1 games select Vulkan at
+2× on the RG DS and 3× on the RG DDS by default. Among the accepted images,
+the USA RomFS has a unique byte length. Other regions, 1× and the RG DS
+panel-size option keep GLES. Developer launches with separate image and RomFS
+files default to GLES. Use `--ei vulkan 1` for preparation, `--ei vulkan 2` for
+live compilation only or `--ei vulkan 0` for a GLES comparison. Live compilation
+can still reuse a compatible driver cache.
+
+The [Android adapter](../../app/jni/vulkan_android.cpp) supplies the game paths
+and renderer options for one run. The app builds the catalogue directly from
+the APK range or local files and compiles GLSL with the NDK's shaderc. The
+activity polls progress until the render thread can start the guest. The
+private SPIR-V snapshot is keyed by the app library and game executable.
+The separate `vulkan-driver.bin` contains a CRC and up to 64 MiB from
+`VkPipelineCache`. Its version, GPU vendor, device and pipeline cache UUID
+must match before import. Each file is replaced atomically.
+
+Both screens use RGBA8 [AHardwareBuffer attachments](../../tools/linux/vulkan/android-buffer.h).
+Vulkan imports each as dedicated memory. EGL imports the same allocation for
+the final rotated blit after ownership transfer and completion. Display needs
+no CPU pixel copy. The RG DS reduces the 800×480 upper image with the player's
+box filter. At 3× the RG DDS images are 1200×720 and 960×720. Colour readback,
+viewport scaling and the v2 panel record all use the selected scale. The
+Vulkan reader accepts v1 GLES states. A v2 state requires Vulkan with matching
+panel sizes.
+
+Select the mesh layout from the driver's vertex buffer format features.
+On 2026-12-24 the RG DDS Adreno reported no vertex fetch support for
+`R8G8B8A8_SSCALED`, `R8G8B8A8_USCALED` or `R16G16_SSCALED`. Its float3
+and float4 inputs passed the same query. The renderer expands the game
+attributes to float4 on that device, preserving the integer values. Merge
+the catalogue scores for both layouts before ranking so two workers cannot
+write the same pipeline slot. The USA Rev 1 catalogue has 3,165 distinct
+jobs after this merge. The RG DS retains all 3,644 jobs and can still use
+the compact layout. The ROM catalogue check compares both sets to the
+host recipes.
+
+On 2026-12-23 the RG DS Mali-G52 prepared 3,644 variants in 130.7 s with
+empty caches. With both caches populated, preparation took 4.33 s and the
+first picture arrived 5.33 s after GPU identification. On the same title
+input through guest frame 1500, the app counted 1,220 audio underruns with
+live compilation, four after cold preparation and one on the warm run.
+Against GLES at frame 1500, 113 of 307,200 upper pixels differed by more
+than two channel levels. The largest lower difference was one level.
+These measurements cover the title on the RG DS only.
 
 ### What the catalogue predicted
 

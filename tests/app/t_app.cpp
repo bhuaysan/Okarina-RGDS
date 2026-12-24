@@ -306,7 +306,7 @@ extern "C" jlong Java_dev_okarina_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
-    jstring game_romfs, jstring language, jint stop_frame, jint pica_stop_frame);
+    jstring game_romfs, jstring language, jint vulkan, jint stop_frame, jint pica_stop_frame);
 extern "C" jstring Java_dev_okarina_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
 extern "C" jlong Java_dev_okarina_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_okarina_app_Main_importTotal(JNIEnv*, jclass);
@@ -453,7 +453,7 @@ jlong start(const Args& a) {
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
       a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language),
-      a.stop_frame, a.pica_stop_frame);
+      0, a.stop_frame, a.pica_stop_frame);
   return g_run;
 }
 

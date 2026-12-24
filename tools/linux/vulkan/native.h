@@ -5,7 +5,7 @@ extern "C" {
 #endif
 // Register 0 is float3, 1 signed byte4, 3 signed short2. The other
 // inputs use unsigned byte4. Registers 4 and 5 share one checked constant.
-enum { PackedStride = 36, BottomHeight = 640, LowerUniform = MaxDraws == 640 ? 560 : 1024 };
+enum { PackedStride = 36, LowerUniform = MaxDraws == 640 ? 560 : 1024 };
 static const uint8_t packed_offset[8] = {0, 12, 16, 20, 24, 24, 28, 32};
 
 // Each screen has its own uniform range and retains all live meshes.
@@ -25,6 +25,9 @@ typedef struct {
 #ifdef BOSS_GAME
   uint8_t *shadow;
 #endif
+#ifdef __ANDROID__
+  struct AHardwareBuffer *panel;
+#endif
 } ReplayBuffers;
 typedef struct {
   double render, copy;
@@ -41,7 +44,7 @@ typedef struct {
 } BootRecipe;
 
 #ifdef LIVE_CATALOG
-unsigned build_catalog(const BootRecipe **recipes);
+unsigned build_catalog(const BootRecipe **recipes, int allow_packed);
 void release_catalog(void);
 #endif
 enum PlayCost { SourceCost, ConvertCost, CompileCost, SpirvCost, ModuleCost,
@@ -52,6 +55,7 @@ void play_trace_live(void);
 void play_cost(enum PlayCost cost, double start);
 #define PLAY_START(var) double var = play_clock()
 #define PLAY_END(cost, var) play_cost(cost, var)
+void reset_shaders(void);
 unsigned load_shaders(void);
 State learned_state(unsigned i, int *packed);
 void start_learning(void);

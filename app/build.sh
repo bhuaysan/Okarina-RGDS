@@ -70,13 +70,28 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # turn it off; the developer build keeps the hard STOP, as every host tool does.
 MODE=
 [ "$TEMPLATE" -eq 1 ] && MODE=-DOOT3D_PLAYER_MODE=1
+# Both guests publish the same draw stream. Only the arm64 app needs Vulkan.
+VK=tools/linux/vulkan
+VKFLAGS="-DBOSS_GAME -DBOSS_REPLAY -DPLUS_VULKAN -DVK_USE_PLATFORM_ANDROID_KHR
+         -DPLAY_PREPARE -DLIVE_CATALOG -I$VK -Iapp/jni -Ibuild/android-shaderc/include"
+NDK=$SDK/ndk/27.2.12479018
+SHADERC=$PWD/build/android-shaderc
+mkdir -p "$SHADERC"
+"$NDK/ndk-build" -C "$NDK/sources/third_party/shaderc" NDK_PROJECT_PATH=. \
+  APP_BUILD_SCRIPT=Android.mk NDK_OUT="$SHADERC/obj" NDK_LIBS_OUT="$SHADERC/lib" \
+  APP_ABI=arm64-v8a APP_PLATFORM=android-26 APP_STL=c++_static -j"$(sh tools/jobs.sh)" \
+  libshaderc_combined
+sh tools/compile.sh "$BIN/clang" --target=aarch64-linux-android34 -O2 -g1 -fPIC \
+  -Wall -Wextra -Werror -Wno-unused-function $VKFLAGS -c "$VK/boss-vk.c" -o "$OUT/vulkan.o"
 . tools/ndk-link.sh
 ndk_link "$BIN/aarch64-linux-android34-clang++" "$OUT/liboot3d.unstripped.so" \
   "-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti
-   -I runtime/pica -I runtime/pica/replay -I romtool/src -DROMTOOL_NO_MAIN $MODE" \
-  "-shared -Wl,--no-undefined -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++" \
+   -I runtime/pica -I runtime/pica/replay -I romtool/src -DROMTOOL_NO_MAIN $MODE $VKFLAGS" \
+  "-shared -Wl,--no-undefined -landroid -llog -lEGL -lGLESv3 -laaudio -lvulkan -static-libstdc++" \
+  app/jni/vulkan_android.cpp "$VK/replay-native.cpp" "$VK/play-shader.cpp" "$VK/live-catalog.cpp" \
   app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
-  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA
+  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA \
+  "$OUT/vulkan.o" "$SHADERC/lib/c++_static/arm64-v8a/libshaderc.a"
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/liboot3d.so" "$OUT/liboot3d.unstripped.so"

@@ -81,17 +81,19 @@ int main() {
   boss::replace_range(owed, base, 307200);
   assert(owed.empty());
 
-  for (unsigned w : {240u, 480u}) {
+  for (unsigned scale : {2u, 3u}) for (unsigned w : {240u, 480u}) {
     for (unsigned h : {320u, 400u}) {
-      std::vector<uint32_t> pixels(480 * 2 * h);
+      const unsigned stride = scale * 240;
+      std::vector<uint32_t> pixels(stride * scale * h);
       for (unsigned i = 0; i < pixels.size(); ++i)
         pixels[i] = 0x13572468u + i * 31337;
       std::vector<uint8_t> vram(w * h * 4);
-      boss::tile_colour(vram.data(), pixels.data(), w, h);
+      boss::tile_colour(vram.data(), pixels.data(), w, h, scale);
       for (unsigned i = 0; i < w * h; ++i) {
         unsigned x = i / 64 % (w / 8) * 8 + (i & 1) + (i >> 1 & 2) + (i >> 2 & 4);
         unsigned y = i / (w * 8) * 8 + (i >> 1 & 1) + (i >> 2 & 2) + (i >> 3 & 4);
-        unsigned value = pixels[(2 * (h - y) - 1) * 480 + (w == 240 ? x * 2 + 1 : x)];
+        unsigned col = w == 240 ? x * scale + 1 : scale == 2 ? x : (x * 3 + 1) / 2;
+        unsigned value = pixels[((h - y - 1) * scale + 1) * stride + col];
         for (unsigned j = 0; j < 4; ++j)
           assert(vram[i * 4 + j] == uint8_t(value >> (24 - 8 * j)));
       }

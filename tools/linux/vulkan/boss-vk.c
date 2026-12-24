@@ -6,7 +6,7 @@
   do {                                                                         \
     VkResult result = (call);                                                  \
     if (result != VK_SUCCESS) {                                                \
-      fprintf(stderr, "boss: STOP %s (%d)\n", #call, result);                  \
+      VK_LOG("pica: STOP Vulkan %s (%d)\n", #call, result);                  \
       exit(1);                                                                 \
     }                                                                          \
   } while (0)
@@ -14,6 +14,9 @@ typedef struct {
   VkImage image;
   VkImageView view;
   VkDeviceMemory memory;
+#ifdef __ANDROID__
+  struct AHardwareBuffer *panel;
+#endif
 } Image;
 
 #include "dmabuf.h"
@@ -28,7 +31,7 @@ static Image make_image(VkDevice device,
                         const VkPhysicalDeviceMemoryProperties *mem, uint32_t w,
                         uint32_t h, VkImageUsageFlags usage, unsigned levels,
                         VkFormat format, int shared) {
-  Image im;
+  Image im = {0};
   VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                           .imageType = VK_IMAGE_TYPE_2D,
                           .format = format,
@@ -37,6 +40,12 @@ static Image make_image(VkDevice device,
                           .arrayLayers = 1,
                           .samples = VK_SAMPLE_COUNT_1_BIT,
                           .usage = usage};
+#ifdef __ANDROID__
+  VkExternalMemoryImageCreateInfo external = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+      .handleTypes = DMA_HANDLE};
+  if (shared) ci.pNext = &external;
+#else
   VkImageDrmFormatModifierListCreateInfoEXT modifiers = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
       .drmFormatModifierCount = 1,
@@ -49,28 +58,39 @@ static Image make_image(VkDevice device,
     ci.pNext = &external;
     ci.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
   }
+#endif
   CHECK(vkCreateImage(device, &ci, NULL, &im.image));
-  VkMemoryRequirements req;
-  vkGetImageMemoryRequirements(device, im.image, &req);
-  unsigned i = 0;
-  while (i < mem->memoryTypeCount && (!(req.memoryTypeBits & (1u << i)) ||
-                                      !(mem->memoryTypes[i].propertyFlags &
-                                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))
-    ++i;
-  REQUIRE(i < mem->memoryTypeCount);
-  VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                             .allocationSize = req.size,
-                             .memoryTypeIndex = i};
-  VkMemoryDedicatedAllocateInfo dedicated = {
-      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-      .image = im.image};
-  VkExportMemoryAllocateInfo export = {
-      .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
-      .pNext = &dedicated,
-      .handleTypes = DMA_HANDLE};
-  if (shared)
-    ai.pNext = &export;
-  CHECK(vkAllocateMemory(device, &ai, NULL, &im.memory));
+#ifdef __ANDROID__
+  if (shared) {
+    // AHardwareBuffer images have no memory requirements query before binding.
+    import_panel(device, &im, w, h);
+  } else
+#endif
+  {
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device, im.image, &req);
+    unsigned i = 0;
+    while (i < mem->memoryTypeCount && (!(req.memoryTypeBits & (1u << i)) ||
+                                        !(mem->memoryTypes[i].propertyFlags &
+                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))
+      ++i;
+    REQUIRE(i < mem->memoryTypeCount);
+    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                               .allocationSize = req.size,
+                               .memoryTypeIndex = i};
+#ifndef __ANDROID__
+    VkMemoryDedicatedAllocateInfo dedicated = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        .image = im.image};
+    VkExportMemoryAllocateInfo export = {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+        .pNext = &dedicated,
+        .handleTypes = DMA_HANDLE};
+    if (shared)
+      ai.pNext = &export;
+#endif
+    CHECK(vkAllocateMemory(device, &ai, NULL, &im.memory));
+  }
   CHECK(vkBindImageMemory(device, im.image, im.memory, 0));
   VkImageViewCreateInfo vc = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -89,6 +109,9 @@ static void release_image(VkDevice device, Image im) {
   vkDestroyImageView(device, im.view, NULL);
   vkDestroyImage(device, im.image, NULL);
   vkFreeMemory(device, im.memory, NULL);
+#ifdef __ANDROID__
+  if (im.panel) AHardwareBuffer_release(im.panel);
+#endif
 }
 
 static VkBlendFactor factor(int x) {
@@ -518,7 +541,7 @@ static VkBuffer cached_buffer(VkDevice device, const VkPhysicalDeviceMemoryPrope
         (mem->memoryTypes[type].propertyFlags & flags) == flags)
       break;
   if (type == mem->memoryTypeCount) {
-    fprintf(stderr, "pica: STOP Vulkan host-cached colour buffer unavailable\n");
+    VK_LOG("pica: STOP Vulkan host-cached colour buffer unavailable\n");
     exit(1);
   }
   VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -879,9 +902,9 @@ const void *render_top(ReplayTimes *times) {
 
 int run_native(void) {
   int sequence = 1, stream = 0, indexed = 0, linear = 0, instanced = 1;
-  dual = getenv("DUAL_SCREEN") != NULL;
+  dual = play_option("DUAL_SCREEN") != NULL;
 #ifdef BOSS_GAME
-  direct_panel = getenv("DIRECT_PANEL") != NULL;
+  direct_panel = play_option("DIRECT_PANEL") != NULL;
   TEST(!direct_panel || dual);
   TEST(!getenv("LOWER_CACHE") || direct_panel);
   fprintf(stderr, "DIRECT_PANEL %d\n", direct_panel);
@@ -892,6 +915,7 @@ int run_native(void) {
   memset(&seq, 0, sizeof seq);
   memset(&screens, 0, sizeof screens);
   memset(recordings, 0, sizeof recordings);
+  sent = -1;
   data = NULL;
   instanced = 0;
 #else
@@ -924,7 +948,7 @@ int main(int argc, char **argv) {
     output_offset += MaxDraws * Block;
     anchor_mesh = getenv("ANCHOR_MESH") != NULL;
     if (anchor_mesh) {
-      TEST(getenv("OVERLAP") && getenv("DEFER_IDLE"));
+      TEST(play_option("OVERLAP") && play_option("DEFER_IDLE"));
       output_offset += 2 * StreamBytes;
     }
     fprintf(stderr, "ANCHOR_MESH %d\n", anchor_mesh);
@@ -970,7 +994,11 @@ int main(int argc, char **argv) {
        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
   vkGetPhysicalDeviceProperties(gpu, &props);
   TEST(!instanced || props.limits.maxUniformBufferRange >= Batch * Block);
+#ifdef __ANDROID__
+  VK_LOG("Vulkan: %s, %dx\n", props.deviceName, PanelScale);
+#else
   printf("boss: %s\n", props.deviceName);
+#endif
   fflush(stdout);
   REQUIRE(props.limits.minUniformBufferOffsetAlignment <= 256);
   vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, NULL);
@@ -1050,8 +1078,8 @@ int main(int argc, char **argv) {
   CHECK(vkCreateCommandPool(device, &cp, NULL, &commands));
   unsigned command_count = 3;
 #ifdef BOSS_REPLAY
-  keep_commands = getenv("KEEP_COMMANDS") != NULL;
-  if (getenv("SECOND_COMMAND")) {
+  keep_commands = play_option("KEEP_COMMANDS") != NULL;
+  if (play_option("SECOND_COMMAND")) {
     TEST(keep_commands);
     keep_commands = 2;
     command_count++;
@@ -1149,12 +1177,28 @@ int main(int argc, char **argv) {
   }
   uint32_t packed_stride = 0;
 #ifdef BOSS_REPLAY
-  if (getenv("PACK_VERTEX")) {
+#ifdef __ANDROID__
+  // expand() also handles meshes outside the packed layout.
+  VkFormatProperties expanded;
+  vkGetPhysicalDeviceFormatProperties(gpu, VK_FORMAT_R32G32B32A32_SFLOAT, &expanded);
+  TEST(expanded.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+#endif
+  if (play_option("PACK_VERTEX")) {
     packed_stride = getenv("PAD_VERTEX") ? Stride : PackedStride;
     for (unsigned i = 0; i < 8; ++i) {
       VkFormatProperties format;
       vkGetPhysicalDeviceFormatProperties(gpu, packed_formats[i], &format);
+#ifdef __ANDROID__
+      // The RG DDS Adreno lacks scaled byte and short vertex fetch.
+      // A zero stride selects the same float conversion as other meshes.
+      if (!(format.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+        VK_LOG("Vulkan: expanding vertices to float (format %d unavailable)\n", packed_formats[i]);
+        packed_stride = 0;
+        break;
+      }
+#else
       TEST(format.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+#endif
     }
   }
 #endif
@@ -1261,6 +1305,9 @@ int main(int argc, char **argv) {
 #ifdef BOSS_GAME
                            NULL,
 #endif
+#ifdef __ANDROID__
+                           NULL,
+#endif
                        },
                        device,
                        queue,
@@ -1280,10 +1327,12 @@ int main(int argc, char **argv) {
   if (shared)
     export_color(device, color, &draws.out);
 #ifdef BOSS_REPLAY
+#ifndef __ANDROID__
   if (getenv("DMA_SYNC")) {
     TEST(shared);
     signal_top = make_signal(instance, gpu, device);
   }
+#endif
   recordings[0][0].buffer = cmd[1];
   if (keep_commands == 2)
     recordings[0][1].buffer = cmd[3];
@@ -1300,25 +1349,39 @@ int main(int argc, char **argv) {
   CHECK(vkEndCommandBuffer(cmd[0]));
   submit(0);
 #ifdef PLUS_VULKAN
+#ifdef __ANDROID__
+  CHECK(android_cache_open(device, &props, &play_cache));
+#else
   if (getenv("VK_PLAY_PIPELINES")) {
     VkPipelineCacheCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     CHECK(vkCreatePipelineCache(device, &info, NULL, &play_cache));
   }
+#endif
   resources = (Resources){.mem = &mem, .src = src, .images = images, .layout = layout,
                           .pool = pool, .staging = bytes - UploadBytes};
 #endif
 #ifdef PLAY_PREPARE
-  if (!getenv("VK_SKIP_PREPARE") && live->out.packed_stride == PackedStride)
+#ifdef __ANDROID__
+  if (!play_option("VK_SKIP_PREPARE"))
+#else
+  if (!play_option("VK_SKIP_PREPARE") && live->out.packed_stride == PackedStride)
+#endif
     prepare_boot();
 #endif
-  replay_boss(&draws.out);
+#ifdef __ANDROID__
+  if (!play_cancelled()) android_cache_save(device, play_cache);
+#endif
+  if (!play_cancelled()) replay_boss(&draws.out);
 #ifdef PLUS_VULKAN
   store_shaders();
   end_resources();
   if (play_cache) {
     size_t bytes = 0;
     CHECK(vkGetPipelineCacheData(device, play_cache, &bytes, NULL));
-    fprintf(stderr, "Vulkan: pipeline cache size %zu bytes\n", bytes);
+    VK_LOG("Vulkan: pipeline cache size %zu bytes\n", bytes);
+#ifdef __ANDROID__
+    android_cache_save(device, play_cache);
+#endif
     vkDestroyPipelineCache(device, play_cache, NULL);
     play_cache = VK_NULL_HANDLE;
   }

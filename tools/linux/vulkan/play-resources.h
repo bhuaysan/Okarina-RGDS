@@ -118,7 +118,7 @@ static void *build_boot_pipelines(void *data) {
   BootQueue *q = data;
   for (;;) {
     unsigned i = __atomic_fetch_add(&q->next, 1, __ATOMIC_RELAXED);
-    if (i >= q->total) return NULL;
+    if (i >= q->total || play_cancelled()) return NULL;
     BootJob *job = &q->jobs[i < q->ordered ? q->order[i] : i];
     VkPipeline pipeline = make_pipeline(live->device, live->layout, live->render->renderPass,
                                         job->state, 0, job->packed ? live->out.packed_stride : 0);
@@ -136,7 +136,7 @@ static void prepare_boot(void) {
 #ifdef LIVE_CATALOG
   play_progress(0, 0, 1);
   const BootRecipe *recipes;
-  const unsigned built = build_catalog(&recipes);
+  const unsigned built = build_catalog(&recipes, live->out.packed_stride != 0);
   const unsigned resident = built < 768 ? built : 768;
 #else
 #include "recipes.inc"
@@ -155,14 +155,14 @@ static void prepare_boot(void) {
     return;
   }
   TEST(resident <= built && resident + learned <= MaxDraws);
-  const int parallel = getenv("VK_PARALLEL_BOOT") != NULL;
+  const int parallel = play_option("VK_PARALLEL_BOOT") != NULL;
   const int queued = !capture && (parallel || resident < built);
   BootJob *jobs = queued ? calloc(total, sizeof *jobs) : NULL;
   TEST(!queued || jobs);
   unsigned work = 0;
   double update = start;
   play_progress(0, total, queued);
-  for (unsigned i = 0; i < total; ++i) {
+  for (unsigned i = 0; i < total && !play_cancelled(); ++i) {
     State state;
     int packed;
     if (i < built) {
@@ -172,6 +172,7 @@ static void prepare_boot(void) {
       packed = r->packed;
     } else {
       state = learned_state(i - built, &packed);
+      if (!live->out.packed_stride) packed = 0;
     }
     if (queued) {
       if (now() - update >= 200) {
@@ -207,7 +208,7 @@ static void prepare_boot(void) {
 #ifdef LIVE_CATALOG
   release_catalog();
 #endif
-  if (queued) {
+  if (queued && !play_cancelled()) {
     BootQueue queue = {.jobs = jobs, .total = work};
 #ifdef PLAY_BOOT_ORDER
     // Built jobs keep their indices even when promoted. Extra learned jobs
@@ -223,7 +224,7 @@ static void prepare_boot(void) {
     for (unsigned i = 0; i < count; ++i)
       TEST(!pthread_create(&workers[i], NULL, build_boot_pipelines, &queue));
     unsigned done = 0;
-    while (done < work) {
+    while (done < work && !play_cancelled()) {
       struct timespec delay = {0, 20000000};
       nanosleep(&delay, NULL);
       done = __atomic_load_n(&queue.done, __ATOMIC_RELAXED);
@@ -238,14 +239,15 @@ static void prepare_boot(void) {
   if (resident < built && queued) {
     unsigned transient = 0;
     for (unsigned i = 0; i < work; ++i) transient += !jobs[i].slot;
-    fprintf(stderr, "Vulkan: %u jobs, %u transient, %u learned\n",
+    VK_LOG("Vulkan: %u jobs, %u transient, %u learned\n",
             work, transient, learned);
   }
   free(jobs);
+  if (play_cancelled()) return;
   play_progress(total, total, 0);
   start_learning();
   store_shaders();
-  fprintf(stderr, "Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);
+  VK_LOG("Vulkan: %d states prepared in %.2f ms\n", resources.count, now() - start);
 }
 #endif
 
@@ -338,6 +340,6 @@ static void end_resources(void) {
   for (int i = 0; i < resources.count; ++i)
     for (int j = 0; j < 2; ++j)
       vkDestroyPipeline(live->device, resources.cache[i].pipelines[j], NULL);
-  fprintf(stderr, "Vulkan: %u uploads, %u materials, %d pipeline states\n",
+  VK_LOG("Vulkan: %u uploads, %u materials, %d pipeline states\n",
           resources.uploaded, resources.bindings, resources.count);
 }

@@ -116,6 +116,7 @@ static int instances(int first, const uint64_t *offsets) {
   return j - first;
 }
 
+#ifndef BOSS_REPLAY
 // Verify in a separate pass to keep framebuffer readback out of the timings.
 static void verify_frame(const char *mode, const void *pixels) {
   static uint8_t reference[Width * Height * 4];
@@ -154,3 +155,4 @@ static void verify_frame(const char *mode, const void *pixels) {
   }
   TEST(!fclose(f));
 }
+#endif

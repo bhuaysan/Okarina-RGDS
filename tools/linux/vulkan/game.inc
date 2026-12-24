@@ -22,7 +22,7 @@ static uint32_t last_record;
 static unsigned frames, top_frames, bottom_frames, calls[2];
 
 void with_game(void (*play)(void *), void *arg) {
-  if (!getenv("DUAL_SCREEN")) {
+  if (!play_option("DUAL_SCREEN")) {
     fprintf(stderr, "renderer: GLES\n");
     play(arg);
     return;
@@ -39,7 +39,17 @@ void with_game(void (*play)(void *), void *arg) {
   TEST(variant && !strcmp(variant, "both"));
   read_guards();
 #endif
+#ifdef __ANDROID__
+  // Native IDs index this session's stage pairs. A second Activity can
+  // restore a different snapshot in the same process.
+  reset_shaders();
+  native_pairs.clear();
+  for (auto &set : draw_sets)
+    for (auto &entry : set.entries) entry.valid = false;
+#endif
   TEST(run_native() == 0);
+  dual = false;
+  pica::quick_store = false;
   play_callback = nullptr;
   play_data = nullptr;
 }
@@ -74,8 +84,10 @@ void reset_game() {
   drawing = -1;
 }
 
+#ifndef __ANDROID__
 static_assert(ScreenSlots == PanelState::slots && Width * Height * 4 == PanelState::bytes(0) &&
               Width * int(BottomHeight) * 4 == PanelState::bytes(1));
+#endif
 
 void upload_panel(int screen, int slot, const uint8_t *rgba) {
   restore_panel(screen, slot, rgba);
@@ -126,25 +138,25 @@ static void play_game(ReplayBuffers *b) {
     b->shadow = new uint8_t[b->capacity];
   }
   fprintf(stderr, "STAGE_MESH %d\n", int(b->shadow != nullptr));
-  reuse_state = getenv("REUSE_STATE") != nullptr;
-  state_table = getenv("STATE_TABLE") != nullptr;
-  page_filter = getenv("TEXTURE_PAGES") != nullptr;
+  reuse_state = play_option("REUSE_STATE") != nullptr;
+  state_table = play_option("STATE_TABLE") != nullptr;
+  page_filter = play_option("TEXTURE_PAGES") != nullptr;
   TEST(!state_table || reuse_state);
   fprintf(stderr, "STATE_TABLE %d\n", state_table);
   TEST(!reuse_state || (native_keys && !compare_keys));
-  pica::quick_store = getenv("QUICK_STORE") != nullptr;
+  pica::quick_store = play_option("QUICK_STORE") != nullptr;
   fprintf(stderr, "QUICK_STORE %d\n", pica::quick_store);
   stable = getenv("STABLE_MESH") != nullptr;
   section_times = getenv("PASS_TIMES") != nullptr;
   TEST(dual && early && !shared_texture && !refit);
-  overlap = getenv("OVERLAP") != nullptr;
-  record_ahead = getenv("RECORD_AHEAD") != nullptr;
-  TEST(!record_ahead || (overlap && keep_commands && getenv("SECOND_COMMAND")));
+  overlap = play_option("OVERLAP") != nullptr;
+  record_ahead = play_option("RECORD_AHEAD") != nullptr;
+  TEST(!record_ahead || (overlap && keep_commands && play_option("SECOND_COMMAND")));
   fprintf(stderr, "RECORD_AHEAD %d\n", record_ahead);
-  defer_idle = getenv("DEFER_IDLE") != nullptr;
+  defer_idle = play_option("DEFER_IDLE") != nullptr;
   TEST(!defer_idle || overlap);
   check_images = getenv("BOSS_PATTERN") || getenv("VK_CHECK_IMAGES");
-  direct = getenv("DIRECT_PANEL") != nullptr;
+  direct = play_option("DIRECT_PANEL") != nullptr;
   lower_cache.enabled = getenv("LOWER_CACHE") != nullptr;
   TEST(!lower_cache.enabled || (overlap && direct && !mixed));
   fprintf(stderr, "DEFER_IDLE %d\n", defer_idle);
@@ -154,8 +166,11 @@ static void play_game(ReplayBuffers *b) {
       panel[i][j] = import_color(*b, i ? int(BottomHeight) : int(Height));
       TEST(panel[i][j]);
     }
-  fprintf(stderr, "renderer: Vulkan dual DMA-BUF, player blit, overlap %d\n",
-          overlap);
+#ifdef __ANDROID__
+  VK_LOG("renderer: Vulkan dual AHardwareBuffer, player blit, overlap %d\n", overlap);
+#else
+  fprintf(stderr, "renderer: Vulkan dual DMA-BUF, player blit, overlap %d\n", overlap);
+#endif
   play_callback(play_data);
   drain_game();
   glFinish();
@@ -186,7 +201,7 @@ static void play_game(ReplayBuffers *b) {
     }
 #endif
 #ifdef PLUS_VULKAN
-  fprintf(stderr, "Vulkan: colour reads %u prefix %u panel\n", prefix_reads, panel_reads);
+  VK_LOG("Vulkan: colour reads %u prefix %u panel\n", prefix_reads, panel_reads);
 #endif
   delete[] b->shadow;
   b->shadow = nullptr;
@@ -349,7 +364,7 @@ const char *copy_colour(uint8_t *vram, uint32_t src, uint32_t bytes,
       return "reading unknown Vulkan colour alpha";
     drain_game();
     auto *pixels = read_prefix(drawing, first_draw);
-    tile_colour(vram + (pending - pica::kVramPhysical), pixels, active.width, active.height);
+    tile_colour(vram + (pending - pica::kVramPhysical), pixels, active.width, active.height, PanelScale);
     invalidate(pending, active.end() - pending);
     copied_draws = buffers->frame->draws;
     ++prefix_reads;
@@ -374,11 +389,11 @@ const char *copy_colour(uint8_t *vram, uint32_t src, uint32_t bytes,
       finish_top();
       destination[0] = destination[1] = submitted = -1;
     }
-    std::vector<uint8_t> pixels(Width * d.image.height * 2 * 4);
-    read_pixels(panel[d.screen][d.slot], Width, d.image.height * 2, pixels);
+    std::vector<uint8_t> pixels(Width * d.image.height * PanelScale * 4);
+    read_pixels(panel[d.screen][d.slot], Width, d.image.height * PanelScale, pixels);
     std::vector<uint8_t> tiled(d.image.end() - d.image.base);
     tile_colour(tiled.data(), reinterpret_cast<const uint32_t *>(pixels.data()),
-                d.image.width, d.image.height);
+                d.image.width, d.image.height, PanelScale);
     memcpy(vram + (d.begin - pica::kVramPhysical),
            tiled.data() + (d.begin - d.image.base), d.end - d.begin);
     debts[i] = debts.back();

@@ -51,7 +51,7 @@ static int screen_slot(int screen, const uint8_t *address,
       return slot;
     }
   }
-  fprintf(stderr, "pica: STOP Vulkan framebuffer slots exhausted for screen %d\n", screen);
+  VK_LOG("pica: STOP Vulkan framebuffer slots exhausted for screen %d\n", screen);
   exit(1);
 }
 static int drawing = -1;
@@ -105,14 +105,14 @@ static std::vector<Constant> constants[MaxPrograms];
 static void check_guard(int id, const pica::VshConfig &v) {
   for (const auto &c : constants[id])
     if (memcmp(c.words, v.c[c.reg], sizeof c.words)) {
-      fprintf(stderr, "pica: STOP shader %d constant c%u\n", id, c.reg);
+      VK_LOG("pica: STOP shader %d constant c%u\n", id, c.reg);
       exit(1);
     }
   const auto &g = guards[id];
   float w = v.c[89][3];
   unsigned key = (v.bools & 2046) | (v.c[93][0] == w || v.c[93][1] == w);
   if (!g.present || (key & g.mask) != g.bits) {
-    fprintf(stderr, "pica: STOP shader specialization %d key %u\n", id, key);
+    VK_LOG("pica: STOP shader specialization %d key %u\n", id, key);
     exit(1);
   }
 }
@@ -286,7 +286,7 @@ void written(uint32_t addr, uint32_t size) {
     return;
 #ifdef PLUS_VULKAN
   if (pending && addr < active.end() && uint64_t(addr) + size > pending) {
-    fprintf(stderr, "pica: STOP write %08x+%x into pending Vulkan colour %08x\n",
+    VK_LOG("pica: STOP write %08x+%x into pending Vulkan colour %08x\n",
             addr, size, pending);
     exit(1);
   }
@@ -389,7 +389,7 @@ static int texture(const pica::TexUnit &t, const uint8_t *src,
   else found->id = id;
   return id;
 #endif
-  fprintf(stderr, "pica: STOP uncatalogued texture %08x %dx%d\n", t.addr,
+  VK_LOG("pica: STOP uncatalogued texture %08x %dx%d\n", t.addr,
           t.width, t.height);
   exit(1);
 }
@@ -452,7 +452,7 @@ static int match_sources(const char *vert, const char *frag) {
   catalogue.push_back({vert, frag});
   return next;
 #endif
-  fprintf(stderr, "pica: STOP uncatalogued shader pair\n");
+  VK_LOG("pica: STOP uncatalogued shader pair\n");
   exit(1);
 #endif
 }
@@ -549,9 +549,10 @@ struct NativePair {
   int id;
 };
 
+static std::vector<NativePair> native_pairs;
 static int native_pair(uint32_t vertex, const pica::VshConfig &v,
                        const pica::Combiner &c, uint32_t units, uint8_t alpha) {
-  static std::vector<NativePair> entries;
+  auto &entries = native_pairs;
   static size_t last;
   FragmentKey key;
   memset(&key, 0, sizeof key);
@@ -836,12 +837,12 @@ struct DrawState {
 // The selector only predicts a slot. DrawState::same checks the full key,
 // including fog, even when two draws use the same texture addresses.
 static bool reuse_state, state_table;
+static struct DrawSet {
+  DrawState entries[4];
+  uint32_t selector[4], seen[4];
+} draw_sets[32];
 static DrawState &select_state(const pica::Gpu &gpu, bool &repeat) {
-  struct Set {
-    DrawState entries[4];
-    uint32_t selector[4], seen[4];
-  };
-  static Set sets[32];
+  auto &sets = draw_sets;
   if (!state_table) {
     auto &last = sets[0].entries[0];
     repeat = reuse_state && last.same(gpu);
@@ -900,11 +901,11 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
   const int cull = d.cull == 1 ? 2 : int(bool(d.cull));
 #ifdef PLUS_VULKAN
   auto &vp = frame.viewport[frame.draws];
-  const int xscale = fb.width == 240 ? 2 : 1;
-  vp[0] = d.viewport_x * xscale;
-  vp[1] = d.viewport_y * 2;
-  vp[2] = int(d.viewport_w) * xscale;
-  vp[3] = int(d.viewport_h) * 2;
+  const int divisor = fb.width == 240 ? 1 : 2;
+  vp[0] = d.viewport_x * PanelScale / divisor;
+  vp[1] = d.viewport_y * PanelScale;
+  vp[2] = int(d.viewport_w) * PanelScale / divisor;
+  vp[3] = int(d.viewport_h) * PanelScale;
   TEST(vp[2] > 0 && vp[3] > 0);
 #else
   TEST(!d.viewport_x && !d.viewport_y && d.viewport_w == fb.width &&
@@ -1089,7 +1090,7 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
   drawTime.split(Catalogue);
 #ifdef PLUS_VULKAN
   if (active.width != fb.width || active.height != fb.height) {
-    fprintf(stderr, "pica: STOP Vulkan colour dimensions changed within pass\n");
+    VK_LOG("pica: STOP Vulkan colour dimensions changed within pass\n");
     exit(1);
   }
   active.unknown |= d.colour_write[3] && c.unknown_alpha;
@@ -1193,7 +1194,7 @@ void draw(const pica::Gpu &gpu, const pica::Draw &d,
     memcpy(u + (167 + j) * 16, bias + j, 4);
   float z[] = {d.depth_scale, d.depth_offset}, squash[2] = {},
         ref = f.alpha_ref;
-  if (hud::top_2d(fb.width, fb.height, v))
+  if ((pipeline::levers & pipeline::kLeverHud) && hud::top_2d(fb.width, fb.height, v))
     hud::squash_of(hud.classify(gpu, v, d, m), squash);
   memcpy(u + 170 * 16, z, 8);
   memcpy(u + 171 * 16, squash, 8);
@@ -1216,8 +1217,13 @@ static GLuint shared_texture;
 static GLuint import_color(ReplayBuffers &b, int height = Height) {
   EGLDisplay display = eglGetCurrentDisplay();
   const char *extensions = eglQueryString(display, EGL_EXTENSIONS);
-  TEST(extensions &&
-       strstr(extensions, "EGL_EXT_image_dma_buf_import_modifiers"));
+#ifdef __ANDROID__
+  (void)height;
+  TEST(extensions && strstr(extensions, "EGL_ANDROID_image_native_buffer") &&
+       strstr(extensions, "EGL_ANDROID_get_native_client_buffer"));
+#else
+  TEST(extensions && strstr(extensions, "EGL_EXT_image_dma_buf_import_modifiers"));
+#endif
   auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(
       eglGetProcAddress("eglCreateImageKHR"));
   auto destroy = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
@@ -1225,6 +1231,15 @@ static GLuint import_color(ReplayBuffers &b, int height = Height) {
   auto bind = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
       eglGetProcAddress("glEGLImageTargetTexture2DOES"));
   TEST(create && destroy && bind);
+#ifdef __ANDROID__
+  auto client = reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(
+      eglGetProcAddress("eglGetNativeClientBufferANDROID"));
+  TEST(client && b.panel);
+  EGLClientBuffer buffer = client(b.panel);
+  TEST(buffer);
+  EGLImageKHR image = create(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, buffer, nullptr);
+  b.panel = nullptr;
+#else
   // R8G8B8A8 in memory is DRM_FORMAT_ABGR8888 on the little-endian Plus.
   constexpr EGLint abgr = 'A' | 'B' << 8 | '2' << 16 | '4' << 24;
   const EGLint attr[] = {EGL_WIDTH,
@@ -1248,14 +1263,18 @@ static GLuint import_color(ReplayBuffers &b, int height = Height) {
       create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attr);
   TEST(close(b.fd) == 0);
   b.fd = -1;
+#endif
   if (image == EGL_NO_IMAGE_KHR) {
-    fprintf(stderr, "pica: STOP EGL DMA-BUF import 0x%x\n", eglGetError());
+    VK_LOG("pica: STOP EGL panel import 0x%x\n", eglGetError());
     exit(1);
   }
   GLuint texture;
   glGenTextures(1, &texture);
   glBindTexture(GL_TEXTURE_2D, texture);
   bind(GL_TEXTURE_2D, image);
+  // The DS box filter uses texelFetch with no sampler object. Imported
+  // images have just level zero and need a non-mipmapped min filter.
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   TEST(!glGetError());
   TEST(destroy(display, image));
   glBindTexture(GL_TEXTURE_2D, 0);
@@ -1301,7 +1320,7 @@ static void wait_on_gpu(int fd) {
 }
 
 static void verify_top(const void *pixels) {
-  constexpr int w = Width, h = Height;
+  const int w = Width, h = Height;
 
   auto path = std::to_string(buffers->frame->frame) + ".stream.rgba";
   FILE *f = fopen(path.c_str(), "rb");
@@ -1327,7 +1346,7 @@ static void verify_top(const void *pixels) {
 }
 
 uint32_t transfer(uint32_t address, uint32_t texture, uint32_t w, uint32_t h) {
-  TEST(address == pending && pending && w == Width && h == Height &&
+  TEST(address == pending && pending && w == unsigned(Width) && h == unsigned(Height) &&
        !times.calls);
   auto submit = stamp();
   const void *pixels = render_top(&times);
@@ -1343,9 +1362,10 @@ uint32_t transfer(uint32_t address, uint32_t texture, uint32_t w, uint32_t h) {
   double start = now();
   if (staged) {
     // Let GLES tile from ordinary RAM after one sequential read of the mapping.
-    static uint8_t rgba[Width * Height * 4];
-    memcpy(rgba, pixels, sizeof rgba);
-    pixels = rgba;
+    static std::vector<uint8_t> rgba;
+    rgba.resize(w * h * 4);
+    memcpy(rgba.data(), pixels, rgba.size());
+    pixels = rgba.data();
     stage = now() - start;
   }
   glBindTexture(GL_TEXTURE_2D, texture);
@@ -1541,12 +1561,12 @@ static void configure(ReplayBuffers *b) {
 #else
   TEST(!reuse_vertex || !catalogue.empty());
 #endif
-  native_keys = b && getenv("NATIVE_KEYS");
+  native_keys = b && play_option("NATIVE_KEYS");
   compare_keys = b && getenv("COMPARE_KEYS");
   TEST(!compare_keys || native_keys);
-  keep_commands = b && getenv("KEEP_COMMANDS");
+  keep_commands = b && play_option("KEEP_COMMANDS");
   refit = b && getenv("REFIT_MESH");
-  bool pair = keep_commands && getenv("SECOND_COMMAND");
+  bool pair = keep_commands && play_option("SECOND_COMMAND");
   TEST(!refit || pair);
 #ifdef PLUS_VULKAN
   TEST(dual && native_keys && pair && !compare_keys && !refit && !variant);
@@ -1571,7 +1591,7 @@ static void configure(ReplayBuffers *b) {
          strstr(ext, "EGL_KHR_wait_sync"));
   }
   TEST(!variant || (packing && b->packed_stride == PackedStride));
-  early = getenv("SUBMIT_FIRST") != nullptr;
+  early = play_option("SUBMIT_FIRST") != nullptr;
   TEST(!early || dual);
 }
 
@@ -1599,7 +1619,7 @@ static void run(ReplayBuffers *b) {
   bool sync = shared_texture && getenv("DMA_SYNC");
   bool packing = b && b->packed_stride;
   bool cached = b && getenv("CACHED_RGBA");
-  bool pair = keep_commands && getenv("SECOND_COMMAND");
+  bool pair = keep_commands && play_option("SECOND_COMMAND");
   const char *name = "gl";
   if (b) {
     name = native_keys      ? (!strcmp(variant, "address") ? "native" : variant)
@@ -1737,10 +1757,10 @@ int main(int argc, char **argv) {
   TEST(argc == 2 && (!strcmp(argv[1], "gl") || !strcmp(argv[1], "vk")));
   setvbuf(stdout, nullptr, _IOLBF, 0);
   const char *why;
-  boss::dual = getenv("DUAL_SCREEN") != nullptr;
+  boss::dual = play_option("DUAL_SCREEN") != nullptr;
   TEST(!boss::dual || !strcmp(argv[1], "vk"));
   if (!boss::dual && !headless::open(&why)) {
-    fprintf(stderr, "pica: STOP %s\n", why);
+    VK_LOG("pica: STOP %s\n", why);
     return 1;
   }
   if (!boss::dual)

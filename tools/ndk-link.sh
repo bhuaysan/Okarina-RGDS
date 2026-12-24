@@ -10,11 +10,15 @@ ndk_link() (
   compiler=${driver%/*}/clang++
   dir="$output.obj"
   for src do
-    obj="$dir/$src.o"
-    mkdir -p "${obj%/*}"
     case "$src" in
-      *.s) "$driver" -g -c "$src" -o "$obj" ;;
-      *) sh tools/compile.sh "$compiler" --target="$target" $flags -c "$src" -o "$obj" ;;
+      *.o|*.a) obj=$src ;;
+      *)
+        obj="$dir/$src.o"
+        mkdir -p "${obj%/*}"
+        case "$src" in
+          *.s) "$driver" -g -c "$src" -o "$obj" ;;
+          *) sh tools/compile.sh "$compiler" --target="$target" $flags -c "$src" -o "$obj" ;;
+        esac ;;
     esac
     shift
     set -- "$@" "$obj"

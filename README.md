@@ -51,6 +51,11 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 6. Tap **Build and install**. Allow **Install unknown apps** for the builder when Android asks.
 7. Confirm the installation. Tap **Play** or launch **Okarina RGDS** from the app list.
 
+The US Rev 1 game uses Vulkan at the default resolution (2× on RG DS, 3× on RG DDS).
+Allow a few minutes on first start for graphics preparation. Later starts reuse the
+cache. Other regions, 1× and the RG DS panel resolution use GLES. To load a Vulkan
+save state, use Vulkan at the same resolution again.
+
 Keep the builder and your game file for [Game settings](#settings) and updates.
 The builder stores your game's signing key in its private app data. With that key,
 **Rebuild with these settings** updates the installed game in place.
@@ -201,8 +206,9 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
    adb install -r okarina.apk
    ```
 
-The first start of the game builds its shaders, which takes about 20 seconds. The game builds the
-rest while you play and keeps it for later starts. You can take the result to a later installation
+Vulkan builds its own caches on the device. For GLES, shader preparation on the RG DS
+takes about 20 seconds. The game builds the rest while you play and keeps it for
+later starts. You can take the GLES cache to a later installation
 on an RG DS with the same graphics driver. Get it from the device with `sh tools/shader-cache.sh pull`. Then build the APK with `--shader-cache build/shader-cache`.
 
 The options of the `build` command and the signing key: [docs/development.md](docs/development.md#build-the-game-apk-with-the-cli).

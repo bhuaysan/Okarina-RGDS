@@ -270,6 +270,10 @@ worked. A future firmware with another policy or an app seccomp filter is a risk
 
 ## The two panels
 
+On Android the app can also present [Vulkan panels](12-vulkan.md#preparation-on-android).
+The guest boundary and display scheduling stay the same. EGL samples the
+shared hardware buffers in the final blit.
+
 The RG DS has two displays, each 640×480 at 60 Hz. Android shows them as two independent
 displays:
 

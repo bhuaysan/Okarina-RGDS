@@ -154,8 +154,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
-    jint pica_stop_frame) {
+    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint vulkan,
+    jint stop_frame, jint pica_stop_frame) {
   core::end_older_run();
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
@@ -172,7 +172,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
   a.audio = audio, a.audio_hw = audio_hw;
   a.image = text[2], a.romfs = text[3], a.save = text[4], a.input = text[5], a.fault = text[6];
   a.quiet_ms = quiet_ms, a.skip = skip, a.counter_on = counter_on, a.place = place;
-  a.lever = lever, a.native_res = native_res;
+  a.lever = lever, a.native_res = native_res, a.vulkan = vulkan;
   // For native 1: each screen at the size it has on its window (blit.h place): 640x384 and 640x480
   // on the RG DS, 1200x720 and 960x720 on the RG DDS, whose defaults app.cpp takes from them
   // (rg_dds).

@@ -655,3 +655,20 @@ here.
     After a fresh install, a second clean v0.0.3 build updated the first in place with
     unchanged first install time and data directory inode. See the README for migration
     and `docs/toolchain.md` for the public fingerprints and release procedure.
+26. [Android Vulkan](architecture/12-vulkan.md#preparation-on-android) on 2026-12-23.
+    The RG DS completed a 78 s window of `sword.input` at 2× with 29.82 FPS on
+    average, 2,323 new pictures displayed per panel, one audio underrun in
+    the window and no guest or app timeout. Check longer gameplay, savestates
+    and the upper panel differences against GLES. The RG DS also ran the title
+    through frame 1500 with 3× attachments and its 32-bit guest on 640×480
+    surfaces.
+    On 2026-12-24 the RG DDS started the launcher build at 3× with its 64-bit
+    guest and interpolation enabled after the vertex format fix. Preparation
+    took 158.12 s and saved 39,987,480 bytes of driver data. Both displays
+    showed the game with the 100 % save. SurfaceFlinger reported 982 upper
+    intervals in 17.193 s (57.1 FPS) and 567 lower intervals in 19.191 s
+    (29.5 FPS) during a short live sample. A second sample during play had
+    1,018 upper intervals in 16.944 s (60.08 FPS) and 572 lower intervals
+    in 19.174 s (29.83 FPS).
+    A sustained 60 FPS rate in demanding scenes and warm launch time still
+    need controlled measurements.

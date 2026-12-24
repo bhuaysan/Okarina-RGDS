@@ -89,7 +89,7 @@ void observe(const shaderlist::Row &r, uint64_t hash, bool alpha, bool fog) {
 }
 
 void read_game(shaderlist::List &list) {
-  const char *path = getenv("OKARINA_ROMFS"), *dir = getenv("XDG_CACHE_HOME");
+  const char *path = play_option("OKARINA_ROMFS"), *dir = play_option("XDG_CACHE_HOME");
   TEST(path && dir);
   std::string spec(path);
   auto take = [&]() {
@@ -108,7 +108,11 @@ void read_game(shaderlist::List &list) {
   bool ok = list.make({fd, base, size}, error, sizeof error);
   close(fd);
   if (ok) {
+#ifdef __ANDROID__
+    fd = open(play_option("OKARINA_ELF"), O_RDONLY);
+#else
     fd = open((std::string(dir) + "/code.elf").c_str(), O_RDONLY);
+#endif
     TEST(fd >= 0);
     off_t n = lseek(fd, 0, SEEK_END);
     TEST(n > 0 && n < (64 << 20));
@@ -118,14 +122,14 @@ void read_game(shaderlist::List &list) {
     ok = list.add_code(elf.data(), n, error, sizeof error);
   }
   if (!ok || list.counts().undecoded_rows || list.code_counts().undecoded) {
-    fprintf(stderr, "pica: STOP Vulkan material catalogue: %s (%u rows, %u templates undecoded)\n",
+    VK_LOG("pica: STOP Vulkan material catalogue: %s (%u rows, %u templates undecoded)\n",
             error, list.counts().undecoded_rows, list.code_counts().undecoded);
     exit(1);
   }
 }
 } // namespace
 
-unsigned build_catalog(const BootRecipe **recipes) {
+unsigned build_catalog(const BootRecipe **recipes, int allow_packed) {
   shaderlist::List list;
   list.observe = observe;
   read_game(list);
@@ -137,6 +141,14 @@ unsigned build_catalog(const BootRecipe **recipes) {
     free(text);
   }
   TEST(!ranks.empty() && ranks.size() <= 4096);
+  if (!allow_packed) {
+    // Merge before ranking so both layouts contribute to residency and
+    // parallel jobs never write the same pipeline handle.
+    std::map<Job, unsigned> expanded;
+    for (const auto &[job, score] : ranks)
+      expanded[{std::get<0>(job), 0, std::get<2>(job)}] += score;
+    ranks.swap(expanded);
+  }
   std::vector<std::pair<Job, unsigned>> ordered(ranks.begin(), ranks.end());
   std::sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
     return a.second == b.second ? a.first < b.first : a.second > b.second;
@@ -147,7 +159,7 @@ unsigned build_catalog(const BootRecipe **recipes) {
     catalog.push_back({{0,mode,cull,depth,write,blend,sr,dr,sa,da,eq,ae,mask}, packed,
                        vertex.c_str(), sources.at(key).c_str(), nullptr, 0});
   }
-  fprintf(stderr, "Vulkan: %zu material shaders, %zu variants\n", sources.size(), catalog.size());
+  VK_LOG("Vulkan: %zu material shaders, %zu variants\n", sources.size(), catalog.size());
   *recipes = catalog.data();
   return catalog.size();
 }

@@ -104,6 +104,7 @@ struct Start {
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile, audio, audio_hw;
   const char *image, *romfs, *save, *input, *fault;
   int quiet_ms, skip, counter_on, place, lever, native_res;
+  int vulkan;  // Android: 0 GLES, 1 Vulkan with preparation, 2 live compilation only
   // With native_res 1: the size each screen (0 top, 1 bottom) is rendered at, as it stands on its
   // panel, width x height (targets.h screen_size). 0: the RG DS's 640x384 and 640x480. Android
   // gives the place each screen has on its window (app_android.cpp), okarina-linux the one on its

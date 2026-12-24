@@ -40,17 +40,18 @@ inline void replace_range(std::vector<Debt> &debts, uint32_t begin, uint32_t byt
   }
 }
 
-// Same centre samples as Targets::read_colour at Plus scale. Direct
+// Same centre samples as Targets::read_colour at the selected scale. Direct
 // attachments have GL row order. DisplayTransfer cropping and alpha
 // replacement apply only to presentation, never to the guest bytes.
-inline void tile_colour(uint8_t *dst, const uint32_t *rgba, uint32_t w, uint32_t h) {
-  const unsigned sx = 480 / w;
+inline void tile_colour(uint8_t *dst, const uint32_t *rgba, uint32_t w, uint32_t h,
+                        unsigned scale = 2) {
+  const unsigned stride = 240 * scale;
   for (unsigned y = 0; y < h; ++y) {
-    const auto *row = rgba + (2 * (h - y) - 1) * 480;
+    const auto *row = rgba + ((h - 1 - y) * scale + scale / 2) * stride;
     for (unsigned x = 0; x < w; x += 8) {
       auto *tile = dst + 4 * pica::tiled_index(x, y, w);
       for (unsigned i = 0; i < 8; ++i) {
-        uint32_t abgr = __builtin_bswap32(row[(x + i) * sx + sx / 2]);
+        uint32_t abgr = __builtin_bswap32(row[((2 * (x + i) + 1) * stride) / (2 * w)]);
         std::memcpy(tile + 4 * pica::tiled_index(i, 0, 8), &abgr, 4);
       }
     }

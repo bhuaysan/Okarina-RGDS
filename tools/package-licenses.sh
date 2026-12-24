@@ -18,7 +18,9 @@ cp LICENSE "$out/LICENSE"
   printf '\n--- LLVM toolchain ---\n'
   cat "$llvm/NOTICE"
   case "$target" in
-    android) ;;
+    android)
+      printf '\n--- Android NDK shader compiler and dependencies ---\n'
+      cat "$ndk/NOTICE.toolchain" ;;
     plus)
       printf '\n--- GCC runtime ---\n'
       cat licenses/Plus.txt licenses/GCC-exception.txt ;;

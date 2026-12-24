@@ -1,5 +1,8 @@
 #pragma once
 #include <cstdio>
+#ifdef __ANDROID__
+#include "panel-size.h"
+#endif
 #include "readback.h"
 #include <algorithm>
 
@@ -15,9 +18,15 @@ struct PanelState {
   bool crop[2][slots]{};
   std::vector<Debt> ranges;
 
+#ifdef __ANDROID__
+  static uint32_t bytes(int i) {
+    return 240 * (i ? 320 : 400) * PanelScale * PanelScale * 4;
+  }
+#else
   static constexpr uint32_t bytes(int i) {
     return 480 * (i ? 640 : 800) * 4;
   }
+#endif
   static constexpr uint32_t max_ranges = 65536;
   uint32_t size() const {
     return 12 + count[0] * (8 + bytes(0)) + count[1] * (8 + bytes(1)) + ranges.size() * 28;

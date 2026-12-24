@@ -74,8 +74,8 @@ static void create_screens(DrawContext *ctx,
                                .pSubpasses = &sub};
   CHECK(vkCreateRenderPass(device, &rc, NULL, &screens.pass));
   State copy = {.mode = 4, .depth = 519, .eq = 32774, .ae = 32774, .mask = 15};
-  screens.pipeline =
-      make_pipeline(device, ctx->layout, screens.pass, copy, 0, 0);
+  if (!direct_panel)
+    screens.pipeline = make_pipeline(device, ctx->layout, screens.pass, copy, 0, 0);
   VkSamplerCreateInfo si = {
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -205,7 +205,7 @@ static void record_transfer(DrawContext *ctx, int i, int slot) {
 }
 
 // Before the first transfer to an address, expand its saved BGR8 at the
-// same nearest 2x scale as the other screens. No replay reference is used.
+// same nearest scale as the other screens. No replay reference is used.
 static void initial_screen(DrawContext *ctx, int slot[2],
                            const uint8_t *initial[2], int rgba) {
   VkCommandBuffer c = ctx->cmd[0];
@@ -227,7 +227,7 @@ static void initial_screen(DrawContext *ctx, int slot[2],
       for (int y = 0; y < h; ++y)
         for (int x = 0; x < Width; ++x) {
           const int row = direct_panel ? h - 1 - y : y;
-          const uint8_t *p = bgr + 3 * ((row / 2) * (Width / 2) + x / 2);
+          const uint8_t *p = bgr + 3 * ((row / PanelScale) * 240 + x / PanelScale);
           *out++ = p[2];
           *out++ = p[1];
           *out++ = p[0];

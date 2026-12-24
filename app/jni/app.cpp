@@ -144,6 +144,7 @@ struct Options {
   int pica_stop_frame;
   int lever;       // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   bool interp_offer;  // the guest's --interp-offer 1: the game's run (app.cpp picture_spacing)
+  int vulkan;
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   int smooth;       // core::Start's: 1 an upscaled screen is drawn with blit.h's area filter
   int shot;         // core::Start's: the guest frame from which each panel's picture is written once
@@ -1532,7 +1533,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
                                   g_opt.smooth != 0);
 #ifdef BOSS_GAME
-  if (filter != 0 && (getenv("DIRECT_PANEL") || getenv("SHARP_ONLY"))) {
+  if ((filter == 2 && (g_opt.vulkan || getenv("DIRECT_PANEL"))) ||
+      (filter != 0 && getenv("SHARP_ONLY"))) {
     LOG("pica: STOP boss panel filter %d", filter);
     return false;
   }
@@ -1563,8 +1565,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
 #ifdef BOSS_GAME
-  if (getenv("DIRECT_PANEL"))
-    glUniform1f(glGetUniformLocation(program, "visible_width"), float(tex_w) / boss::kPanelWidth);
+  if (g_opt.vulkan || getenv("DIRECT_PANEL"))
+    glUniform1f(glGetUniformLocation(program, "visible_width"), float(tex_w) / boss::panel_width());
 #endif
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
   // --ei native 2 (ROADMAP item 111): the top's 800x480 on its 640x384 place, box-filtered (blit.h).
@@ -3169,7 +3171,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   char shaders[1200];
   snprintf(shaders, sizeof shaders, "%s/shader-cache", g_opt.files);
   const PrivateDir cd = private_dir(shaders, why_dir, sizeof why_dir);
-  const bool shader_cache = cd != PrivateDir::kRefused;
+  const bool shader_cache = !g_opt.vulkan && cd != PrivateDir::kRefused;
   if (cd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", shaders, why_dir);
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   fshader::set_link_log(link_in_play);
@@ -3191,7 +3193,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       LOG("shader cache: %u files, %.1f MB read ahead in %.0f ms", files, double(bytes) / 1e6, ms);
     });
   if (shader_cache) LOG("shader cache: %s", shaders);
-  else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
+  else if (!g_opt.vulkan) LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
   // ROADMAP item 147 slice 7: on Panfrost each saved linked pair a draw loaded took 75-154 ms on
   // the render thread, and every silent or late second of p5-scene2 held some (docs/perf.md,
   // round 301's attribution); with g_opt.preload the pairs earlier runs took are loaded here,
@@ -4375,7 +4377,7 @@ void* run(void*) {
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     const bool timer = ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr;
     LOG("GL_EXT_disjoint_timer_query %s", timer ? "yes" : "no");
-    gpu_timer.open(profile_has(core::kProfileOffGpuTimer), timer);
+    gpu_timer.open(!g_opt.vulkan && profile_has(core::kProfileOffGpuTimer), timer);
     if (g_opt.profile != 0 && !profile_has(core::kProfileOffGpuTimer))
       LOG("GPU timer: left out of this measured run (profile-off %d): no TIME_ELAPSED queries",
           g_opt.profile_off);
@@ -4435,7 +4437,7 @@ void* run(void*) {
 #ifdef BOSS_GAME
   if (getenv("SHARP_ONLY")) panel_fragment = boss::kSharpFragment;
   fprintf(stderr, "SHARP_ONLY %d\n", panel_fragment == boss::kSharpFragment);
-  if (getenv("DIRECT_PANEL")) panel_vertex = boss::kDirectVertex;
+  if (g_opt.vulkan || getenv("DIRECT_PANEL")) panel_vertex = boss::kDirectVertex;
 #endif
   glAttachShader(program, compile(GL_VERTEX_SHADER, panel_vertex));
   glAttachShader(program, compile(GL_FRAGMENT_SHADER, panel_fragment));
@@ -4524,6 +4526,9 @@ void* run(void*) {
   // per-guest bindings and the display clock belong to the old timeline.
 #ifdef PLUS_VULKAN
   auto runs = [&] {
+#ifdef __ANDROID__
+    boss::android_ready();
+#endif
 #endif
   for (;;) {
     // A load keeps the EGL surfaces but starts a new guest timeline. Reusing the
@@ -4585,6 +4590,22 @@ void* run(void*) {
   }
 #ifdef PLUS_VULKAN
   };
+#ifdef __ANDROID__
+  if (!g_opt.vulkan) {
+    LOG("renderer: GLES");
+    runs();
+    return nullptr;
+  }
+  if (g_opt.native != 2 && !(g_opt.native == 1 && rg_dds(g_opt.screen_w, g_opt.screen_h))) {
+    LOG("pica: STOP Vulkan requires 2x or RG DDS 3x");
+    return nullptr;
+  }
+  const bool imported = g_opt.game_romfs[0];
+  boss::android_game(g_opt.native == 1 ? 3 : 2, g_opt.files, g_opt.libs,
+                     imported ? "game/code.elf" : g_opt.image,
+                     imported ? g_opt.game_romfs : g_opt.apk_romfs[0] ? g_opt.apk_romfs : g_opt.romfs,
+                     g_opt.vulkan == 1);
+#endif
   boss::with_game([](void* arg) { (*static_cast<decltype(runs)*>(arg))(); }, &runs);
 #endif
   // The last frame stays on both screens until the activity ends.
@@ -4607,6 +4628,10 @@ motion::Config motion_options(int gyro, int sens, int invert) {
   }
   return c;
 }
+
+#if defined(__ANDROID__) && defined(PLUS_VULKAN)
+extern "C" int play_cancelled() { return g_quit.load(); }
+#endif
 
 void* run_thread(void*) {
   run(nullptr);
@@ -4701,6 +4726,7 @@ uint64_t start(const Start& a) {
   const bool dds = rg_dds(a.screen_w, a.screen_h);
   g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0', dds);
   g_opt.native = resolve_native(a.native_res, dds);
+  g_opt.vulkan = a.vulkan;
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
   g_opt.smooth = a.smooth;
   g_opt.shot = a.shot;

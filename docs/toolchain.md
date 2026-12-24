@@ -94,8 +94,11 @@ unzip commandlinetools-linux-11076708_latest.zip && mv cmdline-tools ~/Tools/and
 `armv7a-linux-androideabi26-clang -static` it aborts at start ("TLS segment is
 underaligned"); `androideabi34` works.
 
-The app's native library and its APK are built by `sh app/build.sh <out-dir>`: the NDK's
-`clang++` called directly, no Gradle and no CMake toolchain file.
+Build the app with `sh app/build.sh <out-dir>`. The script uses the NDK's
+`ndk-build` and bundled shaderc sources to build the arm64 static shader compiler
+in `build/android-shaderc/`. It then invokes Clang directly and links the app
+against the Android Vulkan loader. The first build takes longer. The developer APK
+and game template share the shaderc build.
 
 ### Signing the Android builder
 

@@ -11,6 +11,13 @@ final class Shaders {
     // nothing.
     static final int IDLE = 0, CHECK = 1, LIST = 2, LINK = 3, DONE = 4;
 
+    // The accepted Rev 1 cards have distinct RomFS lengths (GameImport).
+    // Android supplies decimal byte counts, developer runs also use hex.
+    static boolean supportsVulkan(String spec, int resolution, boolean dds) {
+        boolean usa = spec.endsWith(":469812208") || spec.endsWith(":0x1c00c3f0");
+        return usa && (resolution == -1 || resolution == 2 || (dds && resolution == 1));
+    }
+
     static boolean screen(int phase) {
         return phase == LIST || phase == LINK;
     }
@@ -25,6 +32,13 @@ final class Shaders {
     static String text(String key, boolean de) {
         switch (key) {
             case "title": return de ? "Spiel vorbereiten" : "Preparing the game";
+            case "vulkan":
+                return de ? "Beim ersten Start bereitet Vulkan die Grafik für dieses Gerät vor. "
+                            + "Das kann einige Minuten dauern. Lass das Gerät eingeschaltet."
+                          : "On first launch Vulkan prepares the graphics for this device. "
+                            + "This can take several minutes. Keep the device on.";
+            case "stages": return de ? "Shader übersetzen …" : "Compiling shaders …";
+            case "pipelines": return de ? "Grafikpipelines erstellen …" : "Building graphics pipelines …";
             case "body":
                 // The time: the USA Rev 1 list is 1080 programs. The RG DS took 18.1-18.6 s for
                 // them on four threads, from empty caches (nine starts, 2026-12-16, the log's

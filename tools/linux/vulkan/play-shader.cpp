@@ -3,8 +3,12 @@
 #include "native.h"
 #include "app_log.h"
 #include "play-glsl.h"
+#ifdef __ANDROID__
+#include <shaderc/shaderc.h>
+#else
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
+#endif
 #include <string>
 #include <vector>
 #include <time.h>
@@ -61,13 +65,33 @@ size_t compile(const char *text, int index, const uint32_t *words = nullptr, siz
   }
   play_cost(StageMiss, 0);
   PLAY_START(init);
+#ifdef __ANDROID__
+  static shaderc_compiler_t compiler = shaderc_compiler_initialize();
+  TEST(compiler);
+#else
   static const int initialized = glslang_initialize_process();
   TEST(initialized);
+#endif
   PLAY_END(CompileCost, init);
   PLAY_START(conversion);
   auto body = play_glsl(text, !index);
   PLAY_END(ConvertCost, conversion);
   PLAY_START(parse);
+#ifdef __ANDROID__
+  auto result = shaderc_compile_into_spv(compiler, body.data(), body.size(),
+      index ? shaderc_fragment_shader : shaderc_vertex_shader, "pica", "main", nullptr);
+  TEST(result);
+  if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
+    LOG("pica: STOP Vulkan shader stage %d: %s", index, shaderc_result_get_error_message(result));
+    exit(1);
+  }
+  PLAY_END(CompileCost, parse);
+  size_t bytes = shaderc_result_get_length(result);
+  TEST(bytes && bytes % sizeof(uint32_t) == 0);
+  cache.push_back({text, std::vector<uint32_t>(bytes / sizeof(uint32_t))});
+  memcpy(cache.back().words.data(), shaderc_result_get_bytes(result), bytes);
+  shaderc_result_release(result);
+#else
   glslang_input_t input{};
   input.language = GLSLANG_SOURCE_GLSL;
   input.stage = index ? GLSLANG_STAGE_FRAGMENT : GLSLANG_STAGE_VERTEX;
@@ -103,6 +127,7 @@ size_t compile(const char *text, int index, const uint32_t *words = nullptr, siz
   PLAY_END(SpirvCost, generate);
   glslang_program_delete(program);
   glslang_shader_delete(shader);
+#endif
   return cache.size() - 1;
 }
 } // namespace
