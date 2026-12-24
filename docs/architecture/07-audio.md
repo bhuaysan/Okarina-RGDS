@@ -126,8 +126,7 @@ its own. The handler does not need to know which.
 When a voice's last buffer ends, its status says "not enabled" and, for one audio frame, flags
 buffer id 0. The game takes a buffer off its list only when the flag is set and the reported id is a
 different one (`0x004A05D4`, `0x004A3BB4`), and its own ids start at 1. Without the flag the sound
-never ended and kept its place in its sound player. That is how Link lost his voice (point 20 of
-[Open points](../open-points.md)).
+never ended and kept its place in its sound player. That is how Link lost his voice ([voice buffer measurements](../open-points-history.md#20-voice-buffers)).
 
 ### The mixer
 
@@ -483,7 +482,7 @@ It changes nothing else, so a replay with it plays as one without it.
   205 audio frames (about a second), the inputs playing and their buffers, `L` for a looping one.
 
 A sound can be tied to a button by its starts in the frames after the button's presses. That is
-how point 20 of [Open points](../open-points.md) was measured.
+how the [voice buffer fix](../open-points-history.md#20-voice-buffers) was measured.
 
 ## Measuring silence
 

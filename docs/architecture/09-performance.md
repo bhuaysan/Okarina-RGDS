@@ -155,7 +155,7 @@ temperature. The table above stays the last whole round.
 | P1 rate | **fail** | `kokiri` locked in 3 of 3 (99.96-100 % on time), `hyrule` in 2 of 3 (99.95-100 %), `boss` in 2 of 3 (99.12-99.92 %) |
 | P2 heat, charger | **pass** | 26.6 minutes, all six replays locked; round 2: `hyrule` 100 %, `boss` 99.86 %. CPU sensor at most 63.3 °C, GPU sensor 62.2 °C; never throttled |
 
-The third `hyrule` lost frame 2968 to a log write that blocked the render thread (open point 16).
+The third `hyrule` lost frame 2968 to a log write that blocked the render thread ([SD card measurements](../open-points-history.md#16-sd-card-stalls)).
 The first `boss` lost frame 5109 on the top panel, below. The second `boss` is locked and has the
 lowest on-time share, 97.42 % in its worst 60 seconds: many single pictures 1 refresh late, most of
 them published in time. Their cadence stood at the queue margin; the next round has the change.
@@ -182,7 +182,7 @@ Two changes since the round before:
   `measure-ontime`, 77.9 % on time against 88.5 %.
 
 The uncounted `kokiri` ended with `END FAIL` although it played to its end and is locked: a page
-flip was refused at the start (open point 18, fixed the day after). So P4 does not hold for this
+flip was refused at the start ([first page flip](../open-points-history.md#18-first-page-flip), fixed the day after). So P4 does not hold for this
 round.
 
 **P2 on battery**, the same build, 23:00 the same day: **pass**. All six replays are locked in
@@ -209,7 +209,7 @@ charger (`v0.0.1-199-gcc29621-dirty`) and P6 (the played run of 2026-12-15).
 
 One of the 19 runs is not locked: `kokiri` of round 2 of the chain, which P2 does not judge. A log
 write held the render thread for 141 ms, and frame 19680 came 5 refreshes late on the top panel
-and 6 on the bottom one (open point 16).
+and 6 on the bottom one ([SD card measurements](../open-points-history.md#16-sd-card-stalls)).
 
 **P1 on 2026-12-19, the card no longer waited for** ("The card on the RG DS Plus" below), with
 `v0.0.2-31-g1e294fd-dirty` (package `a472eb5eb0f9`), on battery, both panels at full brightness
@@ -544,7 +544,7 @@ each, both locked (99.90 and 99.71 % of the top pictures on time in the window).
 three times: the second locked; the first, the first run to read the village's files from the card
 again after 250 MB of our measuring files had been copied there, had guest stalls of 36 to 477 ms
 at five frames no earlier run stalled at; the third had frame 19678 five refreshes late, published
-late by the guest ([open point 16](../open-points.md)). In neither was the render thread busy in
+late by the guest ([SD card measurements](../open-points-history.md#16-sd-card-stalls)). In neither was the render thread busy in
 the slow second: it waited 511 and 572 ms of it for frames.
 
 ### The command lists in blocks
@@ -626,7 +626,7 @@ second 30), the other scenes one each, 2026-12-19, the first run after the insta
 
 The silence of `boss` came with frame 3286, which the guest published 116 ms after it was due, at no
 pause and without a `STALL` line. Runs before the change have such frames too
-([open point 16](../open-points.md)). The build without the switch then ran `boss` three times and the
+([SD card measurements](../open-points-history.md#16-sd-card-stalls)). The build without the switch then ran `boss` three times and the
 fight once: none had such a frame or silence. Late top pictures: 4 (1), 5 (0) and 7 (0) in `boss`,
 5 (0) in the fight.
 
@@ -1196,7 +1196,7 @@ The on-time share above hides pictures the app throws away: the picture after on
 that much later and counts as on time. A trace of every top picture on the Plus (frame, publish,
 queue, refresh queued for, refresh shown; `--lever 1080`, the windows above, on battery) showed
 how many of the game's steps reached the panel at their own distance, with no picture left out
-between them. `main` (f4e7b2d, which also has the cheaper draws of `docs/open-points.md`, point 9)
+between them. `main` (f4e7b2d, which also has the [cheaper draws](../open-points-history.md#9-sound-during-the-fight))
 against the changes below, two replays each (one of `hyrule` before):
 
 | | before | after |

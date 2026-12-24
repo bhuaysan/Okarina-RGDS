@@ -556,4 +556,4 @@ showed a guest or PICA STOP. After the refusals the kernel reported a peak resid
 size (VmHWM) of 101892 KiB for the app and 102492 KiB for the original guest, including
 the save. After the restart the app's peak was 102848 KiB. These are process peaks,
 which include shared pages. The slowdown after a successful load also occurred on
-43c23b4 ([open points](open-points.md), point 24).
+43c23b4 ([display clock after loading](open-points-history.md#24-display-clock-after-loading)).

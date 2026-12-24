@@ -115,7 +115,7 @@ the game code:
   Each is either a gap of the port or a read that the forced pair causes. This is not settled.
 - Random runs out of the grottos (scenes 60 and 62) ended in a data abort at `pc 0x003EF278`: the
   forced entrance left the place their exit leads back to empty, which the hole a player falls
-  through fills. Settled on 2026-12-16 (`docs/open-points.md`, point 15); the sweep fills it now.
+  through fills. Settled on 2026-12-16 ([scene exits](../open-points-history.md#15-scene-exits)). The sweep fills it now.
 - One cutscene setup runs into the time limit: the guest loops on `SleepThread` and
   `SendSyncRequest`.
 
