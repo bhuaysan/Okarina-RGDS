@@ -212,7 +212,7 @@ printf '[3ds]\next = sh\n' >"$WC.default"; printf '[gba]\nperf = balanced\n' >"$
 echo save >"$O/0123abcd/save/system.dat"; echo m >"$O/0123abcd/mesa-cache/x"; echo m >"$O/mesa-cache/y"; echo s >"$O/app-shader-cache/z"
 echo old >"$O/logs/okarina-1.log"; echo old >"$O/Install Okarina.sh"
 mkdir -p "$O/.okarina-part"; echo junk >"$O/.okarina-part/okarina-linux"
-keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/okarina-1.log -type f | LC_ALL=C sort | xargs md5sum); }
+keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/okarina-*.log -type f | LC_ALL=C sort | xargs md5sum); }
 keep >"$T/keep0"
 printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$W" >"$W/bin/setsid"; chmod +x "$W/bin/setsid"
 printf '#!/bin/sh\nprintf "%%s\\n---\\n" "$2" >>"%s/said"\necho "key=${STUB_KEY:-a}"\n' "$W" >"$W/say"; chmod +x "$W/say"
@@ -438,8 +438,11 @@ echo "--files $dir --input play.input" >"$O/next-run.txt"
   ok "USA replay uses Vulkan with a private driver and the replay cache" || no "Plus launch"
 echo gles >"$O/renderer.txt"
 [ "$(sh "$O/run.sh" "$ROM")" = gles ] && ok "GLES override" || no "GLES override"
+# Starts in different seconds rotate out the original log. Check that the
+# uninstall preserves the saves, caches and logs present after both launches.
+keep >"$T/before-plus-uninstall"
 STUB_KEY=y start "$T/plus/Okarina.sh"
-[ ! -e "$O/vulkan" ] && keep | cmp -s - "$T/keep0" &&
+[ ! -e "$O/vulkan" ] && keep | cmp -s - "$T/before-plus-uninstall" &&
   ok "uninstall removes Vulkan and keeps saves" || no "Plus uninstall"
 verdict=1
 exit $fail
