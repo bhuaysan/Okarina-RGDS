@@ -1,6 +1,6 @@
 // A synthetic image for --lever 1024 (kLeverInterp, runtime/guest/main.cpp interp_patch and
 // runtime/hle/interp.cpp), nothing ROM-derived: a small program shaped like the game's draw. It has
-// the words interp_patch checks at the USA row's addresses, a renderer with a camera and two models,
+// the words interp_patch checks at the shared addresses, a renderer with a camera and two models,
 // and steps them by hand. It knows what each picture must show, so it checks:
 //   - a step that moves is drawn twice: half way first (positions, a turn of 90 degrees at 45,
 //     a mirrored and a hidden matrix), then as it is, to the bit
@@ -9,17 +9,17 @@
 //   - the picture in between is presented at the VBlank before the true one, the top screen alone
 //   - a cut, no camera, or a step that is late already: one picture; a model put somewhere else
 //     stays where it is now
-// tests/guest/run.sh runs it as the USA row without and with the lever; it reports
+// tests/guest/run.sh runs it with the lever for all three titles and without it for USA; it reports
 // "interp: one picture a step" or "interp: two pictures a step", then PASS.
 #include "guest_test.h"
 
 typedef uint32_t u32;
 
-// The game's addresses (runtime/guest/title.cpp's USA row) as sections; build.sh places them.
+// The game's addresses (runtime/guest/title.cpp) as sections; build.sh places them.
 volatile u32 vblanks __attribute__((section(".vblanks"), used));
 u32 draw_step(void* renderer, void* state);
 __asm__(
-    ".section .pollsite, \"awx\"\n"   // poll_patch's word, or the USA row is refused
+    ".section .pollsite, \"awx\"\n"   // poll_patch's word, or the title is refused
     "  .word 0x8AFFFEBB\n"
     ".section .drawcall, \"awx\"\n"   // the main loop's call: the site at +8
     "  .globl draw_step\n"

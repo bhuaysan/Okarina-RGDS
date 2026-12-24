@@ -1,4 +1,4 @@
-// The titles the guest runs (ROADMAP item 145, D52): one row per decoded image, keyed by its hash.
+// The titles the guest runs: one row per decoded image, keyed by its hash.
 // Every game address the guest patches, and the HLE's per-title answers, come from the row; the
 // facts and how they were found: docs/spikes/S38-regions.md (its fact table and "Proposed
 // table", made with `tools/region-match.py <us.elf> <other.elf> --facts`).
@@ -24,7 +24,7 @@ struct Title {
   uint32_t divider_frame, divider_present;
   // main.cpp panel_patch (--lever 8): the camera's three `vstr s0, [r5, #20]`.
   uint32_t panel_sites[3];
-  // main.cpp interp_patch (--lever 512): the main loop's `bl` to the frame's draw, and the word the
+  // main.cpp interp_patch (--lever 1024): the main loop's `bl` to the frame's draw, and the word the
   // game counts the top screen's VBlanks in. 0, 0: not looked up for this title, the lever is refused.
   uint32_t draw_call, vblank_count;
   // main.cpp boots_patch (--boots): the player's `bl` that asks for the pressed button's item, and the

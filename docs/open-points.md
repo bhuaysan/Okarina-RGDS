@@ -572,7 +572,18 @@ here.
       "The RG DS at 60"): 2.2 and 3.6 s of silence in 5 minutes, 0.05 s at 30. The rule's 90 % is out of reach there;
       70 to 75 % is the first thing to try, with two replays or more a setting. Recording `20261220-013112`.
     - The limits for a cut and a jump come from the boss recording alone.
-    - EUR and JPN are refused: their addresses have not been looked up.
+    - EUR and JPN now offer interpolation (2026-12-24). The draw call and VBlank
+      counter match USA Rev 1 in both images ([Native execution](architecture/04-native-execution.md#picture-in-between-lever)).
+      On the Plus with GLES at 2×, sound on and `fps=60`, a warm boot with no
+      input (10 s warm-up, 15 s measured) went from 30.00 FPS in both regions
+      on v0.0.3 to 55.40 EUR and 59.93 JPN with the new guest. Both controls
+      with `fps=30` measured 30.00 FPS. Two 60 s windows at `fps=60` with
+      the same warm-up (EUR then JPN, reversed on repeat) measured 59.88 and
+      59.35 FPS for EUR, 49.68 and 56.31 for JPN. The guest skipped 727 and
+      348 extra pictures due to backlog across the two 70 s JPN runs.
+      All warm windows had zero audio underruns, though the full runs
+      included startup silence. The first cold EUR window had 181 ms of
+      silence. Gameplay and Android device checks remain open.
     - Random effects such as the lightning's flicker run faster.
 20. Closed on 2026-12-17: Link fell silent (the maintainer, played on the RG DDS). After a short L
     press Link made no sound with the sword any more until the game was loaded again. Fixed in

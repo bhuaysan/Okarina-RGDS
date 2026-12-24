@@ -221,7 +221,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     [ "$pn_ok" -eq 1 ] &&
       echo "ok:   --lever 8 turns each of its three sites into 0.8 * y at r5 + 20 and keeps r0-r12, sp, s0-s31, the flags and the FPSCR, at the USA, EUR and JPN rows' sites (panel*.elf); USA's sites as EUR refused"
     # --lever 1024 (interp_patch, runtime/hle/interp.cpp): interp.c checks by itself what each picture
-    # shows and says how many a step has. As the EUR row, whose addresses are not known, refused.
+    # shows and says how many a step has. The smoke image lacks the draw and must still be refused.
     set +e
     sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa >"$FIX/guest-interp-plain.txt" 2>&1; gc=$?
     sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa --lever 1024 >"$FIX/guest-interp-lever.txt" 2>&1; gd=$?
@@ -231,14 +231,25 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$(grep -a '^debug: ' "$FIX/guest-interp-plain.txt" | tr '\n' ' ')" = "debug: interp: one picture a step debug: PASS interp " ] &&
        [ "$(grep -a '^debug: ' "$FIX/guest-interp-lever.txt" | tr '\n' ' ')" = "debug: interp: two pictures a step debug: PASS interp " ] &&
        ! grep -q '^guest: lever interp$' "$FIX/guest-interp-plain.txt" && grep -q '^guest: lever interp$' "$FIX/guest-interp-lever.txt" &&
-       [ "$(grep -a '^guest: FAIL' "$FIX/guest-interp-eur.txt")" = "guest: FAIL lever: interp: the draw's call is not known for EUR" ]; then
-      echo "ok:   --lever 1024 draws each step twice, first half way from the last one, then as it is; the step's own work once, one picture at a cut (interp.c); refused as EUR"
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-interp-eur.txt")" = "guest: FAIL lever: interp: the draw's words are not this image's (EUR's code.elf only)" ]; then
+      echo "ok:   --lever 1024 draws each step twice, first half way from the last one, then as it is; the step's own work once, one picture at a cut (interp.c); smoke.elf refused as EUR"
     else
       echo "FAIL: interp.elf (exit $gc, $gd, as eur $ge)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: STOP' "$FIX/guest-interp-plain.txt" "$FIX/guest-interp-lever.txt" "$FIX/guest-interp-eur.txt"; fail=1
     fi
+    for t in eur jpn; do
+      log="$FIX/guest-interp-$t-enabled.txt"
+      if sh tools/run-guest.sh "$FIX/guest/interp-$t.elf" 30 "$FIX/guest/guest" --title "$t" --lever 1024 >"$log" 2>&1 &&
+         grep -q '^guest: lever interp$' "$log" &&
+         grep -q '^debug: interp: two pictures a step$' "$log" &&
+         grep -q '^debug: PASS interp$' "$log"; then
+        echo "ok:   $t draws the picture in between at the expected VBlank"
+      else
+        echo "FAIL: interp-$t.elf"; tail -n 10 "$log"; fail=1
+      fi
+    done
     # --interp-offer 1 (the app's game run): the hooks placed but the pictures in between off
     # until the app's word says on - without the boundary that is never: one picture a step. As
-    # the EUR row the run goes on without them, naming why.
+    # the EUR row smoke.elf runs without them, naming why.
     set +e
     sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa --interp-offer 1 >"$FIX/guest-interp-offer.txt" 2>&1; go=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --interp-offer 1 >"$FIX/guest-interp-offer-eur.txt" 2>&1; goe=$?
@@ -247,9 +258,9 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     if [ "$go" -eq 0 ] && [ "$goe" -eq 0 ] && [ "$go2" -eq 2 ] &&
        [ "$(grep -a '^debug: ' "$FIX/guest-interp-offer.txt" | tr '\n' ' ')" = "debug: interp: one picture a step debug: PASS interp " ] &&
        grep -q '^guest: interp offered$' "$FIX/guest-interp-offer.txt" &&
-       grep -q "^guest: interp not offered: interp: the draw's call is not known for EUR$" "$FIX/guest-interp-offer-eur.txt" &&
+       grep -q "^guest: interp not offered: interp: the draw's words are not this image's (EUR's code.elf only)$" "$FIX/guest-interp-offer-eur.txt" &&
        grep -q '^guest: FAIL interp-offer: 2 is not 1$' "$FIX/guest-interp-offer-2.txt"; then
-      echo "ok:   --interp-offer 1 places the hooks and draws one picture a step until the app switches them on; as EUR the run goes on without them, named; a value other than 1 refused"
+      echo "ok:   --interp-offer 1 places the hooks and draws one picture a step until the app switches them on; smoke.elf as EUR runs without them, named; a value other than 1 refused"
     else
       echo "FAIL: --interp-offer (exit $go, as eur $goe, value 2 $go2)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: interp' "$FIX/guest-interp-offer.txt" "$FIX/guest-interp-offer-eur.txt" "$FIX/guest-interp-offer-2.txt"; fail=1
     fi
@@ -278,7 +289,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: --boots (as eur $gbe, other words $gbo, word 3 $gb3)"; grep -a -h -e '^guest: FAIL' -e '^guest: boots' "$FIX/guest-boots-eur.txt" "$FIX/guest-boots-other.txt" "$FIX/guest-boots-3.txt"; fail=1
     fi
-    # The title rows (runtime/guest/title.h, ROADMAP item 145): t_poll_yield with its loop at the
+    # The title rows (runtime/guest/title.h): t_poll_yield with its loop at the
     # EUR and JPN rows' poll sites passes as those rows (as the USA row, whose site holds no
     # branch in it, it is refused by name); t_cfg_title answers each row's region and language
     # (USA 1/1, EUR 2/1, JPN 0/0; title.cpp) and, without a row, stops at the region request
@@ -631,7 +642,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
-    # --stop-at-frame N (ROADMAP item 126): the STOP comes where --frames N would end the run, at
+    # --stop-at-frame N: the STOP comes where --frames N would end the run, at
     # an idle (no service call, so no save write, in flight): the log before it is the --frames
     # run's log before its "dsp:"/END lines, the last guest line is the fixed STOP text, exit 3,
     # and a save directory the program does not write is byte for byte what it was.
@@ -808,7 +819,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "FAIL: s_dsp_frame_only with --frames 1 (exit $cd1):"; grep -av '^svc ' "$FIX/guest-dsp-only-1.txt" | tail -4; fail=1
     fi
     # --- end of round 065 guest checks -------------------------------------------------------
-    # --- round 078 (docs/reviews/178): the boundary between the guest and the app --------------
+    # --- the boundary between the guest and the app --------------
     # (1) runtime/shared/boundary.h compiles for the three builds that share it, the guest's
     # (NDK armv7a), the app's (NDK aarch64) and the host's: its static_asserts pin the layout.
     NDKBIN=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -1089,7 +1100,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     else
       echo "FAIL: the guest after the app died (reader exit $grc, guest exit $(cat "$LV/gone.rc" 2>/dev/null)):"; grep -a '^pica-live\|^guest: ' "$LV/gone.txt" | tail -n 4; fail=1
     fi
-    # (4b) ROADMAP item 124 part B (reviews 188, 197): the app dies before its guest and the next
+    # (4b) the app dies before its guest and the next
     # app creates the same boundary file while that guest still waits (3 s here). The next app's
     # create replaces the file instead of shrinking it (boundary.h, create()): the first guest's
     # mapping stays whole and it ends by name with exit 6 at its wait's timeout - not by a SIGBUS
@@ -1109,7 +1120,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       echo "FAIL: the next app's create beside a guest that outlived its app (first app $karc, its guest $(cat "$LV/kA.rc" 2>/dev/null), want 6; next app $kbrc):"; grep -a '^pica-live\|^guest: ' "$LV/kA.txt" "$LV/kB.txt" | tail -n 6; fail=1
       pkill -KILL -f "^qemu-arm .*--boundary $ALV/k.bin" || true
     fi
-    # (4c) ROADMAP item 124 part B: two guests never work in one --save-dir at once (ipc_fs.cpp,
+    # (4c) two guests never work in one --save-dir at once (ipc_fs.cpp,
     # fs_save_lock). A guest that holds the save folder's lock for longer than the 4 s the next
     # one waits: the next one stops by name before its program starts (exit 2); once the first is
     # gone (SIGKILL: its lock goes with it), a guest takes the folder. Then (4b)'s case with one
@@ -1156,7 +1167,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     else
       echo "FAIL: guest accepted a missing boundary file (exit $rrc)"; tail -n 2 "$LV/refuse.txt"; fail=1
     fi
-    # --- round 082 (docs/reviews/181): input from the app through the boundary's input block ----
+    # --- input from the app through the boundary's input block ----
     # tests/guest/b_hid_boundary.c under tests/boundary/t_input (the app's side: it creates the
     # boundary file, writes one input sample and reads the frames). (a) A+START, touched at
     # (123, 201): the PAD section and the touch entry hold them; (b) LEFT+DOWN, not touched: the
@@ -1229,7 +1240,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$in88_ok" -eq 1 ]; then
       echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2, a gravity word past +-32767)"
     fi
-    # --- round 096 (docs/reviews/189): the app's circle pad and the latch of short presses -------
+    # --- the app's circle pad and the latch of short presses -------
     # (i) B held, circle pad (-100, 120): the PAD entries hold the pad and its direction bits
     # (b_hid_boundary sample C), the guest logs it once; (j) A written and released before the
     # guest's first read: A is pressed in frame 1 and released in frame 2 (sample D); (k) a circle
@@ -1259,7 +1270,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$in96_ok" -eq 1 ]; then
       echo "ok:   the app's circle pad reaches the PAD entries; a press released before a frame is seen in it; a pad past the range stops"
     fi
-    # --- round 138 (ROADMAP item 74): the app's HOME and SLEEP through the boundary's app_event ---
+    # --- the app's HOME and SLEEP through the boundary's app_event ---
     # tests/guest/b_apt_boundary.c under t_input live, which writes the events: (home) HOME before
     # the start: held until APT is initialized and its start parameter received, then notified,
     # and the game's way through the Home Menu ends with the wake-up 11; (sleep) SLEEP: 3, 5, 6;
@@ -1300,7 +1311,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$in138_ok" -eq 1 ]; then
       echo "ok:   the app's HOME and SLEEP reach APT through app_event: held until APT can take them, the newest of several, a second HOME after the first wake-up"
     fi
-    # --- round 150 (ROADMAP item 104): --record-input, the app's input as an --input-script -------
+    # --- --record-input, the app's input as an --input-script -------
     # Under t_input live, which writes samples while the guest runs (at=: once the app has read
     # frame k), the guest records what HID took; the record, given back as --input-script without
     # the boundary, must make the program print the same lines. (touch) tests/guest/b_hid_record.c
@@ -1550,7 +1561,7 @@ EOF
     if [ "$in138f_ok" -eq 1 ]; then
       echo "ok:   an app event during each stretch of a sleep is held until the sleep is over; with a script the app's event is not read (D12)"
     fi
-    # --- round 103 (docs/reviews/195): the guest's audio frames into the boundary's audio ring ---
+    # --- the guest's audio frames into the boundary's audio ring ---
     # Under tests/boundary/t_audio live (a consumer reading the ring on its own thread, and every
     # frame), the guest with --boundary and --audio-out: the ring carries exactly the bytes of the
     # WAV's data, every audio frame once, no wait timed out, none dropped. f_dsp_frame_count makes
@@ -1628,7 +1639,7 @@ else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
 
-# --- round 151 (ROADMAP item 106): --measure names the DSP's and the write-fault handler's time ---
+# --- --measure names the DSP's and the write-fault handler's time ---
 # inside the game's: f_measure_fault under --capture --measure 1 faults once in frame 1, with
 # FPSCR and d0-d15 the same after it (the program checks them); that frame's line counts the
 # fault and its time, the other lines none. f_dsp_frame_count under --capture --measure 100 makes
@@ -1859,7 +1870,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_track.elf" ] && [ -e 
 fi
 # --- end of round 069 ---------------------------------------------------------------------------
 
-# --- item 91 (ROADMAP D29, spike S16): --svc-trace and tools/trace-diff.py ----------------------
+# --- --svc-trace and tools/trace-diff.py ----------------------
 # (1) --svc-trace writes each call with its thread, and at SendSyncRequest the request's first
 # four words and a ret line with the reply's; the stderr svc lines stay as they were; a file that
 # cannot be made is refused before the game starts.
@@ -1926,7 +1937,7 @@ else
   echo "FAIL: trace-diff (exits $d1 $d2 $d3 $d4)"; cat "$TS/same.out" "$TS/result.out" "$TS/poll.out" | head -20; fail=1
 fi
 
-# --- savestates (ROADMAP item 131, D43; docs/savestate.md) -------------------------------------
+# --- savestates -------------------------------------
 # tests/guest/state.sh: t_state_kinds and t_state_memory saved at every frame and loaded in a new
 # process print the uninterrupted run's lines, byte for byte (and one chained save and load); a
 # state from another image, cut short, of another version or with a record of the wrong size is
@@ -1983,14 +1994,14 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates and the player's saves (tests/guest/state_live.sh):"; cat "$FIX/state-live.txt"; fail=1
   fi
-  # tests/guest/state_fuse.sh (ROADMAP item 140): a state replaced without RENAME_EXCHANGE, as on
+  # tests/guest/state_fuse.sh: a state replaced without RENAME_EXCHANGE, as on
   # Android's shared storage (FUSE answers EINVAL), and a save killed between its two renames.
   if grep -q '^STATE-FUSE: PASS' "$FIX/state-fuse.txt"; then
     echo "ok:   savestates without RENAME_EXCHANGE (FUSE): a second save replaces the first through <dir>.old, a save killed between its renames put back at the next load or save, a foreign <dir>.old refused by name and kept, $(sed -n 's/^STATE-FUSE: PASS //p' "$FIX/state-fuse.txt") (tests/guest/state_fuse.sh)"
   else
     echo "FAIL: savestates without RENAME_EXCHANGE (tests/guest/state_fuse.sh):"; cat "$FIX/state-fuse.txt"; fail=1
   fi
-  # tests/guest/save_kill.sh (ROADMAP item 124): a SIGKILL at every step of t_fs_save_kill's two
+  # tests/guest/save_kill.sh: a SIGKILL at every step of t_fs_save_kill's two
   # commits, and of the next run's recovery; the next run finds the last commit's files.
   if grep -q '^SAVE-KILL-SYNTH: PASS' "$FIX/save-kill.txt"; then
     echo "ok:   the save archive's commit under kills: $(sed -n 's/^SAVE-KILL-SYNTH: PASS //p' "$FIX/save-kill.txt") (tests/guest/save_kill.sh)"
@@ -2004,7 +2015,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills, first change a SetSize or a DeleteFile (tests/guest/save_kill_first.sh):"; cat "$FIX/save-kill-first.txt"; fail=1
   fi
-  # tests/guest/save_lock.sh (ROADMAP item 124 part B): a guest kept out of a held --save-dir
+  # tests/guest/save_lock.sh: a guest kept out of a held --save-dir
   # changes nothing there (not even the start's recovery) and stops by name after about 4 s.
   if grep -q '^SAVE-LOCK: PASS' "$FIX/save-lock.txt"; then
     echo "ok:   a guest kept out of a held save folder: $(sed -n 's/^SAVE-LOCK: PASS //p' "$FIX/save-lock.txt") (tests/guest/save_lock.sh)"
@@ -2040,7 +2051,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   done
 fi
 
-# --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
+# --- the build builds the guest -----------------------------------
 # build/guest/guest is a target of the build (CMakeLists.txt, target guest), so a guest source
 # newer than the binary rebuilds it and a stale guest cannot survive `cmake --build`. Up to date,
 # the build leaves it alone; after a touch of a .cpp and of a header of runtime/hle (contents

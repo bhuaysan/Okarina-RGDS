@@ -56,10 +56,12 @@ for row in eur:0x4946f8 jpn:0x4946b0; do
   $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.pollsite="${row#*:}" -Wl,-z,stack-size=0x4000 \
     -o "$OUT/t_poll_yield-${row%%:*}.elf" "$OBJ/rt.o" "$OBJ/t_poll_yield.o" "$OBJ/rt_mem.o"
 done
-# --lever 512's program (runtime/guest/main.cpp interp_patch) with its draw at the USA row's places.
-$CC $TARGET $LINK -Wl,-N -Wl,--section-start=.drawcall=0x416390 -Wl,--section-start=.draw=0x418b88 \
-  -Wl,--section-start=.pollsite=0x494be4 -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 \
-  -o "$OUT/interp.elf" "$OBJ/rt.o" "$OBJ/interp.o" "$OBJ/rt_mem.o"
+# All three images share the draw and counter. The poll site still moves.
+for row in interp:0x494be4 interp-eur:0x494c04 interp-jpn:0x494bbc; do
+  $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.drawcall=0x416390 -Wl,--section-start=.draw=0x418b88 \
+    -Wl,--section-start=.pollsite="${row#*:}" -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 \
+    -o "$OUT/${row%%:*}.elf" "$OBJ/rt.o" "$OBJ/interp.o" "$OBJ/rt_mem.o"
+done
 # --boots' program (boots_patch) with the item call at the USA row's place.
 $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.itemcall=0x34d1ec -Wl,--section-start=.pollsite=0x494be4 \
   -Wl,--section-start=.saveblock=0x587958 -Wl,-z,stack-size=0x4000 \

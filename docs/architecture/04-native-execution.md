@@ -395,7 +395,7 @@ recording: 0.69 to 0.94 ms a frame, the mean of each 600.
 
 ## Title patches
 
-A title patch changes a word of the game code at a fixed address of USA Rev 1. Each one first
+The table gives USA Rev 1 addresses. Each title has a row in `runtime/guest/title.cpp`. Each patch first
 checks the original word at its address. A game image with another word there is refused by name:
 `guest: FAIL patch: …` or `guest: FAIL lever: …`. An image with no code at that address, such as a
 synthetic test program, is left alone.
@@ -405,7 +405,7 @@ synthetic test program, is left alone.
 | Poll yield | `0x00494BE4` | always | A polling loop calls into the scheduler on each pass |
 | Frame divider (lever 4) | `0x0041AF74`, `0x003FD3C4` | `--lever 4` | The game draws at each VBlank instead of each second one |
 | Full panel (lever 8) | `0x00478F30`, `0x00478FD8`, `0x0047905C` | `--lever 8` | The camera shows more of the scene above and below |
-| Picture in between (lever 1024) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 1024` | Each step of the logic is drawn twice; USA Rev 1 only |
+| Picture in between (lever 1024) | `0x00416398` and four places in the draw `0x00418B88` | `--lever 1024` | An optional extra picture per step in all three regions |
 | Boots on the d-pad | `0x0034D1F4` | `--boots <n>` (the app's game run) | A d-pad press uses the Iron or Hover Boots; USA Rev 1 only |
 
 ### The boots on the d-pad
@@ -491,7 +491,19 @@ the RG DS and the RG DS Plus. The logic still steps at 30 Hz. Each step
 is drawn twice: first with the camera and the model matrices half way between the last step and
 this one, then as the game draws it. The top screen gets a picture at every VBlank.
 
-The main loop calls the draw with one `bl` at `0x00416398`. The lever sends it to a stub, and four
+In all three decoded images, the main loop calls the draw at `0x00418B88` with a
+`bl` at `0x00416398` (checked on 2026-12-24). The sort call at draw offset
+`0x28` targets `0x0041AC64` (USA), `0x0041AC88` (EUR) or `0x0041AC3C` (JPN).
+`interp_patch()` follows the branch in each image. The other draw offsets and
+checked instructions match.
+
+To locate the top VBlank counter, start at each row's `divider_frame`.
+The load 12 bytes before it reads the pointer at `divider_frame + 0x10`.
+The game reads the word at that pointer plus 8, adds two and stores the
+earliest presentation time at renderer offset `0x8C`. This gives the same
+counter address, `0x0054CC3C`, in all three images.
+
+The lever sends the main loop's call to a stub, and four
 places inside the draw to four more (`interp_patch()`; the stubs are at `0x010FF200`). They carry
 numbers from `0x101` on, like the poll yield's. The work is in `runtime/hle/interp.cpp`:
 

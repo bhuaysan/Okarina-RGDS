@@ -22,13 +22,13 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 
 ## Frame rate and resolution
 
-| Handheld | Download | Resolution | Default with US Rev 1 |
+| Handheld | Download | Resolution | Default frame rate |
 | --- | --- | --- | --- |
 | RG DS | Android builder APK | 2× | 30 FPS |
 | RG DDS | Android builder APK | 3× | Up to 60 FPS |
 | RG DS Plus | Okarina.sh for BananaOS | 2× | 30 FPS |
 
-With **US Rev 1**, choose **Pictures a second** in the in-game menu to switch between 30 and 60 FPS. The top screen can show an extra frame between game updates. The game still runs at its original speed. On RG DS Plus, adaptive interpolation skips extra frames to protect audio playback. For steadier pacing in demanding scenes, choose 30 FPS. The European and Japanese versions run at 30 FPS.
+In source builds, all three regions support interpolation. Choose **Pictures a second** in the in-game menu to switch between 30 and 60 FPS. The top screen can show an extra frame between game updates. The game still runs at its original speed. On RG DS Plus, adaptive interpolation skips extra frames to protect audio playback. For steadier pacing in demanding scenes, choose 30 FPS. The v0.0.3 release supports 60 FPS only with US Rev 1.
 
 ## Features
 

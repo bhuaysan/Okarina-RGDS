@@ -5,9 +5,12 @@
 # Prints "SAME <name> <exit>" or "DIFF <name> ...".
 t=$1; fx=$2; g32=$3; g64=$4; w=$5/$1
 rm -rf "$w"; mkdir -p "$w/a" "$w/b"
-set -- --title usa
+case $t in
+  interp-eur|interp-jpn) set -- --title "${t#interp-}" --lever 1024 ;;
+  interp) set -- --title usa --lever 1024 ;;
+  *) set -- --title usa ;;
+esac
 [ -e "tests/guest/$t.input" ] && set -- "$@" --input-script "tests/guest/$t.input"
-[ "$t" = interp ] && set -- "$@" --lever 1024
 [ "$t" = boots ] && set -- "$@" --boots 33
 case $t in f_*) set -- "$@" --frames 200 ;; esac
 romfs="$fx/romfs.bin:0x1000:0x1800"

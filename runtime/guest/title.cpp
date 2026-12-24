@@ -5,6 +5,8 @@
 // Not in the table, because S38 found them the same in all three: the expected words, the
 // addresses runtime/pica/replay/shaderlist.cpp reads (the same bytes at the same addresses), the
 // data addresses and offsets the tools read.
+// The draw call and VBlank counter also match in all three images. See
+// docs/architecture/04-native-execution.md, "Picture-in-between lever".
 // The image hashes are state_image_hash() of each decoded code.elf before apply_patches, printed by
 // the guest's refusal of an image without a row ("... is not a known title").
 // Languages (docs/reference/Config Savegame - 3dbrew.html, Languages): 0 JP, 1 EN, 2 FR, 3 DE,
@@ -30,13 +32,15 @@ constexpr Title kTitles[] = {
      0x00494C04u, 0x004946F8u,                       // +32
      0x0041AF98u, 0x003FD3C4u,                       // +36, the same
      {0x00478F50u, 0x00478FF8u, 0x0047907Cu},        // +32 each
-     0, 0, 0, 0,
+     0x00416398u, 0x0054CC3Cu,
+     0, 0,
      2, {{"en", 1}, {"fr", 2}, {"de", 3}, {"it", 4}, {"es", 5}}, 5, 1},
     {"JPN", "jpn", 0x7FC891F118D7AD33ull, 0x0004000000033400ull, "CTR-P-AQEJ",
      0x00494BBCu, 0x004946B0u,                       // -40
      0x0041AF4Cu, 0x003FD3C4u,                       // -40, the same
      {0x00478F08u, 0x00478FB0u, 0x00479034u},        // -40 each
-     0, 0, 0, 0,
+     0x00416398u, 0x0054CC3Cu,
+     0, 0,
      0, {}, 0, 0},
 };
 

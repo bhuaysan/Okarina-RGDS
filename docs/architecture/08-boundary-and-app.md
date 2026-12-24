@@ -446,7 +446,7 @@ so the A that chose "Resume" does not also act in the game.
 | --- | --- |
 | Resume | closes the menu; B and the menu key do the same |
 | Save state, Load state | one of four slots, `states/slot1` to `slot4`; left and right choose the slot |
-| Pictures a second | 30 or 60, at once while the game runs: 60 draws a picture between two steps of the game's logic ([Native execution](04-native-execution.md#picture-in-between-lever)). The default is 60 on the RG DDS and 30 on the RG DS and the RG DS Plus (the maintainer, 2026-12-17); a choice is kept as `fps=30` or `fps=60`. A version without the hooks (EUR, JPN) shows 30 only |
+| Pictures a second | 30 or 60, at once while the game runs: 60 draws a picture between two steps of the game's logic ([Native execution](04-native-execution.md#picture-in-between-lever)). The default is 60 on the RG DDS and 30 on the RG DS and the RG DS Plus (the maintainer, 2026-12-17); a choice is kept as `fps=30` or `fps=60`. All three supported regions offer both settings |
 | Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
 | Frame counter | R3's counter, at once |
 | Controls | its own page: L2 and R2 (off, item slot I or II, Ocarina, View), the d-pad's left and right (off, Iron Boots, Hover Boots), the stick's dead zone (0 to 30 % of its range). Each applies at once |
