@@ -31,7 +31,7 @@
 //
 // Sound (round 104, audio.h): unless --ei audio 0, an AAudio stream plays the guest's audio ring,
 // and the boundary is created with audio_consumer set, so the guest is paced by the stream (D24;
-// --ei audiohw sets the ring's high-water mark, 1-32 frames of 4.9 ms, default 8). An AUDIO line
+// --ei audiohw sets the ring's high-water mark, 1-32 frames of 4.9 ms). An AUDIO line
 // every 10 s and the END line give the frames read, their rate (204.55 a second is real time),
 // the underruns, the stream's own xruns and the guest's audio timeouts and drops.
 #include <EGL/egl.h>
@@ -114,7 +114,8 @@ struct Options {
   int preload;      // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
   int preload_reserve_mb;  // core::Start's: the MemAvailable the preload leaves (0: no bound)
   int slow_files;  // core::Start's: 1 keeps the run's threads off the files directory's disk
-  int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
+  int audio, audio_hw;  // 1 plays the audio ring; its normal high-water mark in frames
+  bool audio_follows_interp;
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
@@ -641,6 +642,14 @@ bool interp_default(int given_lever, int fps60, bool dds) {
   if (given_lever >= 0 && (unsigned(given_lever) & kGuestLeverInterp) != 0) return true;
   if (fps60 >= 0) return fps60 == 1;
   return dds;
+}
+
+// The RG DS Vulkan boss replay (07-audio.md) needs the reserve check in
+// boundary::interp_audio for extra pictures. Keep the shorter queue at 30 Hz.
+void set_interp(bool on) {
+  g_interp_on.store(on);
+  // After a menu change wake_step restores this target once the refill ends.
+  if (g_opt.audio_follows_interp) g_opt.audio_hw = on ? 16 : int(boundary::kAudioHighWater);
 }
 // On the RG DDS the default is 1, the panels' own size, exactly 3x. Twice that, reduced to the
 // panel (6x), was built and measured there and the maintainer chose 3x after playing both
@@ -2630,7 +2639,7 @@ void menu_settings_path(char* path, size_t size) { snprintf(path, size, "%s/sett
 // render targets are made at a run's start.
 void menu_apply(const menu::State& s) {
   g_counter.store(s.set.counter != 0);
-  g_interp_on.store(menu::fps60_on(s));
+  set_interp(menu::fps60_on(s));
   input_dead_zone(s.set.dead_zone);
   input_triggers(s.set.trigger[0], s.set.trigger[1]);
   g_boots_want.store(boundary::boots_word(uint32_t(s.set.boots[0]), uint32_t(s.set.boots[1])));
@@ -4717,7 +4726,7 @@ uint64_t start(const Start& a) {
   g_opt.preload = a.preload;
   g_opt.preload_reserve_mb = a.preload_reserve_mb;
   g_opt.slow_files = a.slow_files;
-  g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
+  g_opt.audio = a.audio;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;
   g_opt.stop_frame = a.stop_frame;
@@ -4762,7 +4771,9 @@ uint64_t start(const Start& a) {
   menu::load(settings, &g_menu.set);
   g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
   g_menu.fps60_default = dds ? 1 : 0;
-  g_interp_on.store(interp_default(a.lever, g_menu.set.fps60, dds));
+  g_opt.audio_hw = a.audio_hw == -1 ? int(boundary::kAudioHighWater) : a.audio_hw;
+  g_opt.audio_follows_interp = a.audio_hw == -1 && a.vulkan && !dds;
+  set_interp(interp_default(a.lever, g_menu.set.fps60, dds));
   // The game, not the synthetic program, has the hooks offered for the menu (guest --interp-offer).
   g_opt.interp_offer = !(g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_interp_offered.store(g_opt.interp_offer);

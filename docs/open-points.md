@@ -32,6 +32,9 @@ refer to the [measurement history](open-points-history.md).
 - **RG DS Vulkan at 2×.** Extend the [78-second sword test](open-points-history.md#26-android-vulkan)
   to longer gameplay. Investigate the audio underrun, compare upper-screen
   differences with GLES and test Vulkan savestates.
+- **RG DS Vulkan at 60 FPS.** The maintainer confirmed the [lightning audio fix](architecture/07-audio.md#lightning-on-the-rg-ds).
+  Check sound timing against button presses and switching back to 30 FPS
+  in the menu on the handheld.
 - **RG DDS Vulkan at 3×.** Measure warm launch time and sustained frame rate
   with sound in demanding scenes. The [live samples](open-points-history.md#26-android-vulkan)
   cover less than 20 seconds each.

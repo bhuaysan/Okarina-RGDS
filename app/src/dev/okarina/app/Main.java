@@ -36,7 +36,7 @@
 //            2: the same with glFinish before each read-back and before the swaps (default 0)
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (round 104, app/jni/audio.cpp); 0: no sound, the guest unpaced as before (default 1)
-//   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
+//   audiohw  audio ring target in 4.9 ms blocks, 1-32 (RG DS Vulkan at 60 FPS: 16, otherwise 8)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (round 105; 0 never; default 5000)
 //   counter  1: R3's counter of new pictures a second (round 150, app/jni/counter.h) is shown from
@@ -1280,7 +1280,7 @@ public final class Main extends Activity {
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
-              cfg.get("audio"), i.getIntExtra("audiohw", 8),
+              cfg.get("audio"), i.getIntExtra("audiohw", -1),
               image,
               romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),

@@ -283,6 +283,41 @@ The app's sound output is one AAudio output stream (`app/jni/audio.cpp`):
 The RG DS's mixer runs at 48000 Hz with 960-frame bursts (20 ms). It has no fast mixer, so AAudio
 takes its normal path. The total output latency was not measured.
 
+### Lightning on the RG DS
+
+At 60 FPS the guest can draw an extra picture between game steps. During
+Ganondorf's lightning the extra work can delay the next DSP writes until
+AAudio runs out of samples. With Vulkan on the RG DS, selecting 60 FPS now
+raises the audio target from 8 to 16 blocks. This gives the ring up to
+39.1 ms more queued sound and enables the [reserve check](09-performance.md#sound-during-the-lightning-at-60-pictures-on-the-plus).
+At ten blocks or fewer the guest skips the extra picture. The game's own
+steps and the sample rate stay the same.
+
+Selecting 30 FPS restores the eight-block target after the menu refill.
+An explicit `--ei audiohw` fixes the target across menu changes. GLES and
+the RG DDS keep their existing defaults.
+
+On 2026-12-25 the RG DS replayed `20261221-014917-dev60-played` from boot
+once per target with fresh copies of the same save, Vulkan 2× and
+`--ei lever 1048 --ei profile 1 --ei warmup 145 --ei measure 105`.
+The first run used `--ei audiohw 8`, the second the new default.
+Both windows covered all four attacks and recovery. The second launch
+restored the Vulkan driver cache. Preparation finished before warm-up.
+
+| 105 s window | 8 blocks | 16 blocks |
+| --- | ---: | ---: |
+| Guest frames | 8704–14833 | 8710–15010 |
+| Callbacks short of sound | 838 | 0 |
+| Silent output frames at 48 kHz | 137830 (2871 ms) | 0 |
+| AAudio xruns | 0 | 0 |
+| New upper pictures per second | 58.3 | 57.4 |
+
+The one-second log windows overlapping the four attacks starting at guest
+frames 9775, 11375, 12445 and 14035 accounted for 723, 766, 666 and 717 ms
+of silence with eight blocks. With 16 blocks the guest reported 126 steps
+limited by audio alone over the full run. One short callback (790 missing
+output frames) remained in the first ten seconds of warm-up.
+
 ### On the RG DS Plus
 
 On the RG DS Plus the sink is a thread of its own that writes to an ALSA playback PCM

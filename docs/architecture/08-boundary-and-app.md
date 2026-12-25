@@ -191,7 +191,9 @@ The audio ring is 32 entries. Each entry is one audio frame: 160 stereo samples 
 bytes. The guest process writes an audio frame at each idle where the DSP runs (see
 [Sound](07-audio.md)). The app's AAudio callback reads the ring and resamples it from 32728 Hz.
 
-The guest process waits while 8 audio frames are unread (`kAudioHighWater`, 39.1 ms of sound).
+The guest process waits when the unread count reaches the app's target. Android
+normally uses 8 audio frames (`kAudioHighWater`, 39.1 ms of sound). On the RG DS,
+[Vulkan at 60 FPS](07-audio.md#lightning-on-the-rg-ds) uses 16.
 The callback of the app process never waits, so the device's sound clock paces the guest
 process. This is how real time enters the port. The virtual clock of the game moves with the game's
 calls, and the audio ring holds the guest process back to the speed of the speaker. If

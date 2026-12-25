@@ -897,8 +897,9 @@ With the Plus's normal target of 16 blocks, `interp_begin` now leaves out the ex
 ten or fewer remain during playback. Ten blocks of 160 stereo samples at 32728 Hz give about
 49 ms to recover. The same eight clear steps as for the frame queue allow the extra picture
 back. This changes neither buffer size nor the game's clock. The check is off without an
-audio consumer, while the DSP sleeps, at Android's target of eight and during the temporary
-refill to 32. For A/B these runs used bit 13 to disable the check (`--lever 9272` versus
+audio consumer, while the DSP sleeps, at a target of eight and during the temporary
+refill to 32. [RG DS Vulkan at 60 FPS](07-audio.md#lightning-on-the-rg-ds) also uses
+the 16-block target. For A/B these runs used bit 13 to disable the check (`--lever 9272` versus
 `1080`). To repeat that comparison after the change below, use `9272` versus `17464`.
 
 Measured on `243273c` with the display clock reset on a new guest, a Clang player build,

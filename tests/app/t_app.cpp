@@ -418,6 +418,7 @@ struct Args {
   const char* image = "frames";
   int frames = 5;
   int audio = 1;
+  int audio_hw = -1, vulkan = 0;
   const char* fault = "";
   int quiet = 5000;
   int depthcheck = 0;
@@ -450,10 +451,10 @@ jlong start(const Args& a) {
   g_run = Java_dev_okarina_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
-      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
+      100, a.depthcheck, a.profile, a.audio, a.audio_hw, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
       a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language),
-      0, a.stop_frame, a.pica_stop_frame);
+      a.vulkan, a.stop_frame, a.pica_stop_frame);
   return g_run;
 }
 
@@ -1222,6 +1223,7 @@ int main(int argc, char** argv) {
     printf("skip-rules: %d cases\n", n);
   } else if (strcmp(g_case, "wake-ring") == 0) {
     Args a;
+    a.vulkan = 1;
     a.image = "sound";
     a.frames = 1000;
     a.quiet = 3000;
@@ -1295,6 +1297,24 @@ int main(int argc, char** argv) {
       check(high_water() == 8, "the app's mark did not come back after the wake");
       check(fake::log_lines("AUDIO after the pause: the stream starts") == starts,
             "the stream started twice for one fill");
+    }
+    // A menu pause fills to 32, then returns to the newly selected rate's target.
+    for (unsigned target : {16u, 8u}) {
+      const int from = fake::log_count();
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(1));
+      Java_dev_okarina_app_Input_menu(&g_env, nullptr, jboolean(0));
+      check(fake::log_wait("MENU opened", 2000, from) != nullptr, "no picture rate menu");
+      for (int i = 0; i < menu::kFps60; ++i) {
+        pad(0x80);
+        pad(0);
+      }
+      pad(1);  // toggle the rate
+      pad(0);
+      pad(2);  // close
+      pad(0);
+      check(fake::log_wait("AUDIO after the pause: back to normal", 5000, from) != nullptr,
+            "menu refill did not end");
+      check(high_water() == target, "menu restored the previous picture rate's audio target");
     }
     g_playing = false;  // before stop(): the fake refuses a pull from a closed stream
     pthread_join(t, nullptr);
@@ -1929,7 +1949,7 @@ int main(int argc, char** argv) {
     const char* text = slurp(log);
     check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "defaults") == 0) {
-    // ROADMAP D46: without --ei native and --ei lever (Main.java passes -1) the app runs 2x with
+    // Without --ei native and --ei lever (Main.java passes -1) the app runs 2x with
     // the top on the whole panel; a value given replaces its default whole.
     check(resolve_native(-1) == 2 && resolve_lever(-1) == 24, "the defaults are not native 2 and lever 24");
     check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
@@ -1989,6 +2009,22 @@ int main(int argc, char** argv) {
     stop();
     check(strstr(slurp(log), "fake guest: lever") == nullptr, "the synthetic default run passes --lever");
     targets::native_screens = targets::twice_screens = false;
+    // Test the target passed to the guest before playback, independent of the GPU.
+    auto audio_mark = [](int vk, int lever, int override_hw, unsigned expected) {
+      Args run;
+      run.vulkan = vk;
+      run.lever = lever;
+      run.audio_hw = override_hw;
+      const int first = fake::log_count();
+      start(run);
+      check(fake::log_wait("END ok", 5000, first) != nullptr, "audio target run failed");
+      check(high_water() == expected, "wrong audio target for the selected picture rate");
+      stop();
+    };
+    audio_mark(1, 0, -1, 8);
+    audio_mark(1, 1024, -1, 16);
+    audio_mark(1, 1024, 8, 8);
+    audio_mark(0, 1024, -1, 8);
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
     // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;
