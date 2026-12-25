@@ -100,6 +100,17 @@ in `build/android-shaderc/`. It then invokes Clang directly and links the app
 against the Android Vulkan loader. The first build takes longer. The developer APK
 and game template share the shaderc build.
 
+### Standalone Android launcher
+
+Run `sh app/build.sh --launcher --version-code 1 build/android-launcher`.
+The test APK at `build/android-launcher/Okarina.apk` uses the local SDK debug
+certificate. It has its own package, `dev.okarina.launcher`, and uses the
+player build with both guests. For distribution, sign the unsigned
+`build/android-launcher/aligned.apk` with a stable release key, verify the
+signature and alignment, and name the result `Okarina.apk`. Increment the
+version code for each release. An installation signed with the test key
+needs to be removed before switching to a different signing key.
+
 ### Signing the Android builder
 
 The default `builder-apk/build.sh` command builds a release. Its certificate must
@@ -136,8 +147,7 @@ v0.0.2 APKs and the dedicated v0.0.3 release signer.
 | v0.0.2 | `3d7c49b6081c4d1f8e2365e8940c534857c684370ac626826dadbf70218680c2` |
 | v0.0.3 onward | `5183a6c0ceb86cf6d8088e216490b1fd1a76253749daa95110ef8bc8cb100ad5` |
 
-The previous keys differ from the new signer. Follow the [one-time reinstall
-instructions](../README.md#upgrading-from-builder-v001-or-v002) when migrating.
+Android requires a reinstall when the signing certificate changes.
 For future releases, test `adb install -r` over the previous release on a test
 device and verify the original install time and data directory are preserved.
 

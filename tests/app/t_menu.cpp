@@ -76,6 +76,30 @@ int main(int argc, char** argv) {
     EXPECT(press(s, kKeyRight) == kRedraw && s.slot == 4);
     EXPECT(press(s, kKeyAccept) == kLoad && s.slot == 4);
   }
+  {  // Standalone Android keeps the view and counter together with the other menu settings.
+    State s = opened();
+    s.sel = kRender;
+    s.standalone = true;
+    s.sizes = false;
+    s.set.view = android_view(s.set.view, false);
+    EXPECT(s.set.view == 0 && kAndroidViews[0].full && kAndroidViews[0].resolution == 2);
+    s.set.counter = s.set.fps60 = 1;
+    for (int i = 0; i < kAndroidViewsCount; ++i) {
+      EXPECT(s.set.view == i);
+      EXPECT(kAndroidViews[i].resolution == 2 - i % 3 && kAndroidViews[i].full == (i < 3));
+      Settings saved;
+      char text[160];
+      format(s.set, text, sizeof text);
+      parse(text, &saved);
+      EXPECT(saved.view == i && saved.fps60 == 1 && saved.counter == 1);
+      EXPECT(press(s, kKeyRight) == kSetting);
+    }
+    EXPECT(s.set.view == 0 && press(s, kKeyLeft) == kSetting && s.set.view == 5);
+    s.dds = true;
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.view == 3);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.view == 5);
+    EXPECT(android_view(-1, true) == 3 && android_view(99, false) == 0);
+  }
   {  // the settings: each change is told as kSetting; the ranges hold
     State s = opened();
     s.sel = kRender;

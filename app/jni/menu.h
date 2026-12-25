@@ -59,6 +59,22 @@ constexpr Render kRenderList[kRenders] = {
     {"1024x768", 1, {0, 0, 0, 0}, true},
 };
 
+// Standalone Android uses the same row for resolution and top-screen shape.
+// The RG DDS has a 5:3 panel, so only the resolution changes there.
+struct AndroidView {
+  const char* name;
+  int resolution;
+  bool full;
+};
+constexpr AndroidView kAndroidViews[] = {
+    {"2x 4:3", 2, true}, {"Panel 4:3", 1, true}, {"1x 4:3", 0, true},
+    {"2x 5:3", 2, false}, {"Panel 5:3", 1, false}, {"1x 5:3", 0, false}};
+constexpr int kAndroidViewsCount = sizeof kAndroidViews / sizeof *kAndroidViews;
+inline int android_view(int index, bool dds) {
+  if (index < 0 || index >= kAndroidViewsCount) index = 0;
+  return dds ? 3 + index % 3 : index;
+}
+
 // The game's language: cfg:u's language byte (runtime/guest/title.cpp: 1 EN, 2 FR, 3 DE, 4 IT,
 // 5 ES), 0 Auto - what the platform passes (Android: the builder's choice, else the device's
 // language; okarina-linux: none, the game's default, English). The game asks once, at its start,
@@ -101,6 +117,7 @@ inline int region_of_title(const char* line) {
 
 // The settings the menu keeps from one start to the next, in <files>/settings.txt.
 struct Settings {
+  int view = -1;       // standalone Android only, index into kAndroidViews
   int render = 0;      // index into kRenderList
   int counter = 0;     // the counter of new pictures a second shown
   int dead_zone = 10;  // the stick's dead zone in percent of its range (input.h): 0..30 by 5
@@ -125,6 +142,7 @@ inline void parse(const char* text, Settings* s) {
     int v = 0;
     if (sscanf(p, "%15[a-z_]=%d", name, &v) == 2) {
       if (strcmp(name, "render") == 0 && v >= 0 && v < kRenders) s->render = v;
+      else if (strcmp(name, "view") == 0 && v >= 0 && v < kAndroidViewsCount) s->view = v;
       else if (strcmp(name, "counter") == 0 && (v == 0 || v == 1)) s->counter = v;
       else if (strcmp(name, "dead_zone") == 0 && v >= 0 && v <= kDeadZoneMax && v % kDeadZoneStep == 0)
         s->dead_zone = v;
@@ -143,8 +161,12 @@ inline void format(const Settings& s, char* out, size_t size) {
   const int n = snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\nl_two=%d\nr_two=%d\n"
                          "pad_left=%d\npad_right=%d\n", s.render, s.counter, s.dead_zone, s.language,
                          s.trigger[0], s.trigger[1], s.boots[0], s.boots[1]);
-  if (s.fps60 >= 0 && n > 0 && size_t(n) < size)
-    snprintf(out + n, size - size_t(n), "fps=%d\n", s.fps60 == 1 ? 60 : 30);
+  if (n <= 0 || size_t(n) >= size) return;
+  if (s.view >= 0) snprintf(out + n, size - size_t(n), "view=%d\n", s.view);
+  if (s.fps60 >= 0) {
+    const size_t used = strlen(out);
+    snprintf(out + used, size - used, "fps=%d\n", s.fps60 == 1 ? 60 : 30);
+  }
 }
 // False when the file is not there or cannot be read; *s is then the defaults.
 inline bool load(const char* path, Settings* s) {
@@ -176,6 +198,7 @@ struct State {
   int control = kL2;  // the controls' page's choice
   int slot = 1;  // 1..kSlots
   Settings set;
+  bool standalone = false, dds = false;
   bool sizes = true;     // the platform takes Settings::render at its start (Android: the APK's own)
   bool confirm = false;  // "Quit game" was chosen once: the next A ends the run
   int region = -1;       // the game's cfg region (languages()); -1 until the guest's title line
@@ -296,6 +319,10 @@ inline Action key(State& s, Key k) {
           s.slot = (s.slot - 1 + kSlots + d) % kSlots + 1;
           return kRedraw;
         case kRender:
+          if (s.standalone) {
+            s.set.view = android_view((s.set.view + kAndroidViewsCount + d) % kAndroidViewsCount, s.dds);
+            return kSetting;
+          }
           if (!s.sizes) return kNone;
           s.set.render = (s.set.render + kRenders + d) % kRenders;
           return kSetting;
@@ -421,7 +448,8 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       break;
     }
     case kRender:
-      if (!s.sizes) snprintf(out, size, "not available");
+      if (s.standalone) snprintf(out, size, "< %s >", kAndroidViews[s.set.view].name);
+      else if (!s.sizes) snprintf(out, size, "not available");
       else snprintf(out, size, "< %s >", kRenderList[s.set.render].name);
       break;
     case kCounter: snprintf(out, size, "< %s >", s.set.counter ? "on" : "off"); break;
@@ -473,6 +501,7 @@ inline const char* hint(const State& s, const View& v) {
     case kLoadState: return "A or a second tap: load this slot";
     case kSaveState: return "A or a second tap: save in this slot";
     case kRender:
+      if (s.standalone) return "Applies at the next start.";
       if (!s.sizes) return "Set in this build's own settings.";
       if (s.set.render != v.render_now)
         return kRenderList[s.set.render].costs ? "At the next start. Can cost speed."

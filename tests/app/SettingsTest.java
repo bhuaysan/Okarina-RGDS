@@ -33,6 +33,13 @@ public final class SettingsTest {
     }
 
     public static void main(String[] args) throws Exception {
+        Settings player = Settings.launcher(new int[]{2, 1, 0});
+        check(player.forStart("native") == 2 && player.forStart("lever") == 24
+                && player.get("gyro") == 1 && player.get("gyrosens") == 100
+                && player.get("gyroinvert") == 0, "standalone 2x, full panel and gyro");
+        player = Settings.launcher(new int[]{1, 0, 1});
+        check(player.forStart("native") == 1 && player.forStart("lever") == 0
+                && player.get("counter") == 1 && player.get("gyro") == 1, "in-game choices");
         // No extras, no file: today's constants (-1: the native side decides).
         Settings d = Settings.resolve(null, null);
         check(d.get("native") == -1 && d.get("lever") == -1 && d.get("audio") == 1

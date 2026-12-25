@@ -2,7 +2,8 @@
 # The BananaOS release: build/linux-release/Okarina.sh - one file the
 # player copies into /data/roms/3ds - and README.txt beside it (the release text; the same file is
 # inside). Okarina.sh is tools/linux/banana/Okarina.sh with FILES, VERSION, SUM and SKIP filled in and a
-# gzip'd tar appended holding okarina-linux, okarina-import, libguest.so (the NDK guest,
+# separately checked display in the header. The appended gzip archive holds
+# okarina-linux, okarina-import, libguest.so (the NDK guest,
 # build/guest/guest), run.sh, pick.sh, install.sh, README.txt, LICENSE, THIRD-PARTY.txt and
 # VERSION, plus the Vulkan files listed below when enabled.
 # No game data. Each binary is checked for its kind and only
@@ -55,6 +56,7 @@ need() {  # need FILE KIND
 scripts="run.sh pick.sh install.sh README.txt"
 need "$bin/okarina-linux" aarch64
 need "$bin/okarina-import" aarch64
+need "$bin/okarina-ui" aarch64
 need "$guest" arm32
 for f in $scripts Okarina.sh; do
   need "$here/tools/linux/banana/$f" text
@@ -93,16 +95,27 @@ fi
 chmod 755 "$st/okarina-linux" "$st/okarina-import" "$st/libguest.so" "$st/run.sh" "$st/pick.sh" "$st/install.sh"
 chmod 644 "$st/README.txt" "$st/LICENSE" "$st/THIRD-PARTY.txt"
 name=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
-hash=$(cd "$st" && sha256sum $files | sha256sum | cut -c 1-12)
+# A launcher-only change also needs to reach play.sh install. Hash the
+# inputs without their host paths so identical builds stay reproducible.
+hash=$({
+  sha256sum <"$here/tools/linux/banana/Okarina.sh"
+  sha256sum <"$bin/okarina-ui"
+  (cd "$st" && sha256sum $files)
+} | sha256sum | cut -c 1-12)
 version="$name $hash"
 printf '%s\n' "$version" >"$st/VERSION"
 chmod 644 "$st/VERSION"
 tar -C "$st" --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - $files VERSION |
   gzip -n -9 >"$out/payload.tgz"
-python3 -I - "$here/tools/linux/banana/Okarina.sh" "$out/payload.tgz" "$out/Okarina.sh" "$version" "$files" <<'PYEOF'
-import hashlib, sys
-head, payload, dest, version, files = sys.argv[1:]
+python3 -I - "$here/tools/linux/banana/Okarina.sh" "$out/payload.tgz" "$out/Okarina.sh" "$version" "$files" "$bin/okarina-ui" "$st" <<'PYEOF'
+import base64, gzip, hashlib, sys, os
+head, payload, dest, version, files, ui, stage = sys.argv[1:]
 h = open(head, encoding="utf-8").read()
+display = open(ui, "rb").read()
+h = h.replace("@DISPLAY@", base64.b64encode(gzip.compress(display, mtime=0)).decode())
+h = h.replace("@DISPLAY_SUM@", hashlib.sha256(display).hexdigest())
+size = sum(os.stat(os.path.join(stage, f)).st_size for f in files.split())
+h = h.replace("@MIB@", str((size + 1048575) // 1048576))
 p = open(payload, "rb").read()
 h = h.replace("@FILES@", files)
 for k in ("@VERSION@", "@SUM@", "@SKIP@"):

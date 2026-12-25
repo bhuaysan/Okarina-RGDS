@@ -7,6 +7,9 @@
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
 #        sh app/build.sh --template [--version-code N] <out-dir>
+#        sh app/build.sh --launcher [--version-code N] <out-dir>
+# The standalone player imports a card directly. Okarina.apk uses the local
+# debug certificate for testing. Sign aligned.apk separately for distribution.
 # The template for the APK builder and the release shell (docs/builder.md): package dev.okarina.game,
 # not debuggable, without the synthetic program,
 # unsigned and zipaligned, with assets/template.json. The builder adds assets/game/ and
@@ -17,7 +20,9 @@
 set -eu
 TEMPLATE=0
 TEMPLATE_VERSION_CODE=1
-if [ "${1:-}" = --template ]; then
+LAUNCHER=0
+if [ "${1:-}" = --launcher ]; then LAUNCHER=1; fi
+if [ "${1:-}" = --template ] || [ "$LAUNCHER" = 1 ]; then
   TEMPLATE=1
   shift
   if [ "${1:-}" = --version-code ]; then
@@ -28,14 +33,15 @@ if [ "${1:-}" = --template ]; then
     esac
   fi
 fi
-OUT=${1:?usage: app/build.sh [--template [--version-code N]] <out-dir>}
+OUT=${1:?usage: app/build.sh [--template|--launcher [--version-code N]] <out-dir>}
 # Nothing after the out-dir: a --version-code there would be dropped and the build still pass.
-[ $# -eq 1 ] || { echo "usage: app/build.sh [--template [--version-code N]] <out-dir> (nothing after it)"; exit 2; }
+[ $# -eq 1 ] || { echo "usage: app/build.sh [--template|--launcher [--version-code N]] <out-dir> (nothing after it)"; exit 2; }
 # The template's format (assets/template.json "template": what the builder may expect inside) and
 # its version code; the builder refuses a template whose number it does not know. Format 3: the
 # template may come signed as the release shell (builder/oot3d_builder/apk.py).
 TEMPLATE_FORMAT=3
 TEMPLATE_PACKAGE=dev.okarina.game
+if [ "$LAUNCHER" = 1 ]; then TEMPLATE_PACKAGE=dev.okarina.launcher; fi
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -70,6 +76,7 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # turn it off; the developer build keeps the hard STOP, as every host tool does.
 MODE=
 [ "$TEMPLATE" -eq 1 ] && MODE=-DOOT3D_PLAYER_MODE=1
+[ "$LAUNCHER" = 1 ] && MODE="$MODE -DOKARINA_LAUNCHER"
 # Both guests publish the same draw stream. Only the arm64 app needs Vulkan.
 VK=tools/linux/vulkan
 VKFLAGS="-DBOSS_GAME -DBOSS_REPLAY -DPLUS_VULKAN -DVK_USE_PLATFORM_ANDROID_KHR
@@ -87,8 +94,8 @@ sh tools/compile.sh "$BIN/clang" --target=aarch64-linux-android34 -O2 -g1 -fPIC 
 ndk_link "$BIN/aarch64-linux-android34-clang++" "$OUT/liboot3d.unstripped.so" \
   "-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti
    -I runtime/pica -I runtime/pica/replay -I romtool/src -DROMTOOL_NO_MAIN $MODE $VKFLAGS" \
-  "-shared -Wl,--no-undefined -landroid -llog -lEGL -lGLESv3 -laaudio -lvulkan -static-libstdc++" \
-  app/jni/vulkan_android.cpp "$VK/replay-native.cpp" "$VK/play-shader.cpp" "$VK/live-catalog.cpp" \
+  "-shared -Wl,--no-undefined -landroid -ljnigraphics -llog -lEGL -lGLESv3 -laaudio -lvulkan -static-libstdc++" \
+  app/jni/launcher.cpp app/jni/vulkan_android.cpp "$VK/replay-native.cpp" "$VK/play-shader.cpp" "$VK/live-catalog.cpp" \
   app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
   app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA \
   "$OUT/vulkan.o" "$SHADERC/lib/c++_static/arm64-v8a/libshaderc.a"
@@ -105,7 +112,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.okarina.app.Main, which the native library's
   # symbols name), and no debuggable flag. Only Main is a launcher entry (the
-  # builder and the game); SettingsScreen stays exported and is opened from the builder.
+  # builder and the game); only the builder template exports SettingsScreen.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.okarina.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
@@ -120,11 +127,16 @@ if [ "$TEMPLATE" -eq 1 ]; then
             </intent-filter>\
         </activity>|' \
       app/AndroidManifest.xml >"$MANIFEST"
+  if [ "$LAUNCHER" = 1 ]; then
+    sed -i -e 's/android:label="Okarina RGDS"/android:label="Okarina"/' \
+           -e 's/android:versionName="[^"]*"/android:versionName="0.0.4"/' \
+           -e '/<activity android:name="dev.okarina.app.SettingsScreen"/,/\/>/d' "$MANIFEST"
+  fi
   grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
     grep -q 'android:name="dev.okarina.app.Main"' "$MANIFEST" &&
     grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" &&
     [ "$(grep -c 'android.intent.category.LAUNCHER' "$MANIFEST")" -eq 1 ] &&
-    grep -q 'android:name="dev.okarina.app.SettingsScreen"' "$MANIFEST" ||
+    [ "$(grep -c 'android:name="dev.okarina.app.SettingsScreen"' "$MANIFEST")" -eq "$((1 - LAUNCHER))" ] ||
     { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
 fi
 if [ "$TEMPLATE" -eq 1 ]; then
@@ -147,7 +159,7 @@ else
   "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
 fi
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
-  app/src/dev/okarina/app/Main.java app/src/dev/okarina/app/Input.java \
+  app/src/dev/okarina/app/GameStore.java app/src/dev/okarina/app/Launcher.java app/src/dev/okarina/app/Main.java app/src/dev/okarina/app/Input.java \
   app/src/dev/okarina/app/Settings.java app/src/dev/okarina/app/Volume.java \
   app/src/dev/okarina/app/GameImport.java app/src/dev/okarina/app/SettingsScreen.java \
   app/src/dev/okarina/app/SettingsText.java app/src/dev/okarina/app/Look.java \
@@ -163,7 +175,7 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 sh tools/package-licenses.sh android "$OUT/apk/assets/licenses"
 mkdir -p "$OUT/apk/assets/ui"
 cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
-if [ "$TEMPLATE" -eq 1 ]; then
+if [ "$TEMPLATE" -eq 1 ] && [ "$LAUNCHER" = 0 ]; then
   ICON=$(unzip -Z1 "$OUT/base.apk" | grep -x 'res/mipmap-mdpi[^/]*/ic_launcher.png') ||
     { echo "APP TEMPLATE: FAIL no launcher icon in the linked resources"; exit 1; }
   printf '{"template": %s, "package": "%s", "versionCode": %s, "icon": "%s"}\n' "$TEMPLATE_FORMAT" \
@@ -178,6 +190,8 @@ fi
 (cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib assets)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
+NAME=oot3d
+if [ "$LAUNCHER" = 1 ]; then NAME=Okarina; fi
 KS=$HOME/.android/debug.keystore
 if [ ! -f "$KS" ]; then
   mkdir -p "$HOME/.android"
@@ -185,6 +199,6 @@ if [ ! -f "$KS" ]; then
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT/oot3d.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify "$OUT/oot3d.apk"
-echo "APP BUILD: PASS $OUT/oot3d.apk"
+  --out "$OUT/$NAME.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify "$OUT/$NAME.apk"
+echo "APP BUILD: PASS $OUT/$NAME.apk"

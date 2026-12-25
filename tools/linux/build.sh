@@ -58,6 +58,12 @@ done | xargs -P "$JOBS" -I{} sh -c "
     -DOOT3D_PLAYER_MODE=1 -c {} -o \$o"
 g++ -o /out/okarina-linux /tmp/o/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined \
   -lEGL -lGLESv2 -lgbm -ldrm -lasound -lpthread -lm
+# A standalone installer display also works with a missing or damaged payload.
+g++ -std=c++20 -Os -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -s -static-libstdc++ -static-libgcc \
+  -I app/jni -I app/linux -I /usr/include/libdrm -o /out/okarina-ui \
+  app/linux/launcher_ui.cpp app/linux/message.cpp app/linux/message_show.cpp app/linux/text.cpp \
+  app/linux/kms.cpp app/linux/drm_ops.cpp app/linux/evdev.cpp -lgbm -ldrm
 # The program'"'"'s mode, by the line only that mode'"'"'s code logs at a run'"'"'s start (app.cpp).
 grep -q "player mode: a draw the renderer cannot make is left out" /out/okarina-linux ||
   { echo "build-linux: okarina-linux is not the player'"'"'s mode" >&2; exit 1; }

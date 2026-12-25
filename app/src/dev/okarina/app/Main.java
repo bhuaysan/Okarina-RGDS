@@ -1,22 +1,21 @@
-// The app (round 078-c, PLAN.md §4.5; Java as spikes S8, S11 and S13 built it, not Kotlin: the
-// APK is built without Gradle, docs/reviews/178). One activity on display 0 and a Presentation on
+// Built without Gradle (app/build.sh). One activity on display 0 and a Presentation on
 // the presentation display (display 2 on the RG DS, docs/spikes/S13-display2-surface-touch.md)
 // each hold a SurfaceView; topOnPresentation() says which of them shows the 3DS top screen. Once
 // both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
 // renders its frames.
-// Defaults from the APK (ROADMAP item 138, docs/builder.md): assets/settings.properties, when
+// Defaults from the APK (item 138, docs/builder.md): assets/settings.properties, when
 // present, gives the defaults of the extras native, lever, audio, gyro, gyrosens, gyroinvert,
 // counter and lang below (Settings.java: extra > file > the constant named here; a bad value is refused by
 // name, the run does not start). With assets/game/code.elf and assets/game/romfs.bin, and no
 // `image` extra, the game is the one the APK carries: code.elf is unpacked once into files/
 // (game-code.elf) and the guest reads the RomFS in place from the installed APK, which must hold
 // romfs.bin STORED. That run has no frame limit unless a `frames` extra gives one.
-// The imported game (ROADMAP item 144, D51; docs/builder.md "The second way"): the template
+// The imported game (item 144, D51; docs/builder.md "The second way"): the template
 // dev.okarina.game without assets/game/ plays from files/game/ (romfs.bin, code.elf and the
 // stamp GameImport.stampFor), which the import screen on the lower panel makes from the player's
 // ROM in Okarina-RGDS/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
 // files/game/ > the import screen. The developer build dev.okarina.app never imports.
-// The shaders (ROADMAP item 141 slice 2): before the first run of a packaged or imported game in
+// The shaders (item 141 slice 2): before the first run of a packaged or imported game in
 // an activity, the program list made from its RomFS is linked into files/shader-cache on four
 // threads behind a screen in the import's look (app/jni/shaders.cpp; Shaders.java); a stamp there
 // (the build, GL_RENDERER, GL_VERSION) makes later starts skip it without a screen.
@@ -41,7 +40,7 @@
 //            (round 105; 0 never; default 5000)
 //   counter  1: R3's counter of new pictures a second (round 150, app/jni/counter.h) is shown from
 //            the start, also in a measured run (--ei measure, --ei profile, --es input), where R3
-//            otherwise cannot show it - for the counter's own cost row in docs/perf.md; any other
+//            otherwise cannot show it - for the counter's own cost row in docs/architecture/09-performance.md; any other
 //            value: hidden at the start, as always (the owner's H12; default 0)
 //   skip     which replayed frames are not presented (round 115, app/jni/app.cpp skip_present):
 //            0 newest (round 111: not while a newer one is ready), 4 only a frame whose screens
@@ -51,30 +50,30 @@
 //            run_nice, run_cores), bits: 0 the nice value they inherit (-10; a wake raises it
 //            for 3 s) and any core; 1 nice -16, the sink's AudioTrack thread's value; 2 the render
 //            thread alone on core 3, the guest on cores 0-2; 3 both (default PLACE)
-//   lever    the guest's experimental levers (ROADMAP D39, item 118), one bit each, passed on as
+//   lever    the guest's experimental levers (D39, item 118), one bit each, passed on as
 //            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing. A mask given
-//            is the whole mask and replaces the default (ROADMAP D46, D47): the default is 24 = 8
+//            is the whole mask and replaces the default (D46, D47): the default is 24 = 8
 //            (the top on the whole panel, item 111 (b)) + 16 (bit 4, the renderer's: the top's 2D
 //            draws back to 1:1, only with bit 8); --ei lever 8 is the stretched HUD, --ei lever 0
 //            the letterboxed top (default 24)
 //   vulkan   0 GLES, 1 Vulkan with preparation, 2 Vulkan without preparation.
 //            Packaged and imported USA Rev 1 games use Vulkan at 2x and DDS 3x.
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
-//            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
+//            1:1 (item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
-//            app/jni/blit.h); any other value, 0 included: 1x (default 2, ROADMAP D46: 2x with the
+//            app/jni/blit.h); any other value, 0 included: 1x (default 2, D46: 2x with the
 //            top on the whole panel; on the RG DDS 1 with lever 0, exactly 3x; --ei native 0
 //            --ei lever 0 is the picture before it)
-//   gyro     ROADMAP item 128: 1 aims by motion, the gyroscope's turn given to the game
+//   gyro     item 128: 1 aims by motion, the gyroscope's turn given to the game
 //            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
 //            run, by name (default 100, as the device turns)
 //   gyroinvert bit 0 turns yaw, bit 1 pitch the other way (default 0)
-//   stop_frame ROADMAP item 126: the guest's --stop-at-frame: at that frame the guest stops as at
+//   stop_frame item 126: the guest's --stop-at-frame: at that frame the guest stops as at
 //            a request the port has not implemented ("guest: STOP forced at frame N (test)"), to
 //            try the end screen and the end log in Okarina-RGDS/logs; in every build; 0 or less
 //            passes nothing (default 0)
-//   pica_stop_frame ROADMAP item 158: the renderer's test hook: the first draw at or after that
+//   pica_stop_frame item 158: the renderer's test hook: the first draw at or after that
 //            frame stops as one the renderer cannot draw - in a release build (the player's mode)
 //            it is left out, told once and the game plays on; in the developer build the run ends
 //            with "pica: STOP DRAWELEMENTS (0x22F) forced by the test hook ..."; 0 or less: none
@@ -87,16 +86,16 @@
 //            (default: none)
 //   save     the guest's --save-dir (default save); a new name gives a run without save files.
 //            A packaged game without this extra keeps its saves in shared storage instead,
-//            Okarina-RGDS/saves (ROADMAP item 140; sharedSaves() below)
+//            Okarina-RGDS/saves (item 140; sharedSaves() below)
 //   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
 //            are the player's). With a script the guest takes no input from the app.
 //   fault    a start-up failure to force on the device (round 105): session (no replay
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
-//   language ROADMAP item 145: the guest's --language, the language the game is asked for when
+//   language item 145: the guest's --language, the language the game is asked for when
 //            it has it (runtime/guest/title.h), e.g. de (default: settings' lang, 1-5 one
 //            the builder chose, 0 the system's, Locale.getDefault().getLanguage()). The in-game
 //            menu's choice (app/jni/menu.h, files/settings.txt) wins over both (app.cpp)
-//   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
+//   state    item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
 //            in `save` (default: none, the run starts from the beginning). A packaged game with
 //            its saves in shared storage keeps its states there too, Okarina-RGDS/states
@@ -197,12 +196,12 @@ public final class Main extends Activity {
 
     // Round 115: the skip rule by default (the "skip" extra; app/jni/app.cpp skip_present): 4,
     // only a frame whose screens changed is presented. Measured on the RG DS title
-    // (docs/reviews/202): it keeps the sound in real time (204.43 audio frames/s, 0.06 %
+    // (docs/architecture/07-audio.md): it keeps the sound in real time (204.43 audio frames/s, 0.06 %
     // silence) and shows 89 % of the new pictures exactly two refreshes after the one before,
     // against 83 % (rule 1) and 67 % (rule 0, round 111's).
     private static final int SKIP = 4;
     // Round 155: the threads' placement unless --ei place says otherwise (app.cpp Place): both
-    // levers. Measured on the RG DS (docs/perf.md round 155): late pictures -48 % over the sword
+    // levers. Measured on the RG DS (docs/architecture/09-performance.md round 155): late pictures -48 % over the sword
     // route and the village walk; either lever alone did not meet the round's keep rule.
     private static final int PLACE = 3;
 
@@ -223,7 +222,7 @@ public final class Main extends Activity {
                                      String apkRomfs, String sourceDir, String sharedSave,
                                      String gameRomfs, String language, int vulkan, int stopFrame,
                                      int picaStopFrame);
-    // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
+    // item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
     // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
     private static native String importGame(String rom, String outDir, long id);
@@ -231,14 +230,14 @@ public final class Main extends Activity {
     private static native long importTotal();
     private static native void importStop(long id);
     private static final AtomicLong IMPORT_IDS = new AtomicLong();
-    // ROADMAP item 141 slice 2 (app/jni/shaders.cpp, shader_prep.h): the program list linked into
+    // item 141 slice 2 (app/jni/shaders.cpp, shader_prep.h): the program list linked into
     // the shader cache before the run of a packaged or imported game, blocking (run on a thread
     // of its own); "<result>\n<why>" (Shaders.parse). The progress is the running prepare's phase
     // (Shaders.IDLE..DONE) and its programs done of all; shaderStop(id) stops prepare `id` and
     // any earlier one before its next link.
     private static native String shaderPrepare(String files, String romfs, String code,
                                                String pack, long id);
-    private static native int vulkanProgress();
+    private static native long vulkanProgress();
     private static native int shaderPhase();
     private static native int shaderDone();
     private static native int shaderTotal();
@@ -265,7 +264,7 @@ public final class Main extends Activity {
     // the sensors' axes do not turn with the picture.
     private static native void motionRotation(int rotation);
     private static final int NOTE_MS = 3000;
-    // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
+    // Round 138 (item 74): a system event for the game, written into the boundary's
     // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
     // SLEEP (2), boundary::kEventHome and kEventSleep.
     private static native void system(int event);
@@ -276,7 +275,7 @@ public final class Main extends Activity {
         return v != null ? v : otherwise;
     }
 
-    // ROADMAP item 138: the game the APK carries. The name of the unpacked code.elf in files/ (a
+    // item 138: the game the APK carries. The name of the unpacked code.elf in files/ (a
     // plain name, app.cpp plain_name) and its stamp.
     private static final String PACKED_IMAGE = "game-code.elf";
     private static final String PACKED_STAMP = "game-code.elf.stamp";
@@ -287,7 +286,7 @@ public final class Main extends Activity {
     }
 
     // assets/settings.properties (built: a built APK, the builder's choice), else
-    // files/settings.properties (the shell: the settings screen's, ROADMAP item 144 slice 4), else
+    // files/settings.properties (the shell: the settings screen's, item 144 slice 4), else
     // null.
     private Properties settingsFile(boolean built) throws IOException {
         final Properties p = new Properties();
@@ -299,7 +298,7 @@ public final class Main extends Activity {
         }
         // Only the shell: the developer build's runs take their values from extras and constants.
         final File own = new File(getFilesDir(), SettingsScreen.FILE);
-        if (!IMPORT_PACKAGE.equals(getPackageName()) || !own.isFile()) return null;
+        if ((launcher == null && !IMPORT_PACKAGE.equals(getPackageName())) || !own.isFile()) return null;
         try (InputStream in = new FileInputStream(own)) {
             p.load(in);
         }
@@ -307,11 +306,16 @@ public final class Main extends Activity {
     }
 
     // The settings of this start (Settings.forStart): the extras, and in a built APK the player's
-    // overrides over the builder's file (ROADMAP item 155 step 5, D58). Any package that carries
+    // overrides over the builder's file (item 155 step 5, D58). Any package that carries
     // assets/settings.properties reads its overrides, so dev.okarina.s36game (the builder's
     // development package) behaves as dev.okarina.game. A refused override file does not stop
     // the start (Settings.forStart says why not); one line here names it.
     private Settings settings(Intent i) throws IOException, Settings.Refused {
+        // The standalone app ignores the old settings screen, including files left by updates.
+        if (launcher != null) {
+            return Settings.launcher(Launcher.displaySettings(
+                    new File(getFilesDir(), "settings.txt").getPath(), Settings.rgDds(panelSize)));
+        }
         final boolean built = hasAsset("", SettingsScreen.FILE);
         final Properties file = settingsFile(built);
         final File own = new File(getFilesDir(), Settings.OVERRIDE_FILE);
@@ -384,7 +388,7 @@ public final class Main extends Activity {
         Log.i(TAG, "game: " + PACKED_IMAGE + " unpacked (" + now[0] + " bytes)");
     }
 
-    // ROADMAP item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of
+    // item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of
     // the shared storage, Okarina-RGDS/saves, which an uninstall keeps: a build signed with
     // another key (a lost key) installs only after an uninstall, and finds the saves again. On
     // API 30+ the app needs "all files access" (MANAGE_EXTERNAL_STORAGE), which the player grants
@@ -544,7 +548,10 @@ public final class Main extends Activity {
     }
     private static final String SHADER_PACK = "shader-cache.pack";
 
-    // ROADMAP item 144: only the template imports; the developer build keeps its extras.
+    // The standalone launcher and the game template import files. The developer build uses extras.
+    private Launcher launcher;
+    private GameStore store;
+    private boolean chosen;
     static final String IMPORT_PACKAGE = "dev.okarina.game";
     private static final String GAME_DIR = "game", GAME_STAMP = "stamp";
 
@@ -570,8 +577,8 @@ public final class Main extends Activity {
 
     // The stamp after import_romfs has synced and renamed both files: through stamp.tmp, synced,
     // renamed; only then does the import count.
-    private void writeStamp() throws IOException {
-        final File dir = gameDir(), elf = new File(dir, "code.elf");
+    private void writeStamp(File dir) throws IOException {
+        final File elf = new File(dir, "code.elf");
         final long[] e = sizeAndCrc(elf);
         final String text = GameImport.stampFor(new File(dir, "romfs.bin").length(), e[0], e[1]);
         final File tmp = new File(dir, GAME_STAMP + ".tmp");
@@ -734,7 +741,7 @@ public final class Main extends Activity {
         update();
     }
 
-    // Round 138 (ROADMAP item 74): leaving the app is also told to the game, as the 3DS tells an
+    // Round 138 (item 74): leaving the app is also told to the game, as the 3DS tells an
     // application: the screen going off (the power key, the shell closed) as SLEEP, everything
     // else (HOME, the recents list, another app on top) as HOME; the guest queues it with APT at
     // its next frame (runtime/hle/ipc_hid.cpp) and the game pauses and resumes itself as it does
@@ -758,6 +765,7 @@ public final class Main extends Activity {
             Log.i(TAG, "pause: event " + (asleep ? "SLEEP" : "HOME") + " for the game");
             system(asleep ? EVENT_SLEEP : EVENT_HOME);
         }
+        if (launcher != null) launcher.pause();
         resumed = false;
         update();
         super.onPause();
@@ -767,6 +775,11 @@ public final class Main extends Activity {
     // opened once by itself; a tap on the line opens it again.
     private void waitForStorage(boolean rom) {
         Log.i(TAG, "saves: waiting for all files access (" + SHARED_SAVES + ")");
+        if (launcher != null) {
+            launcher.storage(Settings.rgDds(panelSize), this::askStorage);
+            if (!askedStorage) askStorage();
+            return;
+        }
         endText.setText(rom ? GameImport.text("storage", de)
                 : "Your saves go to the folder " + SHARED_SAVES + ", which stays when the "
                   + "app is removed. Allow \"All files access\" for this app, then come "
@@ -792,7 +805,7 @@ public final class Main extends Activity {
         }
     }
 
-    // --- ROADMAP item 144: the import screen on the lower panel (touch and gamepad) ------------
+    // --- item 144: the import screen on the lower panel (touch and gamepad) ------------
     // In the device screens' look (Look.java, Ui.java; docs/builder.md "The look on the device"):
     // the stone, a header, one card with the title, what the state shows and its buttons below.
     private LinearLayout importView;   // over the lower panel while no game is there
@@ -819,6 +832,11 @@ public final class Main extends Activity {
             final long total = importTotal(), done = importDone();
             if (total > 0) {
                 final int permille = (int) (done * 1000 / total);
+                if (launcher != null) {
+                    launcher.progress(permille / 10);
+                    poll.postDelayed(this, 200);
+                    return;
+                }
                 importBar.setMax(1000);
                 importBar.setProgress(permille);
                 importPercent.setText(permille / 10 + " %");
@@ -901,9 +919,31 @@ public final class Main extends Activity {
         importDefault.requestFocus();
     }
 
+    boolean isResumedForLauncher() { return resumed; }
+
+    void scanAgain() {
+        importing = false;
+        launcher.hide();
+        update();
+    }
+
+    void cancelImport() {
+        if (importId != 0) importStop(importId);
+    }
+
+    void launchChoice(File rom) {
+        if (rom != null) {
+            startImport(rom);
+        } else {
+            chosen = true;
+            scanAgain();
+        }
+    }
+
     private void startImport(File rom) {
-        importScreen(GameImport.text("title", de), GameImport.importing(rom.getName(), de));
-        final File dir = gameDir();
+        if (launcher != null) launcher.progress(0);
+        else importScreen(GameImport.text("title", de), GameImport.importing(rom.getName(), de));
+        final File dir = launcher != null ? store.staging : gameDir();
         new File(dir, GAME_STAMP).delete();  // the files below do not count until it is back
         if (!dir.isDirectory() && !dir.mkdirs()) {
             importFinished(rom, "write\n0\ncannot make " + dir);
@@ -918,12 +958,14 @@ public final class Main extends Activity {
             importFinished(rom, "write\n0\n" + dir.getUsableSpace() + " bytes free");
             return;
         }
-        progressBox.setVisibility(View.VISIBLE);
-        importBar.setMax(1000);
-        importBar.setProgress(0);
-        importPercent.setText("0 %");  // until the total is known (the headers), not an empty line
-        importCount.setText(GameImport.text("headers", de));
-        importButton(GameImport.text("cancel", de), false, v -> importStop(importId)).requestFocus();
+        if (launcher == null) {
+            progressBox.setVisibility(View.VISIBLE);
+            importBar.setMax(1000);
+            importBar.setProgress(0);
+            importPercent.setText("0 %");  // until the total is known (the headers), not an empty line
+            importCount.setText(GameImport.text("headers", de));
+            importButton(GameImport.text("cancel", de), false, v -> importStop(importId)).requestFocus();
+        }
         final long id = IMPORT_IDS.incrementAndGet();
         importId = id;
         poll.postDelayed(importPoll, 200);
@@ -942,7 +984,8 @@ public final class Main extends Activity {
         final String[] r = GameImport.parse(result);
         if (r[0].equals("ok")) {
             try {
-                writeStamp();
+                writeStamp(launcher == null ? gameDir() : store.staging);
+                if (launcher != null) store.publish();
             } catch (IOException x) {
                 Log.e(TAG, "import: the stamp cannot be written: " + x.getMessage());
                 r[0] = "write";
@@ -951,6 +994,10 @@ public final class Main extends Activity {
         }
         if (!r[0].equals("ok")) {
             Log.i(TAG, "import: refused " + rom.getName() + ": " + r[0] + " " + r[2]);
+            if (launcher != null) {
+                launcher.refusal(r[0], getFilesDir().getUsableSpace());
+                return;
+            }
             final String[] words = GameImport.refusal(r[0], r[2], de);
             importScreen(GameImport.refusalTitle(r[0], de), "");
             alertBox.setVisibility(View.VISIBLE);
@@ -964,6 +1011,11 @@ public final class Main extends Activity {
             return;
         }
         Log.i(TAG, "import: done, " + rom.getName() + " may be deleted");
+        if (launcher != null) {
+            launcher.imported(rom);
+            launchChoice(null);
+            return;
+        }
         importScreen(GameImport.text("title", de), GameImport.done(rom.getName(), de));
         importDoneMark.setVisibility(View.VISIBLE);
         importDefault = importButton(GameImport.text("play", de), true, v -> {
@@ -1100,7 +1152,23 @@ public final class Main extends Activity {
     private int vulkan;
     private boolean preparingVulkan;
 
-    private void showVulkanProgress(int step) {
+    private void showVulkanProgress(long progress) {
+        int count = (int) (progress >>> 32);
+        int current = (int) (progress & 0x7fffffffL);
+        boolean pipelines = (progress & 0x80000000L) != 0;
+        if (launcher != null) {
+            if (progress >= 0) {
+                preparingVulkan = importing = true;
+                launcher.graphics(Settings.rgDds(panelSize), count == 0 ? 0 : pipelines ? 2 : 1,
+                                  current, count);
+            } else if (preparingVulkan) {
+                preparingVulkan = false;
+                launcher.finishGraphics(() -> importing = false);
+            }
+            return;
+        }
+        int step = progress < 0 ? -1 : count == 0 ? 0
+                : (pipelines ? 1000 : 0) + (int)(1000L * current / count);
         if (step < 0) {
             if (preparingVulkan) {
                 importing = preparingVulkan = false;
@@ -1130,7 +1198,11 @@ public final class Main extends Activity {
         @Override public void run() {
             if (shaderId == 0) return;
             final int phase = shaderPhase();
-            if (Shaders.screen(phase)) {
+            if (launcher != null && Shaders.screen(phase)) {
+                importing = true;
+                launcher.graphics(Settings.rgDds(panelSize), phase == Shaders.LINK ? 3 : 0,
+                        shaderDone(), shaderTotal());
+            } else if (Shaders.screen(phase)) {
                 if (!importing) {
                     importScreen(Shaders.text("title", de), Shaders.text(
                             shaderPack.isEmpty() ? "body" : "packed", de));
@@ -1169,6 +1241,14 @@ public final class Main extends Activity {
                            + (shown ? ", the screen was shown" : ", no screen") + "; "
                            + (android.os.SystemClock.elapsedRealtime() - t0)
                            + " ms to the run's start");
+                if (shown && launcher != null) {
+                    launcher.finishGraphics(() -> {
+                        importing = false;
+                        pendingLaunch = then;
+                        update();
+                    });
+                    return;
+                }
                 if (shown) {
                     importing = false;
                     importView.setVisibility(View.GONE);
@@ -1204,15 +1284,23 @@ public final class Main extends Activity {
                 if (romfs.isEmpty()) apkRomfs = packedRomfs();
                 packaged = true;
             } else if (image.isEmpty() && romfs.isEmpty()
-                       && IMPORT_PACKAGE.equals(getPackageName())) {
+                       && (launcher != null || IMPORT_PACKAGE.equals(getPackageName()))) {
                 // Item 144: the ROM is read from Okarina-RGDS/ and the saves go there, so the
                 // storage access comes first here too (item 140's wait).
                 if (!hasStorage()) {
                     waitForStorage(true);
                     return;
                 }
+                if (launcher != null && launcher.visible()) launcher.hide();
                 if (!settleFolder()) return;
+                if (store != null) store.recover();
                 gameRomfs = importedRomfs();
+                if (launcher != null && (!chosen || gameRomfs == null)) {
+                    answeredStorage();
+                    importing = true;
+                    launcher.open(romFolder(), gameRomfs != null, Settings.rgDds(panelSize));
+                    return;
+                }
                 if (gameRomfs == null) {
                     answeredStorage();
                     showImport();
@@ -1291,7 +1379,7 @@ public final class Main extends Activity {
               text(i, "language", Settings.languageCode(cfg.get("lang"),
                                                         Locale.getDefault().getLanguage())),
               vulkan, i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
-        poll.postDelayed(check, 1000);
+        poll.postDelayed(check, launcher != null && vulkan == 1 ? 100 : 1000);
     }
 
     @SuppressWarnings("deprecation")
@@ -1335,9 +1423,14 @@ public final class Main extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP));
         layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
-        // Item 144: the import screen, over the whole lower panel and taking its touches.
-        layout.addView(makeImportView(), new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (getPackageName().equals("dev.okarina.launcher")) {
+            store = new GameStore(getFilesDir());
+            launcher = new Launcher(this);
+            layout.addView(launcher.panel(this, onActivity));
+        } else {
+            layout.addView(makeImportView(), new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
         setContentView(layout);
         if (onActivity == 1) own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         if (Build.VERSION.SDK_INT >= 33) {
@@ -1369,7 +1462,14 @@ public final class Main extends Activity {
         SurfaceView other = new SurfaceView(presentation.getContext());
         other.getHolder().addCallback(new Holder(onPresentation));
         if (onPresentation == 1) other.setOnTouchListener(Input.TOUCH);
-        presentation.setContentView(other);
+        if (launcher == null) {
+            presentation.setContentView(other);
+        } else {
+            FrameLayout second = new FrameLayout(presentation.getContext());
+            second.addView(other);
+            second.addView(launcher.panel(presentation.getContext(), onPresentation));
+            presentation.setContentView(second);
+        }
         presentation.show();
         displayId[onPresentation] = ds[0].getDisplayId();
         Log.i(TAG, "presentation on display " + ds[0].getDisplayId() + "; top screen on display "
@@ -1421,6 +1521,7 @@ public final class Main extends Activity {
             if (s != 0) stepVolume(s, e.getDownTime());
             return true;
         }
+        if (launcher != null && launcher.visible()) return launcher.key(e) || super.dispatchKeyEvent(e);
         if (importing) return importKey(e) || super.dispatchKeyEvent(e);
         return Input.key(e) || super.dispatchKeyEvent(e);
     }
@@ -1530,6 +1631,7 @@ public final class Main extends Activity {
                 android.widget.Toast.makeText(getApplicationContext(), warning,
                         android.widget.Toast.LENGTH_LONG).show();
         }
+        if (presentation != null && launcher != null) launcher.hide();
         if (presentation != null) presentation.dismiss();
         if (volumeThread != null) volumeThread.quitSafely();
         super.onDestroy();

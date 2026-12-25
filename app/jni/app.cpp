@@ -4769,6 +4769,11 @@ uint64_t start(const Start& a) {
   menu_settings_path(settings, sizeof settings);
   g_menu = menu::State();
   menu::load(settings, &g_menu.set);
+#ifdef OKARINA_LAUNCHER
+  g_menu.standalone = true;
+  g_menu.dds = dds;
+  g_menu.set.view = menu::android_view(g_menu.set.view, dds);
+#endif
   g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
   g_menu.fps60_default = dds ? 1 : 0;
   g_opt.audio_hw = a.audio_hw == -1 ? int(boundary::kAudioHighWater) : a.audio_hw;

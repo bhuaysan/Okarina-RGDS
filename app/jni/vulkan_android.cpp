@@ -13,7 +13,7 @@ namespace {
 std::string cache, game, code;
 char key[65];
 bool prepare;
-std::atomic<int> progress{-1};
+std::atomic<jlong> progress{-1};
 }
 
 void boss::android_game(int scale, const char *files, const char *libs, const char *elf,
@@ -46,14 +46,15 @@ const char *play_option(const char *name) {
   return nullptr;
 }
 
-// Two phases of 1000 steps each. Keep the screen until the driver cache
-// has been saved and the render callback can actually start the guest.
+// Publish a consistent snapshot of the real counters for the blade and the
+// legacy percentage view. High word: total. Low word: pipeline flag and done.
+// -1 hides the overlay when the render callback can start the guest.
 extern "C" void play_progress(unsigned done, unsigned total, int stages) {
-  progress.store(!total ? 0 : (stages ? 0 : 1000) + int(1000 * done / total));
+  progress.store((jlong(total) << 32) | (stages ? 0 : 0x80000000u) | done);
 }
 
 void boss::android_ready() { progress.store(-1); }
 
-extern "C" JNIEXPORT jint JNICALL Java_dev_okarina_app_Main_vulkanProgress(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_vulkanProgress(JNIEnv*, jclass) {
   return progress.load();
 }

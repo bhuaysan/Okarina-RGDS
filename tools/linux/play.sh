@@ -8,7 +8,7 @@
 #                                              are unpacked as a player's start unpacks them, with
 #                                              no text on the panels and no key asked for
 #   sh tools/linux/play.sh install --menu      the same file started through the menu, as a
-#                                              player starts it; the panels then ask for A
+#                                              player starts it; press A on the device to install and play
 #   sh tools/linux/play.sh save <dir>          the device's save is kept (on the device under
 #                                              /data/okarina/save-backups/<time>/ and on the host
 #                                              under <out>/saves/<time>/), then <dir>'s save0N.bin
@@ -48,7 +48,7 @@
 # Nothing here stops the menu or a game. A game is started the way BananaOS's own apps start one:
 # the game's path written into /run/banana/launch, which the menu reads (its log then says
 # "launch ..." or "launch file: no game at ..."; seen on BananaOS 0.7.0, 2026-12-13). So a run
-# gets the shelf's clock profile, pick.sh and run.sh exactly as from the menu.
+# gets the shelf's clock profile, Okarina.sh and run.sh exactly as from the menu.
 #
 # PLUS=<ssh host> (default banana), PLAY_OUT=<dir> (default build/plus-runs; game data, never in
 # git), DUMP=<path on the device> (default: the one .cci or .3ds in /data/roms/3ds).
@@ -68,6 +68,15 @@ dev() {
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$PLUS" sh -s -- "$@" <<EOF
 O=$O; SHELF=$SHELF; DUMP='${DUMP:-}'
 dump() { if [ -n "\$DUMP" ]; then echo "\$DUMP"; else ls "\$SHELF"/*.cci "\$SHELF"/*.3ds 2>/dev/null | head -n 1; fi; }
+# Older packages still register the dump itself with BananaOS.
+launch_dump() {
+  d=\$1
+  if grep -q launch-once "\$SHELF/Okarina.sh"; then
+    printf "%s\n" "\$d" >"\$O/launch-once" || exit 1
+    d="\$SHELF/Okarina.sh"
+  fi
+  printf "%s\n" "\$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+}
 # The game's folder: the build okarina-import names for the dump, else the one folder with a code.elf.
 build() {
   d=\$(dump); b=
@@ -159,9 +168,7 @@ mv -f "$SHELF/Okarina.sh.part" "$SHELF/Okarina.sh" && sync
 if [ "$2" = --menu ]; then
   printf "%s\n" "$SHELF/Okarina.sh" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
 else
-  # OKARINA_SAY names the program that shows the text on the panels; with no such file nothing is
-  # shown and no key is asked for (Okarina.sh, say)
-  OKARINA_SAY=/data/okarina/.no-panels sh "$SHELF/Okarina.sh" >/dev/null 2>&1 || echo "play: Okarina.sh exited $?" >&2
+  bash "$SHELF/Okarina.sh" --install-only || exit 1
 fi
 ' "$sum" "${1:-}"
   [ "${1:-}" = --menu ] && echo "play: Okarina.sh is on the shelf and started. On the device: read the panels, press A."
@@ -228,7 +235,7 @@ start)
 g=$(game); [ -z "$g" ] || { echo "play: a game is running already (pid $g)" >&2; exit 1; }
 [ -f "$O/pick.sh" ] || { echo "play: Okarina is not installed (play.sh install)" >&2; exit 1; }
 d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; }
-printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+launch_dump "$d"
 echo "play: asked the menu for $d"
 '
   wait_game
@@ -293,14 +300,14 @@ grep -q next-run.txt "$O/run.sh" || { echo "play: the installed run.sh reads no 
 d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; }
 R=$1; F=$2; shift 2   # the options arrive as words of their own (ssh joins, the shell splits)
 echo "--files $R --save replay-save --input play.input --frames $F $*" >"$O/next-run.txt" && sync
-printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+launch_dump "$d"
 ' "$R" "$frames" "$args"
   echo "play: replay of $frames frames asked of the menu${args:+, with $args}"
   wait_game
   dst=$OUT/replays/$(stamp)-$name
   mkdir -p "$dst"
   if [ -z "$g" ]; then
-    dev 'rm -f "$O/next-run.txt"; tail -n 4 /data/banana/logs/banana-ui.log'
+    dev 'rm -f "$O/next-run.txt" "$O/launch-once"; tail -n 4 /data/banana/logs/banana-ui.log'
     err "the replay did not start within 2 minutes"
   fi
   dev "$SAMPLER" "$g" $((frames / 20 + 300)) | tee "$dst/mem.txt" || echo "play: the connection broke"
@@ -348,14 +355,14 @@ grep -q next-run.txt "$O/run.sh" || { echo "play: the installed run.sh reads no 
 d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; }
 R=$1; shift
 echo "--files $R --save state-save --state slot1 $*" >"$O/next-run.txt" && sync
-printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+launch_dump "$d"
 ' "$R" "$args"
   echo "play: $name asked of the menu${args:+, with $args}"
   wait_game
   dst=$OUT/$tag/$(stamp)-$name
   mkdir -p "$dst"
   if [ -z "$g" ]; then
-    dev 'rm -f "$O/next-run.txt"; tail -n 4 /data/banana/logs/banana-ui.log'
+    dev 'rm -f "$O/next-run.txt" "$O/launch-once"; tail -n 4 /data/banana/logs/banana-ui.log'
     err "the game did not start within 2 minutes"
   fi
   echo "play: the game runs (pid $g). Play; hold the home key 1.5 s to end. Slot 1 of the in-game menu starts it again."

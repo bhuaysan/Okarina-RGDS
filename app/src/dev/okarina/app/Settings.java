@@ -76,6 +76,16 @@ final class Settings {
     }
 
     // extras: the intent's extras by name (null: none); file: the properties file (null: none).
+    // Explicit values keep 2x from turning into the device default before renderer selection.
+    static Settings launcher(int[] display) throws Refused {
+        Map<String, Object> values = new java.util.HashMap<>();
+        values.put("native", display[0]);
+        values.put("lever", display[1] != 0 ? LEVER_ASPECT : LEVER_LETTERBOX);
+        values.put("counter", display[2]);
+        values.put("gyro", 1);
+        return resolve(values, null);
+    }
+
     static Settings resolve(Map<String, Object> extras, Properties file) throws Refused {
         return resolve(extras, file, null);
     }

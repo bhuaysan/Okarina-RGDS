@@ -1,5 +1,5 @@
 #!/bin/sh
-# Okarina on BananaOS: the run line pick.sh prints for the player's file in
+# Okarina on BananaOS: the launcher and older shelf entries play the file in
 # roms/3ds. The first start imports the dump (okarina-import prepare: the checks, code.elf and the
 # RomFS range into <this folder>/<build>/); later starts reuse that. The game then runs with
 # <this folder>/<build> as its files directory - its saves (save/), shader caches and recordings
@@ -29,15 +29,21 @@ case "$1" in
   *.[cC][iI][aA]) refuse "A .cia file is an install package, not a card dump. Okarina needs your decrypted card dump, a .cci or .3ds file." "$1" ;;
   *.[cC][xX][iI]) refuse "A .cxi file is one part of a game, not the card dump. Okarina needs your decrypted card dump, a .cci or .3ds file." "$1" ;;
 esac
-err="$here/logs/import-last.txt"
-out=$("$here/okarina-import" prepare "$1" "$here" 2>"$err"); rc=$?
-cat "$err" >&2
-if [ "$rc" != 0 ]; then
-  # okarina-import's refusal: "okarina: <dump>: <why>" (app/linux/import_main.cpp).
-  line=$(grep '^okarina: ' "$err" | tail -n 1)
-  why=${line#"okarina: $1: "}
-  [ -n "$why" ] || why="Okarina's helper stopped (exit $rc). The log in $here/logs says more."
-  refuse "$why" "$1"
+if [ -n "${OKARINA_PREPARED:-}" ]; then
+  out=$OKARINA_PREPARED
+  unset OKARINA_PREPARED
+  cat "$here/logs/import-last.txt" >&2
+else
+  err="$here/logs/import-last.txt"
+  out=$("$here/okarina-import" prepare "$1" "$here" 2>"$err"); rc=$?
+  cat "$err" >&2
+  if [ "$rc" != 0 ]; then
+    # okarina-import's refusal: "okarina: <dump>: <why>" (app/linux/import_main.cpp).
+    line=$(grep '^okarina: ' "$err" | tail -n 1)
+    why=${line#"okarina: $1: "}
+    [ -n "$why" ] || why="Okarina's helper stopped (exit $rc). The log in $here/logs says more."
+    refuse "$why" "$1"
+  fi
 fi
 dir=$(printf '%s\n' "$out" | sed -n 's/^dir=//p')
 romfs=$(printf '%s\n' "$out" | sed -n 's/^romfs=//p')

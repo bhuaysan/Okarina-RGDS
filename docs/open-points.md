@@ -5,6 +5,10 @@ refer to the [measurement history](open-points-history.md).
 
 ## RG DS Plus
 
+- **Check the remaining launcher controls.** The maintainer tested the
+  clean Install & Play flow on the Plus on 2026-12-25. Check automatic
+  start, SELECT, language switching and uninstall separately. Confirm
+  the storage reserve after a cold start with each renderer.
 - **Play through the game.** No one has played from start to finish on the port.
   Check first visits, boss fights, inventory and song effects. Keep the recording
   and logs for any missing draw, pause or audio gap. The [boss room tests](open-points-history.md#13-boss-rooms)
@@ -28,6 +32,13 @@ refer to the [measurement history](open-points-history.md).
   [voice buffer fix](open-points-history.md#20-voice-buffers) on the Plus and RG DS.
 
 ## Android
+
+- **Test the standalone Okarina.apk on both handhelds.** Check storage
+  permission, game selection by touch and buttons, import, the animation
+  on both panels, automatic start and recovery after a cancelled import.
+  Verify the existing shared saves with the previous app fully closed.
+  Check 2x and motion aiming on first start, 4:3 on RG DS, and persistence
+  of the in-game screen size and frame counter after restarting.
 
 - **RG DS Vulkan at 2×.** Extend the [78-second sword test](open-points-history.md#26-android-vulkan)
   to longer gameplay. Investigate the audio underrun, compare upper-screen

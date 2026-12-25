@@ -16,6 +16,8 @@ cd "$(dirname "$0")/../.."
 OUT=${1:?usage: check-template.sh <scratch dir>}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+javac --release 11 -Xlint:-options -d "$OUT" app/src/dev/okarina/app/GameStore.java tests/app/GameStoreTest.java
+java -cp "$OUT" dev.okarina.app.GameStoreTest "$OUT"
 SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 if [ ! -x "$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] ||
@@ -37,6 +39,27 @@ if [ "$stale" -eq 1 ]; then
   grep -qx "APP TEMPLATE: PASS $(cd "$TPL_DIR" && pwd)/oot3d-template.apk" "$OUT/template-build.txt" ||
     fail "app/build.sh --template did not print its verdict"
 fi
+
+# The standalone variant has its own identity and imports on the device.
+APK=$OUT/launcher/Okarina.apk
+if [ ! -f "$APK" ] || [ "$TPL" -nt "$APK" ]; then
+  sh app/build.sh --launcher "$OUT/launcher" >"$OUT/launcher-build.txt" 2>&1 ||
+    { tail -n 12 "$OUT/launcher-build.txt"; fail "standalone APK build"; }
+fi
+"$BT/apksigner" verify "$APK" || fail "launcher signature"
+"$BT/zipalign" -c -p 4 "$APK" || fail "launcher alignment"
+"$BT/aapt2" dump badging "$APK" >"$OUT/launcher.txt"
+grep -q "^package: name='dev.okarina.launcher'" "$OUT/launcher.txt" || fail "launcher package"
+grep -q "^launchable-activity: name='dev.okarina.app.Main'" "$OUT/launcher.txt" || fail "launcher activity"
+if unzip -Z1 "$APK" | grep -Eq '^assets/(game/|template\.)|libf_boundary_draw'; then
+  fail "launcher must import the game itself"
+fi
+unzip -p "$APK" lib/arm64-v8a/liboot3d.so >"$OUT/launcher.so"
+"$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" >"$OUT/launcher-manifest.txt"
+if grep -q SettingsScreen "$OUT/launcher-manifest.txt"; then fail "launcher exposes settings"; fi
+for symbol in Launcher_displaySettings Launcher_identify Launcher_paint Launcher_flashDuration Main_importGame; do
+  grep -aq "Java_dev_okarina_app_$symbol" "$OUT/launcher.so" || fail "missing $symbol"
+done
 
 # --- 1. the template ------------------------------------------------------------------------
 "$BT/aapt2" dump badging "$TPL" >"$OUT/badging.txt"

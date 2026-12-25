@@ -1,161 +1,290 @@
-# Okarina for BananaOS: the one file the player copies into
-# /data/roms/3ds beside the dump. The "Nintendo 3DS" shelf lists it as "Okarina"; BananaOS's
-# run-3ds starts a .sh it cannot read as a Pocket Native launcher with bash, cwd /, the menu's
-# environment, its output only in /data/banana/logs/banana-ui.log (RG DS Plus, BananaOS 0.7.0).
-# This text is the head of the file; tools/linux/package.sh fills in VERSION, SUM and SKIP and
-# appends the programs as a gzip'd tar (BananaOS's busybox tar -z unpacks it: 5.3 MB in 0.44 s
-# on the Plus's /data). No game data is in it.
-#
-# What a start does:
-#   - The programs (FILES, below) in /data/okarina are this file's version (VERSION there says
-#     so, written last): nothing is unpacked. Otherwise the payload's checksum is checked, it is
-#     unpacked into /data/okarina/.okarina-part, and the files are renamed into /data/okarina:
-#     first the old VERSION and pick.sh go (the old set is no longer one: the shelf's pick finds
-#     no pick.sh and starts nothing of it), then the new programs, pick.sh, VERSION last. An
-#     interrupted start leaves no VERSION, so the next start unpacks again; a set without
-#     pick.sh is never started by the shelf. Only FILES, VERSION, .okarina-part and the two legacy
-#     shelf scripts are ever written or removed here: /data/okarina/<build>/ (saves, imports,
-#     shader caches), logs/ and everything else stay as they are. An older Okarina.sh started
-#     after a newer one installs its older programs the same way (the version differs); the saves
-#     and caches stay.
-#   - install.sh puts Okarina on the shelf ([3ds]'s pick and ext in systems.conf).
-#     The panels show the result (okarina-linux --message). If systems.conf changed,
-#     the menu is restarted (banana-ui ended 2 s later,
-#     detached; init respawns it and systems-merge reads the file again).
-#   - Started again with this version installed: the panels ask "A: back to the menu, Y:
-#     uninstall". Y runs install.sh --uninstall, removes FILES and VERSION (saves and caches
-#     stay) and restarts the menu; starting Okarina again installs it again.
-# Every outcome is one line in /data/okarina/logs/install.log.
-# OKARINA_DIR, OKARINA_CONF and OKARINA_SAY (a stand-in for okarina-linux --message) are for
-# tests/app/check-banana.sh only.
+# BananaOS runs this shelf entry with bash. package.sh embeds the display in
+# this header so an incomplete archive can still explain how to recover.
 O=${OKARINA_DIR:-/data/okarina}
 CONF=${OKARINA_CONF:-/data/banana/systems.conf}
 VERSION='@VERSION@'
 SUM=@SUM@
 SKIP=@SKIP@
 FILES="@FILES@"
-self=$0
 case "$SKIP" in
   '' | *[!0-9]*) echo "Okarina.sh: this is the template; tools/linux/package.sh makes the file"; exit 2 ;;
 esac
-mkdir -p "$O/logs" 2>/dev/null
+self=$0
+shelf=$(cd "$(dirname "$self")" && pwd) || exit 1
+part=$O/.okarina-part
+tmp=$(mktemp -d /tmp/okarina.XXXXXXXX) || exit 1
+trap 'rm -rf "$tmp"' EXIT
 log() {
-  echo "Okarina.sh: $*"
-  echo "$(date '+%Y-%m-%d %H:%M:%S') Okarina.sh $VERSION: $*" >>"$O/logs/install.log" 2>/dev/null
-}
-# say TEXT [KEYS]: TEXT on the panels until one of KEYS (default a; the home key always) is
-# pressed; prints the key's name, "none" when nothing can show it or the time ran out.
-say() {
-  p=${OKARINA_SAY:-$O/okarina-linux}
-  if [ -f "$p" ]; then
-    k=$("$p" --message "$1" --message-keys "${2:-a}" 2>>"$O/logs/install.log" | sed -n 's/^key=//p')
-    echo "${k:-none}"
-  else
-    echo none
+  echo "Okarina.sh: $*" >&2
+  if [[ -d $O/logs ]]; then
+    echo "$(date '+%Y-%m-%d %H:%M:%S') Okarina.sh $VERSION: $*" >>"$O/logs/install.log"
   fi
 }
-restart_menu() {
-  setsid sh -c 'sleep 2; kill $(pidof banana-ui) 2>/dev/null' </dev/null >/dev/null 2>&1 &
+ui=$tmp/display
+printf %s '@DISPLAY@' | base64 -d | gzip -dc >"$ui"
+if [[ $(sha256sum "$ui" | cut -d ' ' -f 1) != @DISPLAY_SUM@ ]] || ! chmod 700 "$ui"; then
+  log "damaged display, copy Okarina.sh again"
+  if [[ -x $O/okarina-linux ]]; then
+    "$O/okarina-linux" --message "Copy Okarina.sh to roms/3ds again."
+  fi
+  exit 1
+fi
+ui=${OKARINA_UI:-$ui}
+# BananaOS has no LANG. X cycles the launcher language independently of the game.
+lang=$(cat "$O/launcher-language" 2>/dev/null)
+case $lang in [0-4]) ;; *) lang=0 ;; esac
+words() { local values=("$@"); printf %s "${values[lang]}"; }
+labels() {
+  back=$(words Back Zurueck Retour Volver Indietro)
+  play=$(words Play Spielen Jouer Jugar Gioca)
+  remove=$(words Uninstall Deinstallieren Desinstaller Desinstalar Disinstalla)
+  wait_hint=$(words 'Keep the device on' 'Geraet anlassen' 'Ne pas eteindre' 'No apagues la consola' 'Non spegnere')
+  game_hint=$(words 'Use a decrypted .cci or .3ds in roms/3ds.' 'Entschluesselte .cci oder .3ds nach roms/3ds kopieren.' 'Copiez un .cci ou .3ds dechiffre dans roms/3ds.' 'Copia un .cci o .3ds descifrado en roms/3ds.' 'Copia un .cci o .3ds decifrato in roms/3ds.')
+  space=$(words 'Free space on the card and retry.' 'Speicher freigeben und neu starten.' 'Liberez de la place et reessayez.' 'Libera espacio y vuelve a intentar.' 'Libera spazio e riprova.')
+  damaged=$(words 'Copy Okarina.sh to roms/3ds again.' 'Okarina.sh erneut nach roms/3ds kopieren.' 'Recopiez Okarina.sh dans roms/3ds.' 'Copia Okarina.sh de nuevo en roms/3ds.' 'Ricopia Okarina.sh in roms/3ds.')
+  saved=$(words 'Your saves stay in' 'Spielstaende bleiben in' 'Sauvegardes conservees dans' 'Partidas guardadas en' 'Salvataggi conservati in')
 }
+labels
+ask() {
+  key=$("$ui" "$1" "OKARINA   /   RG DS Plus
+
+$2" "$3" "${4:-wait}") || { log "display unavailable"; exit 1; }
+}
+fail() {
+  log "$1"
+  if [[ $mode != --install-only ]]; then ask a "$1" "A  $back"; fi
+  exit 1
+}
+mode=${1:-}
+mkdir -p "$O/logs" || fail "$space"
 complete() {
-  [ "$(cat "$O/VERSION" 2>/dev/null)" = "$VERSION" ] || return 1
-  for f in $FILES; do [ -f "$O/$f" ] || return 1; done
+  [[ $(cat "$O/VERSION" 2>/dev/null) == "$VERSION" ]] || return 1
+  for f in $FILES; do [[ -f $O/$f ]] || return 1; done
 }
 payload() { tail -c +$((SKIP + 1)) "$self"; }
 unpack() {
-  part=$O/.okarina-part
-  got=$(payload | sha256sum | cut -d ' ' -f 1)
-  if [ "$got" != "$SUM" ]; then
-    log "not installed: this Okarina.sh is damaged or cut short (copy it again)"
-    say "This Okarina.sh is damaged or was not copied whole.
-
-Copy Okarina.sh into roms/3ds again and start it once more." >/dev/null
-    return 1
+  if [[ $(payload | sha256sum | cut -d ' ' -f 1) != "$SUM" ]]; then
+    log "damaged archive"
+    return 2
   fi
-  rm -rf "$part" && mkdir -p "$part" || { log "not installed: $part cannot be made"; return 1; }
-  if ! payload | tar -xzf - -C "$part" 2>/dev/null; then
-    rm -rf "$part"
-    log "not installed: the programs cannot be unpacked into $O (is the card full?)"
-    say "Okarina could not be unpacked into $O.
-
-Is the card full? Free some space and start Okarina again." >/dev/null
-    return 1
-  fi
-  for f in $FILES VERSION; do
-    [ -f "$part/$f" ] || { rm -rf "$part"; log "not installed: $f missing from the file"; return 1; }
-  done
-  [ "$(cat "$part/VERSION")" = "$VERSION" ] || { rm -rf "$part"; log "not installed: the file's version does not match"; return 1; }
-  sync
-  rm -f "$O/VERSION" "$O/pick.sh" && sync || { log "not installed: $O/pick.sh cannot be replaced"; return 1; }
-  if [ -d "$part/vulkan" ]; then mkdir -p "$O/vulkan" || return 1; fi
-  for f in $FILES; do
-    [ "$f" = pick.sh ] && continue
-    mv -f "$part/$f" "$O/$f" || { log "not installed: $O/$f cannot be replaced"; return 1; }
-  done
-  sync
-  mv -f "$part/pick.sh" "$O/pick.sh" && sync && mv -f "$part/VERSION" "$O/VERSION" && sync ||
-    { log "not installed: $O/VERSION cannot be written"; return 1; }
-  rm -rf "$part"
-  # The old shelf scripts in the folder are replaced by this file.
-  rm -f "$O/Install Okarina.sh" "$O/Uninstall Okarina.sh"
-  return 0
+  mkdir -p "$part" && payload | tar -xzf - -C "$part" || return 1
+  for f in $FILES VERSION; do [[ -f $part/$f ]] || return 2; done
+  [[ $(cat "$part/VERSION") == "$VERSION" ]] || { log "version does not match"; return 2; }
 }
-sums() { cksum "$CONF" "$CONF.okarina-state" 2>/dev/null; }
-# The games beside this file the shelf will show (a hint when there is none).
-games() { ls "$(dirname "$self")" 2>/dev/null | grep -i -c -E '\.(cci|3ds)$'; }
+publish() {
+  # VERSION last. An interrupted update must never launch a mixed set.
+  sync
+  rm -f "$O/VERSION" "$O/pick.sh" && sync || return 1
+  if [[ -d $part/vulkan ]]; then mkdir -p "$O/vulkan" || return 1; fi
+  for f in $FILES; do
+    [[ $f == pick.sh ]] && continue
+    mv -f "$part/$f" "$O/$f" || return 1
+  done
+  sync
+  mv -f "$part/pick.sh" "$O/pick.sh" && sync && mv -f "$part/VERSION" "$O/VERSION" && sync || return 1
+  rm -rf "$part"
+  rm -f "$O/Install Okarina.sh" "$O/Uninstall Okarina.sh"
+  log "installed"
+}
+uninstall() {
+  ask a,b "$remove Okarina?
+
+$saved
+$O" "A  $remove
+B  $back"
+  [[ $key == a ]] || exit 0
+  # Restore only recorded changes from releases that registered a pick hook.
+  if [[ -f $CONF.okarina-state ]]; then
+    sh "$root/install.sh" --uninstall "$CONF" >>"$O/logs/install.log" 2>&1 ||
+      fail "$remove: $CONF"
+  fi
+  for f in $FILES VERSION launcher-language launcher-game; do
+    rm -f "$O/$f" || fail "$remove: $f"
+  done
+  rmdir "$O/vulkan" 2>/dev/null || true
+  log "uninstalled"
+  ask a "$(words Uninstalled Deinstalliert Desinstalle Desinstalado Disinstallato)
+
+$saved
+$O" "A  $back"
+  exit 0
+}
+# Put the display at the end of the pipe so the next KMS user waits for
+# both the operation and the display to finish.
+stage() {
+  if [[ $mode == --install-only ]]; then cat >/dev/null
+  else "$ui" progress "$1" "$wait_hint"; fi
+}
+root=$O
 fresh=0
+rm -rf "$part" || fail "$space"
 if ! complete; then
-  unpack || exit 1
   fresh=1
+  root=$part
+  # ASSUMPTION: 192 MiB covers allocation overhead, ELF and cold caches.
+  # Revisit if a cold start exceeds it (Plus, 2026-12-25: 5 MiB ELF,
+  # 118 MiB Mesa cache and 10 MiB vulkan.bin on the installed card).
+  need=$((@MIB@ + 192))
+  free=$(df -Pk "$O" | awk 'END {print $4}')
+  [[ $free =~ ^[0-9]+$ ]] || fail "df: $O"
+  free=$((free / 1024))
+  (( free >= need )) || fail "$space
+
+$(words Required Benoetigt Requis Necesario Richiesti)  $need MiB
+$(words Available Verfuegbar Disponible Disponible Disponibili)  $free MiB"
+  unpack | stage "1/3   $(words 'Checking Okarina.sh' 'Pruefe Okarina.sh' 'Verification de Okarina.sh' 'Verificando Okarina.sh' 'Verifica Okarina.sh')"
+  result=("${PIPESTATUS[@]}")
+  if (( result[0] || result[1] )); then
+    rm -rf "$part"
+    (( result[0] == 2 )) && fail "$damaged"
+    fail "$space"
+  fi
+  trap 'rm -rf "$tmp" "$part"' EXIT
 fi
-before=$(sums)
-out=$(sh "$O/install.sh" "$CONF" 2>&1); rc=$?
-out=$(printf '%s' "$out" | tr '\n' ' ')
-changed=0; [ "$(sums)" = "$before" ] || changed=1
-name=$(printf '%s' "$VERSION" | cut -d ' ' -f 1)
-if [ "$rc" != 0 ]; then
-  log "programs $([ "$fresh" = 1 ] && echo unpacked || echo kept), not on the shelf: $out"
-  say "Okarina $name could not be put on the Nintendo 3DS shelf:
-
-$out" >/dev/null
-  exit 1
-fi
-if [ "$fresh" = 1 ]; then
-  log "installed: $out"
-  hint="When the menu is back, your game is on the Nintendo 3DS shelf."
-  [ "$(games)" = 0 ] && hint="Now copy your decrypted dump (.cci or .3ds) into roms/3ds, next to Okarina.sh: it then shows on the Nintendo 3DS shelf."
-  say "Okarina $name is installed.
-
-$hint
-
-Your saves stay in $O." >/dev/null
-  [ "$changed" = 1 ] && restart_menu
+# Developer deployments install the package without opening either panel.
+if [[ $mode == --install-only ]]; then
+  if (( fresh )); then publish || fail "$space"; fi
   exit 0
 fi
-[ "$changed" = 1 ] && log "shelf lines put back: $out"
-k=$(say "Okarina $name is installed.
-
-A: back to the menu
-Y: uninstall Okarina (your saves stay in $O)" a,y)
-if [ "$k" != y ]; then
-  [ "$changed" = 1 ] && restart_menu
-  exit 0
+# A request from play.sh already names the dump. It cannot supply shell code.
+if [[ -f $O/launch-once ]]; then
+  IFS= read -r requested <"$O/launch-once"
+  rm -f "$O/launch-once"
+  [[ -f $requested && -f $O/VERSION && $fresh == 0 ]] || fail "$game_hint"
+  rm -rf "$tmp"
+  exec sh "$O/run.sh" "$requested"
 fi
-out=$(sh "$O/install.sh" --uninstall "$CONF" 2>&1); rc=$?
-out=$(printf '%s' "$out" | tr '\n' ' ')
-if [ "$rc" != 0 ]; then
-  log "not uninstalled: $out"
-  say "Okarina could not be taken off the shelf:
-
-$out" >/dev/null
-  exit 1
+# Identify by header before offering Play. The full import still has to
+# succeed before publishing the installation. Keep paths as array elements.
+games=()
+regions=()
+selected=0
+previous=$(cat "$O/launcher-game" 2>/dev/null)
+# Translate the actionable part. The complete diagnostic stays in the log.
+issue() {
+  case $1 in
+    "not Ocarina"*) words 'This is not Ocarina of Time 3D.' 'Das ist nicht Ocarina of Time 3D.' 'Ce jeu est different.' 'El juego es otro.' 'Il gioco e diverso.' ;;
+    "an encrypted"*) words 'Encrypted game file.' 'Datei ist verschluesselt.' 'Fichier chiffre.' 'Archivo cifrado.' 'File cifrato.' ;;
+    "a version"*) words 'Unsupported revision.' 'Unbekannte Spielversion.' 'Version incompatible.' 'Version incompatible.' 'Versione non supportata.' ;;
+    "the dump is damaged"*|"the file is cut short"*) words 'Damaged or incomplete file.' 'Datei defekt oder unvollstaendig.' 'Fichier incomplet ou endommage.' 'Archivo incompleto o danado.' 'File incompleto o danneggiato.' ;;
+    "the import could not be written"*) echo "$space" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+reason=
+invalid=
+shopt -s nullglob
+for path in "$shelf"/*.[cC][cC][iI] "$shelf"/*.3[dD][sS]; do
+  [[ -f $path ]] || continue
+  if id=$("$root/okarina-import" id "$path" 2>"$tmp/error"); then
+    [[ ${path##*/} == "$previous" ]] && selected=${#games[@]}
+    games+=("$path")
+    regions+=("${id##* }")
+  else
+    detail=$(cat "$tmp/error")
+    log "$detail"
+    invalid=${path##*/}
+    reason=${detail#"okarina: $path: "}
+  fi
+done
+if [[ -z $invalid ]]; then
+  for path in "$shelf"/*.[cC][iI][aA] "$shelf"/*.[cC][xX][iI]; do
+    [[ -f $path ]] && invalid=${path##*/}
+  done
 fi
-say "Okarina is uninstalled.
+count=${#games[@]}
+auto=wait
+if (( !fresh && count )) && [[ ${games[selected]##*/} == "$previous" ]]; then auto=auto; fi
+while true; do
+  keys=b,x
+  bottom="X  $(words Language Sprache Langue Idioma Lingua)
+B  $back"
+  if [[ -f $O/VERSION ]]; then
+    keys+=,y
+    bottom="$bottom
+Y  $remove"
+  fi
+  if (( count )); then
+    rom=${games[selected]}
+    title="Ocarina of Time 3D  /  ${regions[selected]}
 
-Your saves stay in $O. Start Okarina again to put it back, or delete Okarina.sh from roms/3ds." >/dev/null
-rm -f "$O/VERSION" "$O/pick.sh"
-for f in $FILES; do rm -f "$O/$f"; done
-rmdir "$O/vulkan" 2>/dev/null || true
-log "uninstalled: $out"
-restart_menu
-exit 0
+${rom##*/}"
+    action=$play
+    if (( fresh )); then
+      action=$(words 'Install & Play' 'Installieren + Spielen' 'Installer et jouer' 'Instalar y jugar' 'Installa e gioca')
+      title="$title
+
+$(words 'The first start can take several minutes.' 'Der erste Start kann mehrere Minuten dauern.' 'Le premier lancement peut prendre plusieurs minutes.' 'El primer inicio puede tardar varios minutos.' 'Il primo avvio puo durare alcuni minuti.')"
+      old=$(cat "$O/VERSION" 2>/dev/null)
+      if [[ $old && $old != "$VERSION" ]]; then
+        title="$title
+
+$(words 'Replace version' 'Version ersetzen' 'Remplacer la version' 'Cambiar version' 'Sostituisci versione')
+${old%% *} -> ${VERSION%% *}"
+      fi
+    fi
+    if (( count > 1 )); then
+      keys+=,l,r
+      bottom="L/R  $(words Game Spiel Jeu Juego Gioco)  $((selected+1))/$count
+$bottom"
+    fi
+    keys+=,a
+    bottom="A  $action
+$bottom"
+    if [[ $auto == auto ]]; then
+      keys+=,select
+      bottom="$bottom
+SELECT  $(words Options Optionen Options Opciones Opzioni)"
+      title="$title
+
+$(words 'Starting automatically...' 'Automatischer Start...' 'Demarrage automatique...' 'Inicio automatico...' 'Avvio automatico...')"
+    fi
+  else
+    title="$(words 'No compatible game found' 'Kein passendes Spiel gefunden' 'Aucun jeu compatible' 'No hay juego compatible' 'Nessun gioco compatibile')
+
+$game_hint
+USA Rev 1 / EUR / JPN
+
+${invalid:0:72}
+$(issue "$reason")"
+  fi
+  ask "$keys" "$title" "$bottom" "$auto"
+  case $key in
+    select) ;;
+    x) lang=$(((lang+1)%5)); labels; echo "$lang" >"$O/launcher-language" || fail "$space" ;;
+    l) selected=$(((selected+count-1)%count)) ;;
+    r) selected=$(((selected+1)%count)) ;;
+    y) uninstall ;;
+    a) (( count )) && break; exit 0 ;;
+    none) [[ $auto == auto ]] && break; exit 0 ;;
+    *) exit 0 ;;
+  esac
+  auto=wait
+done
+fresh_prefix=
+if (( fresh )); then fresh_prefix="2/3   "; fi
+"$root/okarina-import" prepare "$rom" "$O" 2>&1 >"$tmp/import" |
+  tee "$O/logs/import-last.txt" |
+  stage "${fresh_prefix}$(words 'Checking game' 'Pruefe Spiel' 'Verification du jeu' 'Verificando juego' 'Verifica gioco')"
+result=("${PIPESTATUS[@]}")
+if (( result[0] || result[1] || result[2] )); then
+  detail=$(tail -n 1 "$O/logs/import-last.txt")
+  log "$detail"
+  fail "$(issue "${detail#"okarina: $rom: "}")
+
+$game_hint"
+fi
+if (( fresh )); then
+  publish | stage "3/3   $(words Installing Installiere Installation Instalando Installazione)"
+  result=("${PIPESTATUS[@]}")
+  (( result[0] == 0 && result[1] == 0 )) || fail "$space"
+fi
+if [[ $previous != "${rom##*/}" ]]; then
+  printf '%s\n' "${rom##*/}" >"$O/launcher-game" || fail "$space"
+fi
+# Pass the verified import directly to the player. Clean temporary files
+# before exec, which does not run the shell's EXIT trap.
+OKARINA_PREPARED=$(cat "$tmp/import") || fail "$space"
+export OKARINA_PREPARED
+rm -rf "$tmp"
+exec sh "$O/run.sh" "$rom"

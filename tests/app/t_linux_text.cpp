@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <initializer_list>
+
 #include "text.h"
 
 namespace {
@@ -95,10 +97,10 @@ int main() {
   check(!strcmp(text::model(640, 480, 640, 480), "RG DS"), "RG DS panels");
   check(!*text::model(640, 480, 1024, 768) && !*text::model(800, 600, 800, 600),
         "unknown or mixed modes do not invent a model");
-  static uint32_t first[1025 * 768], second[1025 * 768];
-  for (int w = 640; w <= 1024; w += 384) {
+  static uint32_t first[1201 * 768], second[1201 * 768];
+  for (int w : {640, 960, 1024}) {
     const int h = w * 3 / 4, pitch = w + 1;
-    const char* name = text::model(w, h, w, h);
+    const char* name = w == 960 ? "RG DDS" : text::model(w, h, w, h);
     memset(first, 0, sizeof first);
     memset(second, 0, sizeof second);
     text::splash({first, w, h, pitch}, name, 0);
@@ -114,8 +116,8 @@ int main() {
       check(first[row * pitch + w] == 0, "splash leaves row padding alone");
   }
 
-  for (int w = 640; w <= 1024; w += 384) {
-    const int h = w * 3 / 4, pitch = w + 1;
+  for (int w : {640, 1024, 1200}) {
+    const int h = w == 1200 ? 720 : w * 3 / 4, pitch = w + 1;
     const text::Canvas a{first, w, h, pitch}, b{second, w, h, pitch};
     memset(first, 0, sizeof first);
     memset(second, 0, sizeof second);

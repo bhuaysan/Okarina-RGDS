@@ -449,7 +449,7 @@ so the A that chose "Resume" does not also act in the game.
 | Resume | closes the menu; B and the menu key do the same |
 | Save state, Load state | one of four slots, `states/slot1` to `slot4`; left and right choose the slot |
 | Pictures a second | 30 or 60, at once while the game runs: 60 draws a picture between two steps of the game's logic ([Native execution](04-native-execution.md#picture-in-between-lever)). The default is 60 on the RG DDS and 30 on the RG DS and the RG DS Plus (the maintainer, 2026-12-17); a choice is kept as `fps=30` or `fps=60`. All three supported regions offer both settings |
-| Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
+| Top screen size | Plus supports 800x480, 1024x576 or 1024x768. Standalone Android offers resolution and screen shape. Changes take effect at the next start. |
 | Frame counter | R3's counter, at once |
 | Controls | its own page: L2 and R2 (off, item slot I or II, Ocarina, View), the d-pad's left and right (off, Iron Boots, Hover Boots), the stick's dead zone (0 to 30 % of its range). Each applies at once |
 | Game language | Auto or one of the languages the version has (USA English, French, Spanish; Europe English, French, German, Italian, Spanish; Japan only Japanese); takes effect at the next start |
@@ -504,8 +504,8 @@ focus move harmless: the window on the second display takes the focus too and ha
 and joystick events to the activity. Before, that window refused the focus and the buttons
 were dead after every second press of the key.
 
-Known limits. On Android "Top screen size" says "not available": the size is the APK's setting
-there ("Settings" below).
+The Android builder and developer shell use a separate settings screen for size.
+The standalone APK uses the same menu row as the Plus, with Android presets instead.
 The menu had a "Brightness" entry on the Plus until 2026-12-19. The maintainer had it taken out on
 every device that day. An app could not have offered it for both panels everywhere: on the RG DS
 no window and no setting an app may write moves the top panel's backlight (a test app, 2026-12-19:
@@ -695,7 +695,14 @@ one reinstall.
 
 ### Settings
 
-A game APK carries its settings in `assets/settings.properties`: resolution (2x, panel size,
+The standalone Okarina.apk exposes only the launcher language before play. Its manifest omits
+SettingsScreen. Motion aiming stays on at 100% without inversion. Before choosing Vulkan or
+GLES, Launcher.displaySettings reads the menu's view and counter from files/settings.txt.
+The first view is 2x full panel (4:3 on RG DS). The RG DS offers 2x, Panel and 1x for both
+4:3 and 5:3. The RG DDS offers those resolutions at 5:3 only. Old settings.properties files
+do not affect this app.
+
+A builder-generated game APK carries its settings in `assets/settings.properties`: resolution (2x, panel size,
 1x), the 4:3 top screen, aiming by motion with sensitivity and inversion, and the fps counter.
 On the RG DDS the settings screen offers 3x and 1x, and no 4:3: its top panel is 5:3 and
 3x is its panels' size, so the other choices would change nothing (`Settings.java`, `forStart`).
