@@ -32,6 +32,7 @@
 #include <time.h>
 
 #include <atomic>
+#include <mutex>
 
 #include "app_core.h"
 #include "app_log.h"
@@ -55,28 +56,28 @@ void on_signal(int s) { g_signal.store(s); }
 }  // namespace
 
 #ifdef PLAY_PREPARE
-// Only the render thread uses this board, before its first KMS present.
+// The UI tick animates both panels even while the render thread is
+// reading materials. Serialize it with progress updates and buffer release.
+static std::mutex boot_mutex;
+static message::Board board;
 static kms::Panel boot_panels[2];
 extern "C" void play_progress(unsigned done, unsigned total, int stages) {
-  static message::Board board;
-  if (!done && !board.open) {
+  std::lock_guard lock(boot_mutex);
+  const bool opening = !done && !board.open;
+  if (opening) {
     char error[256];
     if (!message::board_open(g_device, boot_panels, &board, error, sizeof error))
       LOG("Vulkan: cannot display pipeline progress: %s", error);
   }
   if (!board.open) return;
-  if (!total) {
-    message::board_draw(&board, boot_panels, "Preparing graphics\n\nReading game materials", "Okarina");
-    return;
-  }
-  if (!stages && done == total) {
+  const auto stage = !total ? text::Stage::Materials :
+                     stages ? text::Stage::Shaders : text::Stage::Pipelines;
+  board.progress = {stage, done, total};
+  if (opening) message::board_animate(&board, boot_panels);
+  if (!stages && total && done == total) {
+    message::board_finish(&board, boot_panels);
     message::board_close(g_device, &board);
-    return;
   }
-  char text[128];
-  snprintf(text, sizeof text, "Preparing graphics\n\n%s\n%u / %u pipelines",
-           stages ? "Compiling shaders" : "Building pipelines", done, total);
-  message::board_draw(&board, boot_panels, text, "Okarina");
 }
 #endif
 
@@ -252,6 +253,12 @@ int main(int argc, char** argv) {
       core::resume(id, linux_platform::attach, nullptr);
       paused = false;
     }
+#ifdef PLAY_PREPARE
+    if (!paused) {
+      std::unique_lock lock(boot_mutex, std::try_to_lock);
+      if (lock) message::board_animate(&board, boot_panels);
+    }
+#endif
     nanosleep(&tick, nullptr);
   }
   reader.stop();
@@ -261,6 +268,10 @@ int main(int argc, char** argv) {
   char line[800];
   snprintf(line, sizeof line, "%s", end != nullptr ? end : "");
   const char* warning = core::stop(id);
+#ifdef PLAY_PREPARE
+  // Cancellation can skip the final progress notification.
+  message::board_close(g_device, &board);
+#endif
   if (warning) {
     uint32_t mask = 0, key = 0;
     message::parse_keys("any", &mask);

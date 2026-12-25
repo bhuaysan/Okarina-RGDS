@@ -91,6 +91,61 @@ int main() {
   text::Canvas tiny{px, 4, 4, 40};
   check(text::draw(tiny, "A", 1, 0, kFg, kBg) == 0 && px[0] == kBg, "too small: nothing drawn");
 
+  check(!strcmp(text::model(1024, 768, 1024, 768), "RG DS Plus"), "Plus panels");
+  check(!strcmp(text::model(640, 480, 640, 480), "RG DS"), "RG DS panels");
+  check(!*text::model(640, 480, 1024, 768) && !*text::model(800, 600, 800, 600),
+        "unknown or mixed modes do not invent a model");
+  static uint32_t first[1025 * 768], second[1025 * 768];
+  for (int w = 640; w <= 1024; w += 384) {
+    const int h = w * 3 / 4, pitch = w + 1;
+    const char* name = text::model(w, h, w, h);
+    memset(first, 0, sizeof first);
+    memset(second, 0, sizeof second);
+    text::splash({first, w, h, pitch}, name, 0);
+    text::splash({second, w, h, pitch}, name, 1700);
+    const int footer = h * 4 / 5 * pitch;
+    check(memcmp(first, second, footer * sizeof(*first)) != 0, "the emblem moves");
+    check(!memcmp(first + footer, second + footer, (h * pitch - footer) * sizeof(*first)),
+          "title and model stay still");
+    text::splash({second, w, h, pitch}, "", 0);
+    check(memcmp(first + footer, second + footer, (h * pitch - footer) * sizeof(*first)) != 0,
+          "model is visible below the title");
+    for (int row = 0; row < h; ++row)
+      check(first[row * pitch + w] == 0, "splash leaves row padding alone");
+  }
+
+  for (int w = 640; w <= 1024; w += 384) {
+    const int h = w * 3 / 4, pitch = w + 1;
+    const text::Canvas a{first, w, h, pitch}, b{second, w, h, pitch};
+    memset(first, 0, sizeof first);
+    memset(second, 0, sizeof second);
+    const size_t bytes = size_t(h) * pitch * sizeof(*first);
+    text::sword(a, {}, 0);
+    text::sword(b, {}, 900);
+    check(memcmp(first, second, bytes), "particles move without a total");
+    const text::Progress half{text::Stage::Pipelines, 50, 100};
+    const text::Progress full{text::Stage::Pipelines, 100, 100};
+    text::sword(a, half, 900);
+    text::sword(b, half, 900, 0);
+    check(!memcmp(first, second, bytes), "no flash on an unfinished blade");
+    auto steel = [&](int x) {
+      for (int y = h / 2 - 4; y <= h / 2 + 10; ++y)
+        for (int col = x; col < x + 20; ++col)
+          if (first[y * pitch + col] == 0x74b4e1) return true;
+      return false;
+    };
+    check(steel(w * 2 / 5) && !steel(w * 4 / 5), "steel blue fills from the grip");
+    text::sword(a, full, 900, 0);
+    text::sword(b, full, 900);
+    check(steel(w * 4 / 5), "filled blade reaches the far end");
+    const int tip = (389 * h / 768) * pitch + 968 * w / 1024;
+    check(first[tip - 10] != second[tip - 10], "completion lights the tip");
+    for (int row = 0; row < h; ++row)
+      check(first[row * pitch + w] == 0, "sword leaves row padding alone");
+    text::sword(a, full, 900, text::kFlashMs);
+    check(!memcmp(first, second, bytes), "flash fades completely");
+  }
+
   if (g_fail != 0) {
     printf("FAIL linux_text (%d)\n", g_fail);
     return 1;

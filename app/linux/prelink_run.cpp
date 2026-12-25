@@ -62,11 +62,10 @@ void sleep_ms(int ms) {
   nanosleep(&t, nullptr);
 }
 
-// The progress is redrawn at most this often (the text changes with every link: 1064 in ~25 s).
+// Poll less often until the progress panel opens.
 constexpr int kTickMs = 250;
 // How long a list that is not whole says so before the run starts.
 constexpr int kOutcomeMs = 5000;
-constexpr char kWait[] = "Please wait";
 
 // --- The vertex programs loaded ahead (prelink.h run) -----------------------------------------
 // ASSUMPTION: the game draws with a handful of vertex programs (2 met in a 10-minute play,
@@ -252,8 +251,6 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
   }
   message::Board board;
   bool tried = false;
-  const int64_t t0 = now_ms();
-  char top[1200], last[1200] = "";
   while (j.progress.phase.load() != shader_prep::kDone) {
     if (signal->load() != 0) j.stops.ask(1);
     const uint32_t phase = j.progress.phase.load();
@@ -265,16 +262,15 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
         LOG("shaders: the progress is not shown: %s", err);
     }
     if (board.open) {
-      progress_text(phase, j.progress.done.load(), j.progress.total.load(),
-                    int((now_ms() - t0) / 1000), top, sizeof top);
-      if (strcmp(top, last) != 0) {
-        message::board_draw(&board, panels, top, kWait);
-        snprintf(last, sizeof last, "%s", top);
-      }
+      if (phase == shader_prep::kLink && j.progress.total.load())
+        board.progress = {text::Stage::Links, j.progress.done.load(), j.progress.total.load()};
+      message::board_animate(&board, panels);
     }
-    sleep_ms(kTickMs);
+    sleep_ms(board.open ? 50 : kTickMs);
   }
   pthread_join(t, nullptr);
+  if (j.outcome.result == shader_prep::kComplete)
+    board.progress = {text::Stage::Links, j.outcome.ran, j.outcome.jobs};
   // The links' memory peak (S45: ~110 MB on four threads), on a 1 GB device whose run's preload
   // is bounded by MemAvailable (cli.h kPreloadReserveMb).
   if (FILE* f = fopen("/proc/self/status", "re")) {
@@ -345,11 +341,8 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
               LOG("shaders: the progress is not shown: %s", err);
           }
           if (board.open) {
-            vertex_text(v->done.load(), v->n, int(ms / 1000), top, sizeof top);
-            if (strcmp(top, last) != 0) {
-              message::board_draw(&board, panels, top, kWait);
-              snprintf(last, sizeof last, "%s", top);
-            }
+            board.progress = {text::Stage::Vertices, v->done.load(), v->n};
+            message::board_animate(&board, panels);
           }
         }
         sleep_ms(50);
@@ -373,6 +366,8 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
     LOG("shaders: no vertex programs to load ahead (%s names %u, %u of them drawn ahead by an "
         "earlier start: %s)", vkeys, listed, listed, done_path[0] != '\0' ? done_path : "-");
   }
+  if (board.open && v->n)
+    board.progress = {text::Stage::Vertices, v->done.load(), v->n};
   delete v;
 
   char why[1200];
@@ -384,6 +379,7 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
     message::board_draw(&board, panels, why, "The game starts in a moment");
     for (int ms = 0; ms < kOutcomeMs && signal->load() == 0; ms += kTickMs) sleep_ms(kTickMs);
   }
+  if (!why[0] && signal->load() == 0) message::board_finish(&board, panels);
   message::board_close(device, &board);
   return j.outcome;
 }

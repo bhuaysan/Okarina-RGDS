@@ -150,6 +150,7 @@ bool board_open(kms::Device* device, const kms::Panel panels[2], Board* board, c
     }
   }
   board->open = true;
+  board->opened_ms = now_ms();
   board_draw(board, panels, "", "");
   for (int i = 0; i < 2; ++i) {
     const int r = kms::dumb_show(device, panels[i], board->b[i]);
@@ -162,6 +163,38 @@ bool board_open(kms::Device* device, const kms::Panel panels[2], Board* board, c
   return true;
 }
 
+static void present(Board* board, int i, const text::Canvas& c) {
+  for (int y = 0; y < c.height; ++y)
+    memcpy(board->b[i].px + size_t(y) * (board->b[i].pitch / 4),
+           c.px + size_t(y) * c.stride, size_t(c.width) * 4);
+}
+
+static void animate(Board* board, const kms::Panel panels[2], int finish_ms) {
+  const int w = int(panels[0].width), h = int(panels[0].height);
+  const int bw = int(panels[1].width), bh = int(panels[1].height);
+  const text::Canvas top{board->canvas[0], w, h, w};
+  const text::Canvas bottom{board->canvas[1], bw, bh, bw};
+  const int64_t elapsed = now_ms() - board->opened_ms;
+  text::sword(top, board->progress, elapsed, finish_ms);
+  text::splash(bottom, text::model(w, h, bw, bh), elapsed);
+  present(board, 0, top);
+  present(board, 1, bottom);
+}
+
+void board_animate(Board* board, const kms::Panel panels[2]) {
+  if (board->open) animate(board, panels, -1);
+}
+
+void board_finish(Board* board, const kms::Panel panels[2]) {
+  if (!board->open || !board->progress.total || board->progress.done != board->progress.total)
+    return;
+  const int64_t start = now_ms();
+  for (int age = 0; age < text::kFlashMs; age = int(now_ms() - start)) {
+    animate(board, panels, age);
+    usleep(40000);
+  }
+}
+
 void board_draw(Board* board, const kms::Panel panels[2], const char* top, const char* bottom) {
   if (!board->open) return;
   for (int i = 0; i < 2; ++i) {
@@ -169,9 +202,7 @@ void board_draw(Board* board, const kms::Panel panels[2], const char* top, const
     const text::Canvas c{board->canvas[i], w, h, w};
     if (i == 0) text::draw(c, top, kTopScale, kMargin, kFg, kBg);
     else text::draw(c, bottom, kBottomScale, kMargin, kKeysFg, kBg);
-    for (int y = 0; y < h; ++y)
-      memcpy(board->b[i].px + size_t(y) * (board->b[i].pitch / 4), board->canvas[i] + size_t(y) * w,
-             size_t(w) * 4);
+    present(board, i, c);
   }
 }
 

@@ -1,4 +1,4 @@
-// okarina-linux --message (ROADMAP item 167, D65): a text on the panels and a key to answer it,
+// okarina-linux --message: a text on the panels and a key to answer it,
 // for BananaOS, whose menu shows nothing of what a program it starts prints. Okarina.sh and run.sh
 // use it for a refused dump, the install's result and the uninstall question; it is also callable
 // from okarina-linux itself (show()) for a later text such as a first start's progress.
@@ -26,6 +26,7 @@
 
 #include "drm_ops.h"
 #include "kms.h"
+#include "text.h"
 
 namespace kms {
 struct Device;
@@ -65,10 +66,14 @@ struct Board {
   kms::Dumb b[2];
   uint32_t* canvas[2] = {nullptr, nullptr};
   bool open = false;
+  int64_t opened_ms = 0;
+  text::Progress progress;
 };
 // False with `err` when the panels cannot be shown (nothing is left made).
 bool board_open(kms::Device* device, const kms::Panel panels[2], Board* board, char* err,
                 size_t err_size);
+void board_animate(Board* board, const kms::Panel panels[2]);
+void board_finish(Board* board, const kms::Panel panels[2]);
 void board_draw(Board* board, const kms::Panel panels[2], const char* top, const char* bottom);
 void board_close(kms::Device* device, Board* board);
 

@@ -1,4 +1,4 @@
-// Plain text on a panel (ROADMAP item 167, D65): okarina-linux tells the BananaOS player what it
+// Plain text on a panel: okarina-linux tells the BananaOS player what it
 // cannot do (a refused dump, an install's result, a question) on the panels, since BananaOS's
 // menu shows no message from a game it starts. The glyphs are our own 5x7 bitmap font with
 // descenders, defined here: no font file and no font library. Pure: it draws into memory;
@@ -40,6 +40,19 @@ struct Canvas {
 // `scale`, wrapped to the width less `margin` on each side, from `margin` down. Lines past the
 // bottom are left out and the last line drawn ends in "..." then. Returns the lines drawn.
 int draw(const Canvas& c, const char* text, int scale, int margin, uint32_t fg, uint32_t bg);
+
+// Both panels must match a known native mode to name the handheld.
+const char* model(int width, int height, int other_width, int other_height);
+void splash(const Canvas& c, const char* device, int64_t elapsed_ms);
+
+constexpr int kFlashMs = 450;
+enum class Stage { Materials, Shaders, Pipelines, Links, Vertices };
+struct Progress {
+  Stage stage = Stage::Materials;
+  unsigned done = 0, total = 0;
+};
+// A negative finish_ms means preparation has not finished yet.
+void sword(const Canvas& c, Progress progress, int64_t elapsed_ms, int finish_ms = -1);
 
 }  // namespace text
 
