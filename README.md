@@ -24,11 +24,11 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 
 | Handheld | Download | Resolution | Default frame rate |
 | --- | --- | --- | --- |
-| RG DS | Android builder APK | 2× | 30 FPS |
-| RG DDS | Android builder APK | 3× | Up to 60 FPS |
+| RG DS | Okarina.apk | 2× | 30 FPS |
+| RG DDS | Okarina.apk | 2× | Up to 60 FPS |
 | RG DS Plus | Okarina.sh for BananaOS | 2× | 30 FPS |
 
-In source builds, all three regions support interpolation. Choose **Pictures a second** in the in-game menu to switch between 30 and 60 FPS. The top screen can show an extra frame between game updates. The game still runs at its original speed. On RG DS Plus, adaptive interpolation skips extra frames to protect audio playback. For steadier pacing in demanding scenes, choose 30 FPS. The v0.0.3 release supports 60 FPS only with US Rev 1.
+With v0.0.4, all three regions support interpolation. Choose **Pictures a second** in the in-game menu to switch between 30 and 60 FPS. The top screen can show an extra frame between game updates. The game still runs at its original speed. On RG DS Plus, adaptive interpolation skips extra frames to protect audio playback. For steadier pacing in demanding scenes, choose 30 FPS. The v0.0.3 release supports 60 FPS only with US Rev 1.
 
 ## Features
 
@@ -43,73 +43,45 @@ In source builds, all three regions support interpolation. Choose **Pictures a s
 
 - An Anbernic RG DS or RG DDS with its Android, or an RG DS Plus with BananaOS. Other devices are not supported.
 - Your own copy of the game, decrypted, as a `.cci` or `.3ds` file: the US version (Rev 1), the European version or the Japanese version. Make this file from your own game card with your own 3DS.
-- 1.5 GB of free storage for the build on Android.
+- On Android, allow 1.5 GB for the import. On RG DS Plus, leave 256 MiB free after copying both files for setup and initial caches.
 
-`.cia` and `.cxi` files are not accepted. The game uses the language of your device if your version has it: English, French or Spanish in the US version; English, French, German, Italian or Spanish in the European version. If your version does not have it, the game is in English. The Japanese version is always in Japanese. The builder can set a fixed language instead, and "Game language" in the in-game menu changes it on either handheld; a change takes effect the next time the game starts. On the RG DS Plus the game is in English until you choose another language there.
+`.cia` and `.cxi` files are not accepted. The game uses the language of your device if your version has it: English, French or Spanish in the US version; English, French, German, Italian or Spanish in the European version. If your version does not have it, the game is in English. The Japanese version is always in Japanese. Choose **Game language** in the in-game menu and restart to apply a change. On the RG DS Plus the game is in English until you choose another language there.
 
 ## Install
 
-> **Updating from Android builder v0.0.1 or v0.0.2?** Back up the entire `Okarina-RGDS` folder first. Follow the [one-time reinstall instructions](#upgrading-from-builder-v001-or-v002) before removing the old builder.
-
 ### RG DS and RG DDS
 
-1. Download the builder APK from the Releases page.
-2. Install the builder on the handheld.
-3. Make a folder with the name `Okarina-RGDS` in the device storage.
-4. Copy your game file into this folder.
-5. Open the builder and grant **All files access**. If it finds several game files, choose one.
-6. Tap **Build and install**. Allow **Install unknown apps** for the builder when Android asks.
-7. Confirm the installation. Tap **Play** or launch **Okarina RGDS** from the app list.
+1. Download [Okarina.apk](https://github.com/bhuaysan/Okarina-RGDS/releases) on the handheld. Open the APK and confirm the installation. If Android asks, allow installation from the app that opened the file.
+2. In internal shared storage, create a folder named `Okarina-RGDS` and copy your decrypted `.cci` or `.3ds` file into it.
+3. Open **Okarina**, grant **All files access** and return to the app.
+4. If you have several games, use **L/R** to select one. Press **A** or tap **Install & Play**. Keep the handheld on while Okarina checks your file, imports it and prepares graphics. The first start can take several minutes.
 
-The US Rev 1 game uses Vulkan at the default resolution (2× on RG DS, 3× on RG DDS).
-Allow a few minutes on first start for graphics preparation. Later starts reuse the
-cache. Other regions, 1× and the RG DS panel resolution use GLES. To load a Vulkan
-save state, use Vulkan at the same resolution again.
+Press **X** to change the launcher language. On later starts, press **SELECT** within two seconds to pause automatic play.
 
-Keep the builder and your game file for [Game settings](#settings) and updates.
-The builder stores your game's signing key in its private app data. With that key,
-**Rebuild with these settings** updates the installed game in place.
+Okarina keeps a private copy of the imported game. Keep your original file in case you reinstall the app. Your saves and save states stay in `Okarina-RGDS/saves` and `Okarina-RGDS/states`.
 
-If you uninstall the builder or clear its data, the game still runs and its in-game
-menu still works. You lose the signing key. Reinstalling the builder restores access
-to **Game settings** with your game file, but the next build uses a new key.
-Android then requires a one-time reinstall of the game. You can cancel and keep playing
-the installed version.
-
-Before choosing **Reinstall**, back up the entire `Okarina-RGDS` folder and leave it in
-place. Your saves and save states stay in that shared folder. Reinstalling the game
-resets its private settings.
-
-#### Upgrading from builder v0.0.1 or v0.0.2
-
-Builder v0.0.3 uses a new signing key. Android requires a **one-time reinstall**
-of the builder when moving from either older version. If you only want to play,
-you can keep the installed game and builder.
-
-1. Back up the entire `Okarina-RGDS` folder, including your saves and save states.
-   Make sure you still have your game file.
-2. Uninstall the old **builder**. Leave the game installed. Removing the builder
-   deletes the separate key it used to sign your game.
-3. Install the new builder and grant the permissions again when prompted.
-4. When you next build the game, the new builder uses a new game key. Android
-   requires reinstalling the game too. Confirm the replacement only after checking
-   your backup. Keep the shared `Okarina-RGDS` folder in place.
-
-From v0.0.3 onward, install builder updates over the existing version. Keep its
-app data so it can use the same game key for future updates.
+US Rev 1 uses Vulkan at 2× and at 3× on RG DDS. Other regions use GLES. To load a Vulkan save state, use Vulkan at the same resolution again.
 
 ### RG DS Plus
 
-1. Download `Okarina.sh` from the Releases page.
-2. On a computer, copy `Okarina.sh` and your game file into the folder `roms/3ds` on the handheld's card.
-3. On the handheld, open the "Nintendo 3DS" shelf, start "Okarina" and press A when it says it is installed. The menu restarts.
-4. Start your game from the "Nintendo 3DS" shelf. The first start checks the whole file.
+1. Download `Okarina.sh` from the Releases page on your computer.
+2. Copy it and your decrypted `.cci` or `.3ds` game file to `roms/3ds` on the handheld's card. Leave both files there.
+3. On the handheld, open **Nintendo 3DS → Okarina**. Press **A** for **Install & Play**. Keep the handheld on while it checks your file and prepares graphics. The game starts automatically.
+
+| Check the file on the top screen | Press A on the handheld | Wait for verification |
+| --- | --- | --- |
+| ![Detected game and region](site/images/plus-top.png) | ![Install and Play, language and back controls](site/images/plus-bottom.png) | ![Game verification progress](site/images/plus-check.png) |
+
+These screens were rendered on the host with a test file. If you have multiple compatible files, use **L/R** to choose. **X** switches the launcher between English, German, French, Spanish and Italian. The in-game menu controls the game language separately.
+
+Next time, open **Okarina** again. Your last game starts after two seconds. Press **A** to skip the wait, **SELECT** to pause automatic start or **B** to return to the shelf.
 
 At the default resolution the US version uses Vulkan. Other regions and custom resolutions use GLES. Vulkan can load older GLES save states. To load a state saved with Vulkan, use the default resolution and Vulkan again. On the first Vulkan start, allow several minutes for the handheld to prepare graphics from your game. Later starts reuse the shader cache. An effect outside the prepared set can still pause the game briefly.
 
 Hold the home key for 1.5 seconds to go back to the menu. Save in the game first.
 
-To update, copy the newer `Okarina.sh` over the old one and start "Okarina" again. Your saves stay. To uninstall, start "Okarina" and press Y; your saves stay in `/data/okarina`.
+To update, replace `Okarina.sh` and open **Okarina**. Check the version change and press **A**.
+To uninstall, open **Okarina**, press **Y** before automatic start and confirm with **A**. Then delete `Okarina.sh` from the card. Both operations keep your saves in `/data/okarina`. Older installations may still show separate game entries until the next reboot after uninstalling.
 
 ## Controls
 
@@ -139,27 +111,9 @@ To change L2, R2 and the D-pad, open the in-game menu with the key that has Anbe
 
 ## Settings
 
-On the RG DS and RG DDS, the game has one app-list entry, **Okarina RGDS**.
-Open **Game settings** from the builder in either of these ways.
+Press the **Anbernic key** during play to change controls, game language or frame rate and to save or load states. **R3** toggles the frame counter.
 
-- Just after installation, tap **Game settings** on the screen with **Play**.
-- Later, open the builder with your game file in `Okarina-RGDS`. Choose the file
-  if asked. Tap **Game settings** on the screen with **Rebuild with these settings**.
-
-Tap **Done** when finished. Changes take effect the next time you start the game.
-You can change the following without rebuilding.
-
-- Resolution. The RG DS has 2×, the panel's size and the 3DS size; the RG DDS has 3×, which is its panels' size, and the 3DS size.
-- Top screen, on the RG DS only: full panel (4:3), or the 3DS shape. The RG DDS's top panel has the 3DS shape (5:3).
-- Aim by motion: on or off, sensitivity, direction.
-- Frame counter at start.
-- Game language.
-
-Use **Build settings** to choose defaults for the next APK you build.
-
-Even without the builder, press the key with Anbernic's mark during play to change
-controls, game language or frame rate and to save or load states. R3 toggles the
-frame counter.
+On Android, Okarina starts at 2× with motion aiming enabled. The RG DS uses 4:3 and the RG DDS keeps its 5:3 panel shape. Use left or right on **Top screen size** to choose a resolution and screen shape. Restart the game to apply the change. **Game language** is independent of the launcher language.
 
 ## Problems
 
@@ -206,7 +160,7 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
 
 4. The CLI keeps its own signing key on your computer (by default in
    `~/.config/oot3d-builder/`). Keep it for updates. If the installed game was
-   signed with another key, including the Android builder's, back up
+   signed with another key, back up
    `Okarina-RGDS` and [uninstall the game](docs/development.md#signing-key) first.
    Leave the shared folder in place for your saves and save states.
 
@@ -240,7 +194,7 @@ explains how the experimental Plus backend shares images, prepares pipelines and
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-Open the builder APK or the game template as a ZIP and look in
+Open Okarina.apk, the builder APK or the game template as a ZIP and look in
 `assets/licenses/` for `LICENSE` and `THIRD-PARTY.txt`. On the Plus both files
 are in `/data/okarina/` after installation.
 
@@ -255,6 +209,6 @@ are in `/data/okarina/` after installation.
   platform APIs. Neither package ships these system libraries.
 
 For the matching build scripts and sources, follow the source link next
-to the download or check out the release tag. Only the game-free builder
+to the download or check out the release tag. Only the game-free Android launcher
 and Plus installer are release downloads. Keep locally generated game APKs
 private.

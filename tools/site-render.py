@@ -6,7 +6,7 @@
 release.json (written by the release workflow from the GitHub release):
     {
       "repo": "owner/name",
-      "file": "okarina-rgds-builder.apk",
+      "file": "Okarina.apk",
       "size": 11534336,                  # bytes of the APK
       "sha256": "<64 hex>",
       "plus": {"file": "Okarina.sh", "size": 9437184, "sha256": "<64 hex>"},   # the RG DS Plus's

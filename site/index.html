@@ -42,14 +42,14 @@
     <div class="hero-copy">
       <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-line" aria-hidden="true"><span class="logo-tag">RGDS</span></span></p>
       <h1 id="hero-title">A native port of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> for the RG&nbsp;DS, RG&nbsp;DS&nbsp;Plus and RG&nbsp;DDS.</h1>
-      <p class="lede">Up to 60 FPS on the top screen with US Rev 1. Now on Android and BananaOS.</p><p class="legal"><a href="#upgrade">Updating the Android builder? Back up your saves first.</a></p>
+      <p class="lede">Up to 60 FPS on the top screen on Android and BananaOS.</p>
 
       <div class="get">
-        <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/download/v0.0.0/okarina-rgds-builder.apk">
+        <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/download/v0.0.0/Okarina.apk">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
           <span class="download-text">
             <span class="download-title">RG DS and RG DDS</span>
-            <span class="download-meta"><span data-release="version">v0.1.0</span> <span data-release="channel">pre-release</span> · <span data-release="size">11 MB</span> · Android, the builder</span>
+            <span class="download-meta"><span data-release="version">v0.1.0</span> <span data-release="channel">pre-release</span> · <span data-release="size">11 MB</span> · Android, <span data-release="file">Okarina.apk</span></span>
           </span>
         </a>
         <a class="quiet-link" data-release-href="source" href="https://github.com/OWNER/REPO/tree/v0.0.0">Source for RG DS and RG DDS (<span data-release="version">v0.0.0</span>)</a>
@@ -74,12 +74,12 @@
       <h2 id="features-title">Features</h2>
     </header>
     <dl class="needs">
-      <div><dt>Up to 60 FPS</dt><dd>With US Rev 1, the RG DDS starts in 60 FPS mode. The RG DS and RG DS Plus start at 30 FPS. Choose &ldquo;Pictures a second&rdquo; in the game menu to switch. European and Japanese copies run at 30 FPS.</dd></div>
+      <div><dt>Up to 60 FPS</dt><dd>The RG DDS starts in 60 FPS mode. The RG DS and RG DS Plus start at 30 FPS. Choose &ldquo;Pictures a second&rdquo; in the game menu to switch. Interpolation works with US Rev 1, European and Japanese copies.</dd></div>
       <div><dt>Vulkan graphics</dt><dd>US Rev 1 uses Vulkan at the default resolution. Allow a few minutes for the first launch. Later starts reuse the graphics cache.</dd></div>
-      <div><dt>Sharper picture</dt><dd>Three times the 3DS resolution on the RG&nbsp;DDS, twice on the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus.</dd></div>
+      <div><dt>Sharper picture</dt><dd>All three handhelds start at twice the 3DS resolution. On RG&nbsp;DDS, choose 3× in the game menu for full panel resolution.</dd></div>
       <div><dt>The whole top screen</dt><dd>On the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus the view is widened to 4:3. The RG&nbsp;DDS's top panel has the 3DS's own shape. No black bars, nothing stretched.</dd></div>
       <div><dt>Save states</dt><dd>Save anywhere and pick up from there. Keep save states on the same device model. For Vulkan states, use the same resolution and Vulkan again.</dd></div>
-      <div><dt>Aim by motion</dt><dd>Tilt the handheld to aim, as with the 3DS gyro. Switch it on or off and set its sensitivity. On the RG&nbsp;DS and RG&nbsp;DDS; the RG&nbsp;DS&nbsp;Plus has no motion sensor.</dd></div>
+      <div><dt>Aim by motion</dt><dd>Tilt the handheld to aim, as with the 3DS gyro. On the RG&nbsp;DS and RG&nbsp;DDS; the RG&nbsp;DS&nbsp;Plus has no motion sensor.</dd></div>
     </dl>
   </section>
 
@@ -90,7 +90,7 @@
     <dl class="needs">
       <div><dt>An Anbernic RG DS, RG DS Plus or RG DDS</dt><dd>The RG DS and RG DDS with their Android, the RG DS Plus with BananaOS. Other devices are not supported.</dd></div>
       <div><dt>Your own copy of the game</dt><dd>The US (Rev&nbsp;1), European or Japanese version as a decrypted <code>.cci</code> or <code>.3ds</code> file, made from your own cartridge.</dd></div>
-      <div><dt>1.5 GB of free storage</dt><dd>For the build on Android. The finished game takes about 500 MB.</dd></div>
+      <div><dt>Free storage</dt><dd>Allow 1.5 GB on Android for the import. On RG DS Plus, leave 256 MiB free after copying both files.</dd></div>
     </dl>
   </section>
 
@@ -99,25 +99,29 @@
       <h2 id="install-title">Install</h2>
       <p>On the RG DS and RG DDS. No computer needed.</p>
     </header>
-    <p class="aside" id="upgrade"><strong>Updating from v0.0.1 or v0.0.2?</strong> Back up the entire <code>Okarina-RGDS</code> folder and keep it in place. Uninstall only the old builder. The signing key changed, so Android will also ask you to reinstall the game when you rebuild. Check your backup before confirming.</p>
     <ol class="steps">
-      <li><h3>Install the builder</h3><p>Open the APK on your RG DS or RG DDS and confirm the installation.</p></li>
-      <li><h3>Copy your game</h3><p>Create an <code>Okarina-RGDS</code> folder in device storage and copy your game file into it.</p></li>
-      <li><h3>Build and install</h3><p>Grant All files access, choose your game and tap Build and install. Allow installs from the builder when prompted.</p></li>
-      <li><h3>Play</h3><p>Confirm the installation and tap Play. Keep the builder and its app data for updates.</p></li>
+      <li><h3>Install Okarina.apk</h3><p>Download Okarina.apk on your handheld, open it and confirm the installation. If Android asks, allow installation from the app that opened the file.</p></li>
+      <li><h3>Copy your game</h3><p>Create a folder named <code>Okarina-RGDS</code> in internal shared storage. Copy your decrypted <code>.cci</code> or <code>.3ds</code> file into it.</p></li>
+      <li><h3>Install &amp; Play</h3><p>Open Okarina, grant All files access and return to Okarina. Press A or tap Install &amp; Play. Keep the handheld on while it prepares graphics.</p></li>
     </ol>
-    <p class="aside">To change settings, build again. It installs as an update.</p>
-
+    <p class="aside">Use L/R to select a game or X to change the launcher language. On later starts, press SELECT within two seconds to pause automatic play. Press the Anbernic key during play for game settings.</p>
     <header class="block-head block-sub" id="install-plus">
       <h3>On the RG DS Plus</h3>
       <p>With a computer that can write to the handheld's card.</p>
     </header>
     <ol class="steps">
-      <li><h3>Copy two files to the card</h3><p><code>Okarina.sh</code> and your game file go into the folder <code>roms/3ds</code>.</p></li>
-      <li><h3>Install</h3><p>On the handheld, open the &ldquo;Nintendo 3DS&rdquo; shelf, start &ldquo;Okarina&rdquo; and press A when it says it is installed. The menu restarts.</p></li>
-      <li><h3>Play</h3><p>Start your game from the &ldquo;Nintendo 3DS&rdquo; shelf. The first start checks the whole file and can take several minutes. Hold the home key for 1.5&nbsp;seconds to go back to the menu.</p></li>
+      <li><h3>Copy two files to the card</h3><p>Put <code>Okarina.sh</code> and your decrypted <code>.cci</code> or <code>.3ds</code> file in <code>roms/3ds</code>. Leave 256 MiB free for setup and initial caches.</p></li>
+      <li><h3>Open Okarina</h3><p>On the Nintendo 3DS shelf, open Okarina. Use L/R to switch games or X to change the launcher language.</p></li>
+      <li><h3>Press A for Install &amp; Play</h3><p>Keep the device on. Checking the game and preparing graphics can take several minutes. The game starts automatically.</p></li>
     </ol>
-    <p class="aside">To update, copy the newer <code>Okarina.sh</code> over the old one and start &ldquo;Okarina&rdquo; again. Your saves stay.</p>
+    <details>
+      <summary>See the installation screens</summary>
+      <p>These examples use a test file rendered on the host. Check the game on the top screen, press A and wait for verification.</p>
+      <img src="images/plus-top.png" width="300" style="max-width:100%" loading="lazy" alt="The detected game and region">
+      <img src="images/plus-bottom.png" width="300" style="max-width:100%" loading="lazy" alt="A for Install and Play, X for language, B for back">
+      <img src="images/plus-check.png" width="300" style="max-width:100%" loading="lazy" alt="File check progress">
+    </details>
+    <p class="aside">Next time, open Okarina again. Press SELECT within two seconds to pause automatic start. Save and hold Home for 1.5 seconds to quit. To update, replace <code>Okarina.sh</code> and confirm with A. To uninstall, press Y at startup and confirm with A, then delete <code>Okarina.sh</code>. Your saves stay.</p>
   </section>
 
   <section class="block" id="faq" aria-labelledby="faq-title">
@@ -135,7 +139,7 @@
       </details>
       <details>
         <summary><span>Which game files work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The US version (Rev&nbsp;1), the European version or the Japanese version, decrypted, as <code>.cci</code> or <code>.3ds</code>. <code>.cia</code> and <code>.cxi</code> files are not accepted. The builder checks the file before it builds.</p>
+        <p>The US version (Rev&nbsp;1), the European version or the Japanese version, decrypted, as <code>.cci</code> or <code>.3ds</code>. <code>.cia</code> and <code>.cxi</code> files are not accepted. Okarina checks the file during installation.</p>
       </details>
       <details>
         <summary><span>Why only these handhelds?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
@@ -174,7 +178,7 @@
       <p>Written clean-room from public documentation and observed behaviour. No code is taken from emulators or decompilations.</p>
       <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on each handheld. The forest in the background is AI-generated too (Google Gemini).</p>
       <div class="check">
-        <span class="check-label">SHA-256 of <span data-release="file">okarina-rgds-builder.apk</span></span>
+        <span class="check-label">SHA-256 of <span data-release="file">Okarina.apk</span></span>
         <code class="hash hash-apk" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
         <button type="button" class="copy" data-copy=".hash-apk">Copy</button>
       </div>

@@ -32,12 +32,13 @@ else
   echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
 fi
 
-# The release game has one launcher entry. The builder opens its settings.
-if sed -n '/^## Settings$/,/^## /p' README.md | grep -qF '**Game settings**' &&
-   ! grep -qiF 'Okarina RGDS Settings' README.md; then
-  echo "ok:   README points to Game settings without a separate launcher entry"
+# First-time players install one APK and open settings in the game.
+if sed -n '/^## Install$/,/^## Controls$/p' README.md | grep -qF 'Okarina.apk' &&
+   sed -n '/^## Settings$/,/^## /p' README.md | grep -qF '**Top screen size**' &&
+   ! sed -n '/^## Install$/,/^## Problems$/p' README.md | grep -qiF builder; then
+  echo "ok:   README covers Android installation and in-game settings"
 else
-  echo "FAIL: check the Android settings instructions in README.md"
+  echo "FAIL: check the Android installation and settings instructions in README.md"
   fail=1
 fi
 

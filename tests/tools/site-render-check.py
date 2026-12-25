@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 work = Path(sys.argv[1]); work.mkdir(parents=True, exist_ok=True)
 fail = 0
 
-GOOD = {"repo": "someone/okarina-rgds", "file": "okarina-rgds-builder.apk", "size": 11534336,
+GOOD = {"repo": "someone/okarina-rgds", "file": "Okarina.apk", "size": 11534336,
         "sha256": "ab" * 32,
         "plus": {"file": "Okarina.sh", "size": 9437184, "sha256": "cd" * 32},
         "releases": [{"tag": "v0.2.0", "date": "2026-12-20", "prerelease": True, "notes": ["Second <one>."]},
@@ -36,7 +36,7 @@ page = (out / "index.html").read_text() if r.returncode == 0 else ""
 check(r.returncode == 0, "site-render: a good release renders")
 check("OWNER/REPO" not in page and "Sample entry" not in page and "0" * 64 not in page,
       "site-render: no sample value is left in the page")
-check('href="https://github.com/someone/okarina-rgds/releases/download/v0.2.0/okarina-rgds-builder.apk"' in page,
+check('href="https://github.com/someone/okarina-rgds/releases/download/v0.2.0/Okarina.apk"' in page,
       "site-render: the download points at the newest release's asset by its tag (not /latest, which skips pre-releases)")
 check('data-release="version">v0.2.0<' in page and 'data-release="size">11 MB<' in page
       and f'data-release="sha256">{"ab" * 32}<' in page, "site-render: version, size and hash come from the release")
@@ -51,6 +51,13 @@ check(all((out / "images" / f"forest-{n}.webp").exists() for n in ("back", "mid"
 css = (ROOT / "site/style.css").read_text()
 check(all(f'url("images/forest-{n}.webp")' in css for n in ("back", "mid", "near")),
       "site: the stylesheet names each forest layer by the path it is copied to")
+
+check("Interpolation works with US Rev 1, European and Japanese copies." in page
+      and "All three handhelds start at twice" in page,
+      "site-render: launcher graphics options")
+check("Install Okarina.apk" in page and "All files access" in page and "Install &amp; Play" in page
+      and "builder" not in page.lower() and "#upgrade" not in page,
+      "site-render: first-time Android installation")
 
 # Render an older tag too, independently of the checkout that runs the renderer.
 for release in GOOD["releases"]:
