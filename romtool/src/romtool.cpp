@@ -2105,10 +2105,10 @@ bool sync_path(const fs::path& p, int flags, std::string* err) {
 }
 
 romcore::Check import_rom(const char* path, const char* out_dir, romcore::ProgressFn fn,
-                          void* ctx) {
+                          void* ctx, const char* data_dir = nullptr) {
   using romcore::Kind;
-  const fs::path dir(out_dir);
-  const fs::path romfs = dir / "romfs.bin", romfs_part = dir / "romfs.bin.part";
+  const fs::path dir(out_dir), data(data_dir ? data_dir : out_dir);
+  const fs::path romfs = data / "romfs.bin", romfs_part = data / "romfs.bin.part";
   const fs::path elf = dir / "code.elf", elf_part = dir / "code.elf.part";
   // Nothing of an earlier import survives, whole or half: the caller's stamp is gone with it.
   const auto clear = [&] {
@@ -2148,6 +2148,7 @@ romcore::Check import_rom(const char* path, const char* out_dir, romcore::Progre
   if (!ec) fs::rename(romfs_part, romfs, ec);
   if (ec) return refuse(Kind::write, "rename: " + ec.message());
   if (!sync_path(dir, O_RDONLY | O_DIRECTORY, &err)) return refuse(Kind::write, err);
+  if (data != dir && !sync_path(data, O_RDONLY | O_DIRECTORY, &err)) return refuse(Kind::write, err);
   c.romfs_offset = 0;  // the range is now the whole of romfs.bin
   return c;
 }
@@ -2267,8 +2268,9 @@ Check identify(const char* path) {
   return c;
 }
 
-Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress, void* ctx) {
-  return import_rom(rom, out_dir, progress, ctx);
+Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress, void* ctx,
+                   const char* data_dir) {
+  return import_rom(rom, out_dir, progress, ctx, data_dir);
 }
 
 bool write_code_elf(const char* path, const char* out_dir, std::string* err) {

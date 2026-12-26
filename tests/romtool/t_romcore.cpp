@@ -159,6 +159,18 @@ int main(int argc, char** argv) {
              ip.total == seen.total,
          "the import's progress grows to check()'s total");
 
+  const std::string card = scratch + "/card", code = scratch + "/private";
+  fs::create_directories(card);
+  fs::create_directories(code);
+  const auto split = romcore::import_romfs(good, code.c_str(), nullptr, nullptr, card.c_str());
+  expect(split.kind == romcore::Kind::ok && slurp(card + "/romfs.bin") == copy &&
+             slurp(code + "/code.elf") == cli && !exists(card + "/code.elf") &&
+             !exists(code + "/romfs.bin"), "the SD import writes only game data to the card");
+  const auto failed = romcore::import_romfs(bad, code.c_str(), nullptr, nullptr, card.c_str());
+  expect(failed.kind != romcore::Kind::ok && !exists(card + "/romfs.bin") &&
+             !exists(card + "/romfs.bin.part") && !exists(code + "/code.elf"),
+         "a refused split import clears both staging directories");
+
   // Refusals leave nothing, an earlier import's files included: a changed RomFS block (verif,
   // found while level 3 is copied or before), another title (refused by the headers), an ExeFS
   // hash that fails (refused before any byte is copied), a stop, a missing ROM.

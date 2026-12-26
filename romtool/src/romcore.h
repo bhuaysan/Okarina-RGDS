@@ -49,8 +49,10 @@ Check check(const char* path, ProgressFn progress = nullptr, void* ctx = nullptr
 // --romfs <out_dir>/romfs.bin:0:<romfs_size> (romfs_offset is 0). On any other kind out_dir
 // holds none of romfs.bin, code.elf or their .part files - also none of an earlier import's.
 // out_dir must exist. Progress counts the bytes hashed, as check()'s does.
+// Android can direct just romfs.bin and its .part file to a separate
+// staging directory on removable storage. The executable stays private.
 Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress = nullptr,
-                   void* ctx = nullptr);
+                   void* ctx = nullptr, const char* data_dir = nullptr);
 
 // <out_dir>/code.elf from the ROM's .code, as `romtool elf` writes it. False with *err set if
 // the ROM has no readable .code or the file cannot be written.
