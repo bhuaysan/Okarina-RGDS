@@ -1,4 +1,4 @@
-// The player's folder in shared storage (ROADMAP item 140, 144, D51, D61): the ROM, saves/,
+// The player's folder in shared storage: the ROM, saves/,
 // states/ and logs/ live in <storage root>/Okarina-RGDS. Until D61 (owner 2026-12-09) it was
 // OoT3D-Native; the first start of the game app or of the builder after the update moves the old
 // folder once, so the player's saves stay. Without android.*, so tests/app/SharedFolderTest.java
@@ -21,6 +21,8 @@
 package dev.okarina.app;
 
 import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public final class SharedFolder {
     private SharedFolder() {
@@ -30,6 +32,31 @@ public final class SharedFolder {
     public static final String NAME = "Okarina-RGDS";
     /** Its name before D61, moved once by settle(). */
     public static final String OLD_NAME = "OoT3D-Native";
+
+    // Keep only the volume ID in preferences. Resolve it against Android's
+    // current mounts on each scan and again before starting the game.
+    static final class Volumes {
+        static final String INTERNAL = "internal";
+        private final Map<String, File> roots = new LinkedHashMap<>();
+
+        Volumes(File primary) {
+            roots.put(INTERNAL, primary);
+        }
+
+        void addCard(String uuid, File root) {
+            if (uuid != null && !uuid.isEmpty() && root != null && !roots.containsValue(root))
+                roots.putIfAbsent(uuid, root);
+        }
+
+        String[] ids() { return roots.keySet().toArray(new String[0]); }
+
+        File resolve(String id) {
+            // Ask on the first launch with a card. Never silently substitute
+            // internal storage for a remembered card that is missing.
+            if (id == null && roots.size() == 1) return roots.get(INTERNAL);
+            return roots.get(id);
+        }
+    }
 
     /** What settle() found or did. */
     public enum Outcome {
@@ -50,6 +77,13 @@ public final class SharedFolder {
         if (hasNew) return Outcome.BOTH;
         if (!old.isDirectory()) return Outcome.FAILED;
         return old.renameTo(now) ? Outcome.MOVED : Outcome.FAILED;
+    }
+
+    /** After settle(), create the import folder if missing. A null listing means
+     * the folder is unavailable, distinct from an empty first-run folder. */
+    static String[] listForImport(File folder) {
+        if (!folder.isDirectory() && !folder.mkdir() && !folder.isDirectory()) return null;
+        return folder.list();
     }
 
     /** The refusal for BOTH or FAILED, naming both paths; null for the other outcomes. */

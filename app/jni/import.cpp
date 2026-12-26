@@ -1,4 +1,4 @@
-// The import of the player's ROM on the device (ROADMAP item 144, D51; docs/builder.md "The
+// The import of the player's ROM on the device (docs/builder.md "The
 // second way"): Main.java runs importGame on a thread of its own and polls the progress;
 // romcore::import_romfs (romtool/src/romcore.h, built into the app with -DROMTOOL_NO_MAIN) checks
 // and copies in one pass. One import at a time (g_mu); a stop names the import it is for (`id`,
@@ -44,9 +44,10 @@ int64_t now_ms() {
 
 // "<kind>\n<romfs size>\n<detail>"; kind is romcore::kind_name's. out_dir must exist.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_importGame(
-    JNIEnv* env, jclass, jstring rom, jstring out_dir, jlong id) {
+    JNIEnv* env, jclass, jstring rom, jstring out_dir, jstring data_dir, jlong id) {
   const char* r = env->GetStringUTFChars(rom, nullptr);
   const char* o = env->GetStringUTFChars(out_dir, nullptr);
+  const char* data = env->GetStringUTFChars(data_dir, nullptr);
   // Kept past the return: tests/app's stand-in NewStringUTF keeps the pointer, JNI copies it.
   static thread_local std::string result;
   {
@@ -59,13 +60,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_importGame(
     if (ctx.id <= g_stop.load()) {
       // import_romfs's promise holds here too: nothing of an earlier import is left.
       std::error_code ec;
-      for (const char* n : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"})
+      for (const char* n : {"romfs.bin", "romfs.bin.part"})
+        std::filesystem::remove(std::filesystem::path(data) / n, ec);
+      for (const char* n : {"code.elf", "code.elf.part"})
         std::filesystem::remove(std::filesystem::path(o) / n, ec);
       c.kind = romcore::Kind::stopped;
       c.detail = "stopped before it began";
     } else {
       LOG("import %lld: %s into %s", (long long)id, r, o);
-      c = romcore::import_romfs(r, o, on_progress, &ctx);
+      c = romcore::import_romfs(r, o, on_progress, &ctx, data);
     }
     // A refusal's detail may quote hashes read from the ROM ("expected <hex> got <hex>"): no
     // ROM-derived bytes in logs (AGENTS.md section 1), so it is cut there, for logcat and Java.
@@ -79,6 +82,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_importGame(
   }
   env->ReleaseStringUTFChars(rom, r);
   env->ReleaseStringUTFChars(out_dir, o);
+  env->ReleaseStringUTFChars(data_dir, data);
   return env->NewStringUTF(result.c_str());
 }
 

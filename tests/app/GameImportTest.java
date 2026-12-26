@@ -1,4 +1,4 @@
-// Host test of app/src/dev/okarina/app/GameImport.java (ROADMAP item 144): which files are
+// Host test of app/src/dev/okarina/app/GameImport.java: which files are
 // ROMs, the stamp that makes an import count, import.cpp's result, the language. With the argument
 // "dump" it prints every refusal as "<lang>\t<kind>\t<line 1>\t<line 2>" for tests/app/run.sh,
 // which compares them with builder/oot3d_builder/gui.py's. Last line "PASS game-import".
@@ -35,6 +35,15 @@ public final class GameImportTest {
             System.out.println("-\trom_kinds\t" + String.join(" ", GameImport.ROM_KINDS) + "\t");
             return;
         }
+        long mb = GameImport.MB;
+        check(GameImport.hasRoom(false, 510 * mb, 0)
+                && !GameImport.hasRoom(false, 510 * mb - 1, 1000 * mb),
+              "internal installation requires the full budget on the device");
+        check(GameImport.hasRoom(true, 10 * mb, 500 * mb)
+                && !GameImport.hasRoom(true, 10 * mb - 1, 1000 * mb)
+                && !GameImport.hasRoom(true, 1000 * mb, 500 * mb - 1),
+              "card installation checks each volume independently, down to one byte");
+
         final List<String> roms = GameImport.roms(new String[] {"saves", "b.3DS", "a.cci",
                 "notes.txt", "x.cia", ".hidden.cci", "c.cci.part", "states", "Z.CCI"});
         check(roms.equals(Arrays.asList("Z.CCI", "a.cci", "b.3DS")),

@@ -110,6 +110,8 @@ import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.graphics.Color;
@@ -225,7 +227,7 @@ public final class Main extends Activity {
     // item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
     // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
-    private static native String importGame(String rom, String outDir, long id);
+    private static native String importGame(String rom, String outDir, String dataDir, long id);
     private static native long importDone();
     private static native long importTotal();
     private static native void importStop(long id);
@@ -314,7 +316,7 @@ public final class Main extends Activity {
         // The standalone app ignores the old settings screen, including files left by updates.
         if (launcher != null) {
             return Settings.launcher(Launcher.displaySettings(
-                    new File(getFilesDir(), "settings.txt").getPath(), Settings.rgDds(panelSize)));
+                    new File(runtimeFiles(), "settings.txt").getPath(), Settings.rgDds(panelSize)));
         }
         final boolean built = hasAsset("", SettingsScreen.FILE);
         final Properties file = settingsFile(built);
@@ -429,13 +431,58 @@ public final class Main extends Activity {
         if (code == ASK_STORAGE) update();  // before API 30: granted or not, update() decides
     }
 
-    // Item 160 (D61): the folder's old name Okarina-RGDS/ moves to Okarina-RGDS/ once, by a
-    // rename, before anything touches the folder (SharedFolder's rule; the builder APK applies the
-    // same one, whichever starts first). Both there or a failed rename: the start is refused with
-    // both paths named, nothing merged or deleted. Called with the storage access granted.
+    private File selectedRoot;
+
     @SuppressWarnings("deprecation")
+    private File storageRoot() {
+        return selectedRoot != null ? selectedRoot : Environment.getExternalStorageDirectory();
+    }
+
+    @SuppressWarnings("deprecation")
+    private SharedFolder.Volumes volumes() {
+        SharedFolder.Volumes result = new SharedFolder.Volumes(Environment.getExternalStorageDirectory());
+        if (Build.VERSION.SDK_INT >= 30) {
+            for (StorageVolume volume : getSystemService(StorageManager.class).getStorageVolumes()) {
+                if (!volume.isPrimary() && volume.isRemovable()
+                        && Environment.MEDIA_MOUNTED.equals(volume.getState()))
+                    result.addCard(volume.getUuid(), volume.getDirectory());
+            }
+        }
+        return result;
+    }
+
+    private File runtimeFiles() {
+        return store == null ? getFilesDir() : store.files;
+    }
+
+    private GameStore selectedStore() throws IOException {
+        String id = launcher.volumeId();
+        if (id == null || SharedFolder.Volumes.INTERNAL.equals(id))
+            return new GameStore(getFilesDir());
+        // Only accept a single directory component supplied by Android.
+        if (!id.matches("[A-Za-z0-9_-]+")) throw new IOException("Invalid volume ID");
+        StorageManager manager = getSystemService(StorageManager.class);
+        for (File dir : getExternalFilesDirs(null)) {
+            if (dir == null) continue;
+            StorageVolume volume = manager.getStorageVolume(dir);
+            if (volume == null || !id.equals(volume.getUuid()) || volume.isPrimary()
+                    || !Environment.MEDIA_MOUNTED.equals(volume.getState())) continue;
+            File files = new File(getFilesDir(), "card-" + id);
+            if (!files.isDirectory() && !files.mkdirs()) throw new IOException("Cannot create " + files);
+            return new GameStore(files, dir);
+        }
+        throw new IOException("SD card app storage unavailable: " + id);
+    }
+
+    void chooseStorage() {
+        chosen = false;
+        importing = true;
+        launcher.locations(volumes(), Settings.rgDds(panelSize));
+    }
+
+    // Migrate the old folder only on the selected volume, before creating anything.
     private boolean settleFolder() {
-        final File root = Environment.getExternalStorageDirectory();
+        final File root = storageRoot();
         final SharedFolder.Outcome o = SharedFolder.settle(root);
         Log.i(TAG, "folder: " + o + " (" + new File(root, SharedFolder.NAME) + ")");
         final String why = SharedFolder.refusal(o, root, de);
@@ -445,15 +492,13 @@ public final class Main extends Activity {
         return false;
     }
 
-    @SuppressWarnings("deprecation")
-    private static File sharedSaves() {
-        return new File(Environment.getExternalStorageDirectory(), SHARED_SAVES);
+    private File sharedSaves() {
+        return new File(storageRoot(), SHARED_SAVES);
     }
 
     // Item 140: the savestates beside the saves (app.cpp shared_states_path makes the same path).
-    @SuppressWarnings("deprecation")
-    private static File sharedStates() {
-        return new File(Environment.getExternalStorageDirectory(), SHARED_STATES);
+    private File sharedStates() {
+        return new File(storageRoot(), SHARED_STATES);
     }
 
     // What a packaged game kept in its private storage before item 140 moves over once: `from`
@@ -556,7 +601,7 @@ public final class Main extends Activity {
     private static final String GAME_DIR = "game", GAME_STAMP = "stamp";
 
     private File gameDir() {
-        return new File(getFilesDir(), GAME_DIR);
+        return new File(runtimeFiles(), GAME_DIR);
     }
 
     // "<files>/game/romfs.bin:0:<size>" when files/game/ holds a whole import (its stamp matches
@@ -577,10 +622,13 @@ public final class Main extends Activity {
 
     // The stamp after import_romfs has synced and renamed both files: through stamp.tmp, synced,
     // renamed; only then does the import count.
-    private void writeStamp(File dir) throws IOException {
+    private void writeStamp(File dir, String expectedSize) throws IOException {
+        long size = new File(dir, "romfs.bin").length();
+        if (size <= 0 || !Long.toString(size).equals(expectedSize))
+            throw new IOException("Imported RomFS missing or incomplete");
         final File elf = new File(dir, "code.elf");
         final long[] e = sizeAndCrc(elf);
-        final String text = GameImport.stampFor(new File(dir, "romfs.bin").length(), e[0], e[1]);
+        final String text = GameImport.stampFor(size, e[0], e[1]);
         final File tmp = new File(dir, GAME_STAMP + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
@@ -738,6 +786,12 @@ public final class Main extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        // The player may have copied the ROM in a file manager. Leave an
+        // existing selection, an import in progress or its refusal alone.
+        if (launcher != null && launcher.waitingForRom()) {
+            scanAgain();
+            return;
+        }
         update();
     }
 
@@ -846,9 +900,8 @@ public final class Main extends Activity {
         }
     };
 
-    @SuppressWarnings("deprecation")
-    private static File romFolder() {
-        return new File(Environment.getExternalStorageDirectory(), GameImport.FOLDER);
+    private File romFolder() {
+        return new File(storageRoot(), GameImport.FOLDER);
     }
 
     private Button importButton(CharSequence label, boolean primary, LinearLayout to,
@@ -940,10 +993,25 @@ public final class Main extends Activity {
         }
     }
 
+    private GameStore.Original importSource;
+
+    boolean removeOriginal(GameStore.Original original) {
+        try {
+            // Check the installed files again after the confirmation screen.
+            // A card may have been removed while the player was deciding.
+            return hasStorage() && storageRoot().equals(volumes().resolve(launcher.volumeId()))
+                    && importedRomfs() != null && original.deleteIfUnchanged();
+        } catch (IOException | SecurityException x) {
+            Log.w(TAG, "Cannot remove original ROM", x);
+            return false;
+        }
+    }
+
     private void startImport(File rom) {
         if (launcher != null) launcher.progress(0);
         else importScreen(GameImport.text("title", de), GameImport.importing(rom.getName(), de));
         final File dir = launcher != null ? store.staging : gameDir();
+        File importData = dir;
         new File(dir, GAME_STAMP).delete();  // the files below do not count until it is back
         if (!dir.isDirectory() && !dir.mkdirs()) {
             importFinished(rom, "write\n0\ncannot make " + dir);
@@ -954,8 +1022,16 @@ public final class Main extends Activity {
         for (String n : new String[] {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
             new File(dir, n).delete();
         }
-        if (dir.getUsableSpace() < GameImport.NEED_BYTES) {
-            importFinished(rom, "write\n0\n" + dir.getUsableSpace() + " bytes free");
+        try {
+            if (store != null) importData = store.prepareData();
+        } catch (IOException x) {
+            Log.e(TAG, "Cannot stage game data", x);
+            importFinished(rom, "write\n0\n" + x.getMessage());
+            return;
+        }
+        boolean onCard = !importData.equals(dir);
+        if (!GameImport.hasRoom(onCard, dir.getUsableSpace(), onCard ? importData.getUsableSpace() : 0)) {
+            importFinished(rom, "write\n0\ninsufficient installation space");
             return;
         }
         if (launcher == null) {
@@ -966,12 +1042,13 @@ public final class Main extends Activity {
             importCount.setText(GameImport.text("headers", de));
             importButton(GameImport.text("cancel", de), false, v -> importStop(importId)).requestFocus();
         }
+        importSource = launcher == null ? null : GameStore.Original.capture(rom);
         final long id = IMPORT_IDS.incrementAndGet();
         importId = id;
         poll.postDelayed(importPoll, 200);
-        final String out = dir.getPath();
+        final String out = dir.getPath(), data = importData.getPath();
         new Thread(() -> {
-            final String result = importGame(rom.getPath(), out, id);
+            final String result = importGame(rom.getPath(), out, data, id);
             runOnUiThread(() -> {
                 if (!isDestroyed() && importId == id) importFinished(rom, result);
             });
@@ -980,11 +1057,13 @@ public final class Main extends Activity {
 
     private void importFinished(File rom, String result) {
         importId = 0;
+        GameStore.Original source = importSource;
+        importSource = null;
         poll.removeCallbacks(importPoll);
         final String[] r = GameImport.parse(result);
         if (r[0].equals("ok")) {
             try {
-                writeStamp(launcher == null ? gameDir() : store.staging);
+                writeStamp(launcher == null ? gameDir() : store.staging, r[1]);
                 if (launcher != null) store.publish();
             } catch (IOException x) {
                 Log.e(TAG, "import: the stamp cannot be written: " + x.getMessage());
@@ -995,7 +1074,7 @@ public final class Main extends Activity {
         if (!r[0].equals("ok")) {
             Log.i(TAG, "import: refused " + rom.getName() + ": " + r[0] + " " + r[2]);
             if (launcher != null) {
-                launcher.refusal(r[0], getFilesDir().getUsableSpace());
+                launcher.refusal(r[0], storageRoot());
                 return;
             }
             final String[] words = GameImport.refusal(r[0], r[2], de);
@@ -1013,7 +1092,8 @@ public final class Main extends Activity {
         Log.i(TAG, "import: done, " + rom.getName() + " may be deleted");
         if (launcher != null) {
             launcher.imported(rom);
-            launchChoice(null);
+            if (source == null) launchChoice(null);
+            else launcher.afterInstall(source, false);
             return;
         }
         importScreen(GameImport.text("title", de), GameImport.done(rom.getName(), de));
@@ -1224,7 +1304,7 @@ public final class Main extends Activity {
         final long id = SHADER_IDS.incrementAndGet();
         shaderId = id;
         shaderPack = packedShaders();
-        final String files = getFilesDir().getPath(), pack = shaderPack;
+        final String files = runtimeFiles().getPath(), pack = shaderPack;
         final long t0 = android.os.SystemClock.elapsedRealtime();
         Log.i(TAG, "shaders: prepare " + id);
         poll.postDelayed(shaderPoll, 100);
@@ -1266,7 +1346,6 @@ public final class Main extends Activity {
         String sharedSave = "", gameRomfs = "";
         boolean packaged = false;
         try {
-            cfg = settings(i);
             if (image.isEmpty() && hasAsset("game", "code.elf") && hasAsset("game", "romfs.bin")) {
                 // Item 140: the saves in shared storage need its access first. Without it the run
                 // waits (it never starts with the saves elsewhere): the settings screen opens
@@ -1291,9 +1370,31 @@ public final class Main extends Activity {
                     waitForStorage(true);
                     return;
                 }
-                if (launcher != null && launcher.visible()) launcher.hide();
+                if (launcher != null) {
+                    if (launcher.visible()) launcher.hide();
+                    SharedFolder.Volumes available = volumes();
+                    selectedRoot = available.resolve(launcher.volumeId());
+                    if (selectedRoot == null) {
+                        answeredStorage();
+                        chosen = false;
+                        importing = true;
+                        launcher.locations(available, Settings.rgDds(panelSize));
+                        return;
+                    }
+                }
                 if (!settleFolder()) return;
-                if (store != null) store.recover();
+                if (launcher != null) {
+                    try {
+                        store = selectedStore();
+                        store.recover();
+                    } catch (IOException x) {
+                        Log.e(TAG, "Installation storage unavailable", x);
+                        chosen = false;
+                        importing = true;
+                        launcher.storageError(Settings.rgDds(panelSize), x.getMessage());
+                        return;
+                    }
+                }
                 gameRomfs = importedRomfs();
                 if (launcher != null && (!chosen || gameRomfs == null)) {
                     answeredStorage();
@@ -1309,6 +1410,7 @@ public final class Main extends Activity {
                 if (!i.hasExtra("save")) sharedSave = sharedSaveDir();
                 packaged = true;
             }
+            cfg = settings(i);
         } catch (Settings.Refused | IOException | PackageManager.NameNotFoundException x) {
             refuse(x.getMessage());
             return;
@@ -1363,7 +1465,7 @@ public final class Main extends Activity {
         shown = true;
         final Display lower = getSystemService(DisplayManager.class).getDisplay(displayId[1]);
         motionRotation(lower != null ? lower.getRotation() : 0);
-        run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
+        run = start(surface[0], surface[1], displayId[0], displayId[1], runtimeFiles().getPath(),
               getApplicationInfo().nativeLibraryDir, frames,
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
@@ -1424,7 +1526,6 @@ public final class Main extends Activity {
         layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         if (getPackageName().equals("dev.okarina.launcher")) {
-            store = new GameStore(getFilesDir());
             launcher = new Launcher(this);
             layout.addView(launcher.panel(this, onActivity));
         } else {

@@ -657,7 +657,48 @@ the per-file hashes and the hash tree. An encrypted dump is refused by name.
 A decrypted container still holds a compressed `.code`. `romtool` decodes it into `code.elf`
 without any key (see [The 3DS](02-3ds-hardware.md)).
 
-### Three ways, one game package
+### Standalone Android launcher
+
+After storage access is granted, `Main` settles the old folder name before
+`Launcher` creates or scans `Okarina-RGDS` on the selected volume. On API 30+
+`StorageManager` supplies the directories and IDs of mounted, writable removable
+volumes. On earlier versions the launcher uses primary storage. Only the ID
+is saved. A missing ID on a later launch returns to the picker before any
+folder is created. Switching volumes leaves each folder and its saves intact.
+A failed directory listing gets its own error message.
+While waiting for a ROM, the launcher scans again on resume. **Search again**
+also works when a USB transfer leaves the app in the foreground.
+
+The picker reads usable space from the private files directory and the
+mounted card. The import checks the staging directories again after clearing
+unfinished files. The 510 MB budget covers a new import alongside any existing
+game. For SD installs it is split into 500 MB for RomFS and 10 MB internally
+for the executable and stamp. This excludes the original ROM and later
+graphics caches. Low space does not prevent selecting an installed game.
+
+Each volume has a separate installation. Internal storage keeps the original
+private `files/game` layout. For a card, the private runtime directory is
+`files/card-<volume ID>`. It holds the executable, stamp, settings and caches.
+The importer writes RomFS directly to the matching Android app directory
+on the card, in the inactive one of `game-0` and `game-1`. No full internal
+copy is needed. A private symbolic link at `game.next/romfs.bin` points to
+that file. Before stamping, the app checks its length against the import
+result. `GameStore` publishes the link and executable together by renaming
+`game.next` to `game` after moving the previous game aside. Recovery restores
+the old directory if publication was interrupted. Only after publication
+does it remove the previous data. A launch checks that the link targets one
+of the two slots on the selected card. Uninstalling removes app data, while
+shared saves stay intact.
+
+Before import, the launcher records the original file identity, size and
+modification time in memory. Only a successful publication offers removal.
+A keeps the ROM. X opens a confirmation and Y permanently removes the file.
+The confirmation uses a different touch row. Before deletion the app checks
+storage access, the selected volume, the installed game stamp and the original
+file attributes again. A missing file key or a symbolic link skips the offer.
+No delete request survives a restart.
+
+### Three earlier packaging methods
 
 We built the ways onto the device in this order:
 
@@ -695,7 +736,7 @@ one reinstall.
 
 ### Settings
 
-The standalone Okarina.apk exposes only the launcher language before play. Its manifest omits
+The standalone Okarina.apk offers storage selection and launcher language before play. Its manifest omits
 SettingsScreen. Motion aiming stays on at 100% without inversion. Before choosing Vulkan or
 GLES, Launcher.displaySettings reads the menu's view and counter from files/settings.txt.
 The first view is 2x full panel (4:3 on RG DS). The RG DS offers 2x, Panel and 1x for both
@@ -713,7 +754,7 @@ over the player's older override of the same key.
 
 ### Where saves live
 
-A packaged or imported game keeps its saves in shared storage, in
+A packaged or imported game keeps its saves on the selected shared volume. On internal storage the path is
 `/storage/emulated/0/Okarina-RGDS/saves/savedata/`, and its savestates in
 `Okarina-RGDS/states/`. An uninstall does not remove this folder. A new install, even one signed
 with another key, finds the saves there. The game needs "All files access" for it; on the RG DS
@@ -722,7 +763,7 @@ and the RG DDS this is granted by default.
 The price is weaker protection. Any app with all files access can change these files. The
 checks for a private directory (mode 0700, own uid) cannot hold on shared storage.
 
-Two things stay private and are lost with an uninstall: the recordings and the shader cache.
+Recordings, the shader cache and the private game import are lost with an uninstall.
 
 The folder was named `OoT3D-Native/` before; the app renames an old one at its start
 (`SharedFolder.java`).

@@ -52,13 +52,20 @@ With v0.0.4, all three regions support interpolation. Choose **Pictures a second
 ### RG DS and RG DDS
 
 1. Download [Okarina.apk](https://github.com/bhuaysan/Okarina-RGDS/releases) on the handheld. Open the APK and confirm the installation. If Android asks, allow installation from the app that opened the file.
-2. In internal shared storage, create a folder named `Okarina-RGDS` and copy your decrypted `.cci` or `.3ds` file into it.
-3. Open **Okarina**, grant **All files access** and return to the app.
-4. If you have several games, use **L/R** to select one. Press **A** or tap **Install & Play**. Keep the handheld on while Okarina checks your file, imports it and prepares graphics. The first start can take several minutes.
+2. Open **Okarina**, grant **All files access** and return to the app. If a writable SD card is available on first launch, use **L/R** to choose internal storage or the card and **A** to confirm. Without a card, Okarina uses internal storage. It creates `Okarina-RGDS` there automatically.
+3. Copy your decrypted `.cci` or `.3ds` directly into that folder. If the launcher was waiting for a ROM, it searches again when you return from the file manager. If you copied the file over USB while the launcher stayed open, press **A** or tap **Search again**.
+4. If you have several games, use **L/R** to select one. Press **A** or tap **Install & Play**. Keep the handheld on while Okarina checks and imports your file.
+5. After installation, press **A** to keep the original ROM and play. To free the space shown, choose **X / Delete ROM...** and confirm with **Y / Delete and play**. This permanently deletes the original file. Keep a backup for reinstalling. The first start can take several minutes while Okarina prepares graphics.
 
 Press **X** to change the launcher language. On later starts, press **SELECT** within two seconds to pause automatic play.
 
-Okarina keeps a private copy of the imported game. Keep your original file in case you reinstall the app. Your saves and save states stay in `Okarina-RGDS/saves` and `Okarina-RGDS/states`.
+The storage picker shows free space on the device and card. Press **Y** there to refresh. After copying the ROM, leave **510 MB free internally** for an internal install, or **500 MB on the SD card and 10 MB internally** for a card install. Allow additional space for graphics caches and saves.
+
+Press **Y** in the launcher to change storage. Each location has its own game installation, saves and save states. Switching leaves the previous installation in place. To install on a new volume, copy the ROM into its `Okarina-RGDS` folder and run **Install & Play** there. To carry over progress, close Okarina and copy `Okarina-RGDS/saves` and `Okarina-RGDS/states` to the new volume, backing up any existing saves first.
+
+With SD storage, Okarina writes the large game data directly to its app folder on the card. The executable, settings and graphics caches stay on the device. Keep the card inserted during installation and play. If the card is missing at startup, reinsert it and press **Y** to refresh the list or choose another location.
+
+If Okarina cannot identify the original file reliably, it skips the deletion prompt and keeps the file. Uninstalling the app removes the installation. Saves and save states stay in the shared `Okarina-RGDS` folder.
 
 US Rev 1 uses Vulkan at 2× and at 3× on RG DDS. Other regions use GLES. To load a Vulkan save state, use Vulkan at the same resolution again.
 

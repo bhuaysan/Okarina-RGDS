@@ -1,4 +1,4 @@
-// The import of the player's ROM on the device (ROADMAP item 144, D51; docs/builder.md "The
+// The import of the player's ROM on the device (docs/builder.md "The
 // second way"): what the import screen says and decides, without Android classes, so
 // tests/app/GameImportTest.java runs it on the host. Main.java shows it; app/jni/import.cpp runs
 // romcore::import_romfs.
@@ -20,11 +20,21 @@ final class GameImport {
     // files access reads it, no picker); the saves of item 140 live there too.
     static final String FOLDER = SharedFolder.NAME;
 
-    // ASSUMPTION: the import needs about 510 MB in the app's storage (the largest RomFS of the
-    // accepted cards is the EUR one, 0x1C57AFC0 = 475 508 672 bytes, docs/spikes/S38-regions.md;
-    // USA's is 469 812 208; code.elf about 5 MB; the same 25 MB margin as before); flips if an
-    // accepted card has a larger RomFS or the import's own files grow.
-    static final long NEED_BYTES = 510L * 1000 * 1000;
+    // ASSUMPTION: the existing 510 MB import budget covers the largest RomFS
+    // (EUR, 475508672 bytes in docs/savestate.md) and the private executable
+    // (~5 MB, see GameImportTest). Revisit if either grows beyond its budget.
+    // The source ROM is already on disk when the import begins.
+    static final long MB = 1000000L;
+    static final long NEED_BYTES = 510 * MB;
+    static final long CARD_BYTES = 500 * MB;
+
+    static long internalBytes(boolean onCard) {
+        return onCard ? NEED_BYTES - CARD_BYTES : NEED_BYTES;
+    }
+
+    static boolean hasRoom(boolean onCard, long internalFree, long cardFree) {
+        return internalFree >= internalBytes(onCard) && (!onCard || cardFree >= CARD_BYTES);
+    }
 
     // The ROM files among the folder's names: .cci or .3ds in any case, sorted by name.
     static List<String> roms(String[] names) {

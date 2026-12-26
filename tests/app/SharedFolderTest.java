@@ -1,4 +1,4 @@
-// Host test of app/src/dev/okarina/app/SharedFolder.java (ROADMAP item 160, D61): the one-time
+// Host test of app/src/dev/okarina/app/SharedFolder.java: the one-time
 // move of the shared folder OoT3D-Native/ to Okarina-RGDS/ on real directories of the host's file
 // system, under a fresh root per case (the argument). Last line "PASS shared-folder".
 package dev.okarina.app;
@@ -38,10 +38,43 @@ public final class SharedFolderTest {
               "the two names");
         check(GameImport.FOLDER.equals(SharedFolder.NAME), "the import's folder is the shared one");
 
+        File primary = root(base, "internal"), sd = root(base, "card");
+        SharedFolder.Volumes volumes = new SharedFolder.Volumes(primary);
+        check(volumes.resolve(null).equals(primary), "internal by default without a card");
+        volumes.addCard(null, sd);
+        volumes.addCard("not-mounted", null);
+        check(volumes.ids().length == 1, "skip cards without an ID or mount");
+        volumes.addCard("ABCD-1234", sd);
+        check(volumes.resolve(null) == null, "ask before creating a folder with two volumes");
+        check(volumes.resolve(SharedFolder.Volumes.INTERNAL).equals(primary), "remember internal");
+        File onCard = new File(volumes.resolve("ABCD-1234"), SharedFolder.NAME);
+        check(SharedFolder.listForImport(onCard).length == 0 && primary.list().length == 0,
+              "only the chosen card gets the folder");
+        write(new File(onCard, "saves/savedata/save00.bin"), "card save");
+        SharedFolder.Volumes swapped = new SharedFolder.Volumes(primary);
+        swapped.addCard("ABCD-5678", root(base, "other-card"));
+        check(swapped.resolve("ABCD-1234") == null, "no fallback to internal or another card");
+        swapped.addCard("ABCD-1234", sd);
+        check(swapped.resolve("ABCD-1234").equals(sd)
+                && "card save".equals(read(new File(onCard, "saves/savedata/save00.bin"))),
+              "reinserted card still has its saves");
+
         // Neither folder: nothing is made (the callers make Okarina-RGDS/ as before).
         File r = root(base, "neither");
         check(SharedFolder.settle(r) == SharedFolder.Outcome.NONE, "neither: NONE");
         check(r.list().length == 0, "neither: nothing made");
+
+        File folder = new File(r, SharedFolder.NAME);
+        check(SharedFolder.listForImport(folder).length == 0 && folder.isDirectory(),
+              "first scan creates the empty folder");
+        File rom = new File(folder, "game.3ds");
+        write(rom, "original");
+        check(GameImport.roms(SharedFolder.listForImport(folder)).contains("game.3ds")
+                && "original".equals(read(rom)), "rescan finds the original unchanged");
+        File blocked = new File(root(base, "blocked"), SharedFolder.NAME);
+        write(blocked, "keep");
+        check(SharedFolder.listForImport(blocked) == null && "keep".equals(read(blocked)),
+              "a file blocking creation is preserved and reported");
 
         // Only the old one: renamed, its files (saves, states, logs, the ROM) all there, the old
         // name gone; the same inode, so a move and not a copy.

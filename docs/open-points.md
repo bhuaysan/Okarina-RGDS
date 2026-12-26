@@ -33,8 +33,25 @@ refer to the [measurement history](open-points-history.md).
 
 ## Android
 
-- **Test the standalone Okarina.apk on both handhelds.** Check storage
-  permission, game selection by touch and buttons, import, the animation
+- **Test the standalone Okarina.apk on both handhelds.** On 2026-12-26
+  a clean RG DDS install with a card opened the picker. L/R switched
+  between 510 MB internal and 500 MB on SD plus 10 MB internal. Both
+  choices showed 75.5 GB free internally and 247.9 GB on SD. No volume
+  was confirmed. Repeat on RG DS and without a card. Check that the launcher
+  creates `Okarina-RGDS` only on the chosen volume. Switch with Y, verify
+  separate saves and states, then remove or swap the card while the app
+  is closed. Check that the picker returns and reinserting the original
+  card restores access to its saves. Check automatic detection on
+  return from the file manager and manual search after a USB transfer.
+  Compare the free space shown before and after a ROM transfer against
+  each volume. Check the warning and import refusal with either volume
+  low on space, then launch an existing game.
+  Verify RomFS writes and directory sync on the card, internal free space,
+  the private link and both renderers with the original ROM removed.
+  Interrupt a replacement and recheck the previous game on both volumes.
+  With a spare ROM copy, verify keep, cancel and confirmed removal on both
+  volumes, including a double tap and a file replaced during confirmation.
+  Check game selection by touch and buttons, import, the animation
   on both panels, automatic start and recovery after a cancelled import.
   Verify the existing shared saves with the previous app fully closed.
   Check 2x and motion aiming on first start, 4:3 on RG DS, and persistence
